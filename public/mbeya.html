@@ -3,13 +3,27 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta name="description" content="ILONGOSTAN LODGE Mbeya — 16 serene rooms in Tanzania's Southern Highlands (4C4P+69 Mbeya). Live availability & instant online reservation.">
+  <meta name="description" content="ILONGOSTAN LODGE Mbeya — 16 serene rooms in Tanzania's Southern Highlands (4C4P+69 Mbeya). Live availability, interactive Room Explorer, & instant reservation.">
   <meta name="theme-color" content="#07070d">
   <title>Mbeya Branch — ILONGOSTAN LODGE | Southern Highlands</title>
-  <link rel="stylesheet" href="/assets/css/style.css?v=3.0">
-  <link rel="stylesheet" href="/assets/css/dodoma.css?v=3.0">
-  <link rel="stylesheet" href="/assets/css/booking.css?v=3.0">
+  <link rel="stylesheet" href="/assets/css/style.css?v=4.2">
+  <link rel="stylesheet" href="/assets/css/dodoma.css?v=4.2">
+  <link rel="stylesheet" href="/assets/css/booking.css?v=4.2">
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>⛰️</text></svg>">
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "Hotel",
+    "name": "Ilongostan Lodge Mbeya",
+    "description": "16 serene rooms in Tanzania's Southern Highlands at 4C4P+69 Mbeya across Highland Standard, Comfort, and Mbeya Executive suites.",
+    "priceRange": "TZS 25,000 - TZS 35,000",
+    "checkinTime": "14:00",
+    "checkoutTime": "11:00",
+    "telephone": "+255767306626",
+    "email": "ilongo1@yahoo.com",
+    "address": { "@type": "PostalAddress", "streetAddress": "4C4P+69", "addressLocality": "Mbeya", "addressCountry": "TZ" }
+  }
+  </script>
 </head>
 <body>
   <div class="nav-overlay"></div>
@@ -46,8 +60,8 @@
       <p class="hero-subtitle">Timeless Comfort in Tanzania's Southern Highlands — From TZS 25,000 / Night</p>
       <div class="location-tag">4C4P+69, Mbeya, Tanzania</div>
       <div style="margin-top:22px;display:flex;gap:14px;justify-content:center;flex-wrap:wrap;">
-        <a href="#live-availability" class="btn btn-primary">Check Mbeya Availability →</a>
-        <a href="tel:0767306626" class="btn btn-outline">Call Reception: 0767 306 626</a>
+        <a href="#live-availability" class="btn btn-primary">Check Mbeya Availability &rarr;</a>
+        <a href="#explore" class="btn btn-outline">Explore All 3 Tiers</a>
       </div>
     </div>
   </section>
@@ -55,6 +69,7 @@
   <section class="section" id="live-availability" style="padding-bottom: 30px;">
     <div class="container">
       <div id="liveBranchAvailability" data-hotel-slug="mbeya"></div>
+      <div id="branchRoomComparison"></div>
     </div>
   </section>
 
@@ -63,7 +78,7 @@
       <div class="section-header reveal">
         <div class="section-tag">Highland Hospitality</div>
         <h2 class="section-title">Mbeya <span class="highlight">Experience</span></h2>
-        <p class="section-desc">16 well-appointed rooms across Highland Standard, Comfort, and Executive tiers with guarded parking and 24/7 warm hospitality.</p>
+        <p class="section-desc">16 well-appointed rooms across Highland Standard, Comfort, and Executive tiers with guarded parking, 24/7 warm water, and serene hospitality.</p>
       </div>
       <div class="tour-gallery-grid">
         <div class="tour-gallery-item reveal delay-1" data-full-view="/media/tour/IMG-20260330-WA0018.webp">
@@ -81,6 +96,80 @@
         <div class="tour-gallery-item reveal delay-4" data-full-view="/media/tour/IMG-20260330-WA0019.webp">
           <picture><source srcset="/media/tour/IMG-20260330-WA0019.avif" type="image/avif"><img src="/media/tour/IMG-20260330-WA0019.webp" alt="Stone Finish Bathroom" loading="lazy"></picture>
           <span class="gallery-tag">Modern En-Suite</span>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Mbeya Interactive Room Explorer -->
+  <section class="section room-explorer" id="explore" data-hotel-slug="mbeya">
+    <div class="container">
+      <div class="section-header reveal">
+        <div class="section-tag">Interactive Experience</div>
+        <h2 class="section-title">Mbeya <span class="highlight">Room Explorer</span></h2>
+        <p class="section-desc">Inspect all 3 Mbeya room categories with full photo galleries and walkthrough tours, then book directly with zero account needed.</p>
+      </div>
+
+      <div class="explorer-container reveal">
+        <div class="explorer-nav">
+          <button class="explorer-tab active" data-room="standard"><span class="tab-icon">🏠</span><span class="tab-label">Highland Standard</span><span class="tab-desc">25,000 TZS</span></button>
+          <button class="explorer-tab" data-room="comfort"><span class="tab-icon">🛏️</span><span class="tab-label">Highland Comfort</span><span class="tab-desc">30,000 TZS</span></button>
+          <button class="explorer-tab" data-room="executive"><span class="tab-icon">👑</span><span class="tab-label">Mbeya Executive</span><span class="tab-desc">35,000 TZS</span></button>
+        </div>
+
+        <div class="explorer-content">
+          <div class="explorer-display">
+            <div class="explorer-visual">
+              <div class="visual-hero" id="explorerHero">
+                <img id="heroImage" src="" alt="Mbeya Room View">
+                <div class="hero-overlay-badge" id="heroCounter">1 / 3</div>
+                <button class="hero-nav hero-prev" id="heroPrev" aria-label="Previous image">&#8249;</button>
+                <button class="hero-nav hero-next" id="heroNext" aria-label="Next image">&#8250;</button>
+                <button class="hero-fullscreen" id="heroFullscreen" aria-label="View fullscreen">⛶</button>
+              </div>
+              <div class="visual-thumbstrip" id="explorerThumbs"></div>
+              <div class="visual-video-section">
+                <div class="video-section-label">▶ Property &amp; Suite Tour</div>
+                <div class="video-wrapper yt-mode" id="explorerVideoContainer"></div>
+              </div>
+            </div>
+
+            <div class="explorer-info">
+              <div class="room-category-badge" id="roomCategory">STANDARD</div>
+              <h3 id="roomTitle">Highland Standard Room</h3>
+              <p id="roomDesc"></p>
+              <div class="room-features" id="roomFeatures"></div>
+              <div class="room-image-count" id="roomImageCount"></div>
+              <button type="button" id="explorerBookBtn" class="btn btn-primary room-book-btn">Book This Room Instantly &rarr;</button>
+              <a href="tel:0767306626" class="btn btn-outline room-book-btn" style="margin-top:10px;">Call Mbeya Desk: 0767 306 626</a>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- House Policies & Guest FAQ -->
+  <section class="section" id="policies-mbeya" style="background: var(--bg-secondary);">
+    <div class="container">
+      <div class="section-header reveal">
+        <div class="section-tag">Good to Know</div>
+        <h2 class="section-title">Mbeya Stay <span class="highlight">Information</span></h2>
+      </div>
+      <div class="policy-grid">
+        <div class="policy-card"><h4>Check-In &amp; Out</h4><p>Check-in from 14:00 EAT; check-out by 11:00 EAT. Guarded main-floor courtyard entry is open 24/7.</p></div>
+        <div class="policy-card"><h4>Pay at Reception</h4><p>Zero online deposit — lock your Mbeya room immediately and pay on arrival via Cash, M-Pesa, Yas Mixx, or Airtel Money.</p></div>
+        <div class="policy-card"><h4>Instant QR Pass</h4><p>Receive a scannable Digital Pass right after booking with Google Maps directions to 4C4P+69 Mbeya.</p></div>
+        <div class="policy-card"><h4>Guarded Parking &amp; Hot Water</h4><p>Complimentary walled parking, 24/7 hot showers ideal for highland evenings, and room-service dining.</p></div>
+      </div>
+      <div class="faq-list">
+        <div class="faq-item">
+          <button type="button" class="faq-q" aria-expanded="false"><span>Is hot water available 24/7 in Mbeya's cool highland weather?</span><span class="faq-chevron">+</span></button>
+          <div class="faq-a">Yes. Every Highland Standard, Comfort, and Mbeya Executive room features private en-suite bathrooms with reliable 24/7 hot water and warm bedding.</div>
+        </div>
+        <div class="faq-item">
+          <button type="button" class="faq-q" aria-expanded="false"><span>Can I reserve now and settle in TZS at Mbeya reception?</span><span class="faq-chevron">+</span></button>
+          <div class="faq-a">Yes. Your room locks immediately in our Mbeya front-desk system with TZS 0 online payment, and you settle at arrival before receiving your key.</div>
         </div>
       </div>
     </div>
@@ -124,8 +213,16 @@
     <button class="lightbox-close" aria-label="Close gallery">&times;</button>
     <div class="lightbox-content"><img class="lightbox-img" src="" alt="Gallery Image"></div>
   </div>
+  <button class="back-to-top" id="backToTop" aria-label="Back to top">&uarr;</button>
   <script src="/assets/js/firebase-guest-config.js"></script>
-  <script src="/assets/js/booking-engine.js?v=3.0"></script>
-  <script src="/assets/js/site.js?v=3.0"></script>
+  <script src="/assets/js/qrcode.min.js?v=4.2"></script>
+  <script src="/assets/js/qr-pass.js?v=4.2"></script>
+  <script src="/assets/js/booking-engine.js?v=4.2"></script>
+  <script src="/assets/js/site.js?v=4.2"></script>
+  <script>
+    const btt = document.getElementById('backToTop');
+    window.addEventListener('scroll', () => btt.classList.toggle('visible', window.pageYOffset > 500));
+    btt.addEventListener('click', () => window.scrollTo({ top: 0, behavior: 'smooth' }));
+  </script>
 </body>
 </html>

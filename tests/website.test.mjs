@@ -225,7 +225,7 @@ test('Guardrail #2: Checkout locks PMS live BEFORE D1 commit, handles 409 confli
 test('Guest Portal Auth & PMS Sync Webhook HMAC security work end-to-end', async t => {
   const { worker, env, ctx, sqlite, bridgeSecret } = makeTestEnv(t);
 
-  // 1. Register guest & verify session cookie + /api/guest/me
+  // 1. Register guest & verify 30-day rolling session cookie + /api/guest/me
   const regRes = await worker.fetch(new Request('https://web.test/api/guest/auth/register', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '9.8.7.6' },
@@ -237,13 +237,17 @@ test('Guest Portal Auth & PMS Sync Webhook HMAC security work end-to-end', async
     }),
   }), env, ctx);
   assert.equal(regRes.status, 201);
-  const cookieHeader = regRes.headers.get('set-cookie')?.split(';')[0] || '';
+  const rawSetCookie = regRes.headers.get('set-cookie') || '';
+  assert.match(rawSetCookie, /Max-Age=2592000/);
+  const cookieHeader = rawSetCookie.split(';')[0] || '';
   assert.ok(cookieHeader.startsWith('ilongostan_guest_session='));
 
   const meRes = await worker.fetch(new Request('https://web.test/api/guest/me', {
     headers: { Cookie: cookieHeader },
   }), env, ctx);
   assert.equal(meRes.status, 200);
+  const meRefreshCookie = meRes.headers.get('set-cookie') || '';
+  assert.match(meRefreshCookie, /Max-Age=2592000/);
   const meJson = await meRes.json();
   assert.equal(meJson.authenticated, true);
   assert.equal(meJson.guest.email, 'traveler@example.com');
@@ -296,4 +300,119 @@ test('Cloudflare .com readiness: www canonical 301 redirect and dynamic host-awa
   const sitemapText = await sitemapRes.text();
   assert.match(sitemapText, /<loc>https:\/\/ilongostanlodge\.com\/dodoma\.html<\/loc>/);
   assert.match(sitemapText, /<loc>https:\/\/ilongostanlodge\.com\/portal\.html<\/loc>/);
+});
+
+test('Guest receipts include address, WhatsApp, tier name, ETA updates, pass linking, and Mbeya/Dar explorer metadata', async t => {
+  const arrivalCalls = [];
+  const { worker, env, ctx } = makeTestEnv(t, {
+    pmsHandler: async (url, init) => {
+      if (url.endsWith('/bookings/lock')) {
+        const body = JSON.parse(init.body);
+        return Response.json({
+          ok: true,
+          locked: true,
+          pmsBookingId: `web_${body.websiteBookingRef}`,
+          roomId: 'l3r2',
+          roomName: 'DO-J9',
+          pricePerNight: 50000,
+          nights: 2,
+          totalQuotedPrice: 100000,
+        });
+      }
+      if (url.endsWith('/bookings/cancel')) {
+        arrivalCalls.push(JSON.parse(init.body));
+        return Response.json({ ok: true, updated: true });
+      }
+      return Response.json({ ok: true });
+    },
+  });
+
+  // 1. Anonymous booking returns complete digital receipt fields
+  const bookRes = await worker.fetch(new Request('https://web.test/api/bookings', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '10.0.0.1' },
+    body: JSON.stringify({
+      idempotencyKey: 'idem-receipt-1',
+      hotelSlug: 'dodoma',
+      roomId: 'l3r2',
+      checkInDate: '2027-10-01',
+      checkOutDate: '2027-10-03',
+      guestName: 'Neema Kelvin',
+      guestPhone: '0744998877',
+      expectedArrivalTime: '14:00',
+    }),
+  }), env, ctx);
+  assert.equal(bookRes.status, 201);
+  const bookJson = await bookRes.json();
+  assert.equal(bookJson.booking.hotelAddress, 'Dodoma, Tanzania');
+  assert.equal(bookJson.booking.hotelWhatsapp, '255744306626');
+  assert.equal(bookJson.booking.roomTypeName, 'Executive Suite');
+  assert.equal(bookJson.booking.guestName, 'Neema Kelvin');
+
+  const ref = bookJson.booking.bookingRef;
+
+  // 2. Anonymous ETA update syncs to PMS & updates D1 lookup
+  const etaRes = await worker.fetch(new Request(`https://web.test/api/bookings/${encodeURIComponent(ref)}/arrival`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ contact: '0744998877', expectedArrivalTime: '17:45' }),
+  }), env, ctx);
+  assert.equal(etaRes.status, 200);
+  assert.equal(arrivalCalls.length, 1);
+  assert.equal(arrivalCalls[0].mode, 'update_arrival');
+  assert.equal(arrivalCalls[0].expectedArrivalTime, '17:45');
+
+  const lookupRes = await worker.fetch(new Request(`https://web.test/api/bookings/lookup?ref=${encodeURIComponent(ref)}&contact=0744998877`), env, ctx);
+  assert.equal(lookupRes.status, 200);
+  const lookupJson = await lookupRes.json();
+  assert.equal(lookupJson.booking.expectedArrivalTime, '17:45');
+  assert.equal(lookupJson.booking.hotelWhatsapp, '255744306626');
+
+  // 3. Link-pass rejects unauthenticated & mismatched contact, then links after sign-in with valid contact
+  const unauthLink = await worker.fetch(new Request('https://web.test/api/guest/link-pass', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ bookingRef: ref, contact: '0744998877' }),
+  }), env, ctx);
+  assert.equal(unauthLink.status, 401);
+
+  const regRes = await worker.fetch(new Request('https://web.test/api/guest/auth/register', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '10.0.0.2' },
+    body: JSON.stringify({ email: 'neema.hub@gmail.com', phone: '0711000222', displayName: 'Neema Hub', password: 'Password123!' }),
+  }), env, ctx);
+  const cookie = regRes.headers.get('set-cookie').split(';')[0];
+
+  const badContactLink = await worker.fetch(new Request('https://web.test/api/guest/link-pass', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: cookie },
+    body: JSON.stringify({ bookingRef: ref, contact: '0700000000' }),
+  }), env, ctx);
+  assert.equal(badContactLink.status, 403);
+
+  const goodLink = await worker.fetch(new Request('https://web.test/api/guest/link-pass', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: cookie },
+    body: JSON.stringify({ bookingRef: ref, contact: '0744998877' }),
+  }), env, ctx);
+  assert.equal(goodLink.status, 200);
+
+  const meRes = await worker.fetch(new Request('https://web.test/api/guest/me', { headers: { Cookie: cookie } }), env, ctx);
+  const meJson = await meRes.json();
+  assert.equal(meJson.bookings.some(b => b.bookingRef === ref), true);
+
+  // 4. Mbeya & Dar availability return full explorer & comparison metadata
+  const mbeyaRes = await worker.fetch(new Request('https://web.test/api/hotels/mbeya/availability?checkIn=2027-10-05&checkOut=2027-10-07'), env, ctx);
+  assert.equal(mbeyaRes.status, 200);
+  const mbeyaJson = await mbeyaRes.json();
+  assert.equal(mbeyaJson.tiers.length, 3);
+  assert.ok(mbeyaJson.tiers[0].features.length >= 3);
+  assert.ok(mbeyaJson.tiers[0].photos.length >= 3);
+  assert.ok(mbeyaJson.tiers[0].rooms[0].floor);
+
+  const darRes = await worker.fetch(new Request('https://web.test/api/hotels/dar/availability?checkIn=2027-10-05&checkOut=2027-10-07'), env, ctx);
+  assert.equal(darRes.status, 200);
+  const darJson = await darRes.json();
+  assert.equal(darJson.tiers.length, 3);
+  assert.ok(darJson.tiers[2].youtubeId);
 });

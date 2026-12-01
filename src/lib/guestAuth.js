@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 
 const COOKIE_NAME = 'ilongostan_guest_session';
-const SESSION_TTL_SEC = 7 * 86400;
+export const SESSION_TTL_SEC = 30 * 86400;
 const jwksCache = new Map();
 
 function b64urlEncode(input) {
@@ -47,7 +47,7 @@ export function issueGuestSessionToken(guest, env, nowSec = Math.floor(Date.now(
     email: guest.email ? normalizeContactEmail(guest.email) : '',
     phone: guest.phone ? normalizeContactPhone(guest.phone) : '',
     displayName: String(guest.displayName || guest.display_name || 'Guest'),
-    provider: String(guest.authProvider || guest.auth_provider || 'edge_password'),
+    provider: String(guest.authProvider || guest.auth_provider || guest.provider || 'edge_password'),
     iat: nowSec,
     exp: nowSec + SESSION_TTL_SEC,
   };

@@ -38,6 +38,22 @@ const SLUG_TO_LODGE = {
 
 const clip = (val, max = 200) => String(val ?? '').trim().slice(0, max);
 
+async function withD1Retry(fn, attempts = 3) {
+  let lastErr;
+  for (let i = 0; i < attempts; i++) {
+    try {
+      return await fn();
+    } catch (err) {
+      lastErr = err;
+      const msg = String(err?.message || err || '');
+      const isTransient = err?.status === undefined && /D1_ERROR|Network connection lost|internal error|reset|timeout|temporarily/i.test(msg);
+      if (!isTransient || i === attempts - 1) throw err;
+      await new Promise(r => setTimeout(r, 65 * (i + 1)));
+    }
+  }
+  throw lastErr;
+}
+
 function jsonRes(data, status = 200, extraHeaders = {}) {
   return new Response(JSON.stringify(data), {
     status,
@@ -175,9 +191,12 @@ async function listGuestBookings(db, { uid = '', email = '', phone = '' }) {
   const emailNorm = normalizeContactEmail(email);
   const phoneNorm = normalizeContactPhone(phone);
   const rows = await db.prepare(
-    `SELECT b.*, h.name AS hotel_name, h.city AS hotel_city, h.phone AS hotel_phone, h.slug AS hotel_slug, h.address AS hotel_address
+    `SELECT b.*, h.name AS hotel_name, h.city AS hotel_city, h.phone AS hotel_phone, h.whatsapp AS hotel_whatsapp,
+            h.slug AS hotel_slug, h.address AS hotel_address, h.map_embed_url AS hotel_map_embed_url,
+            rt.name AS room_type_name
      FROM bookings b
      JOIN hotels h ON h.id = b.hotel_id
+     LEFT JOIN room_types rt ON rt.id = b.room_type_id
      WHERE (b.guest_uid = ? AND ? != '')
         OR (LOWER(COALESCE(b.guest_email, '')) = ? AND ? != '')
         OR (REPLACE(REPLACE(COALESCE(b.guest_phone, ''), '+', ''), ' ', '') LIKE ? AND ? != '')
@@ -198,8 +217,11 @@ async function listGuestBookings(db, { uid = '', email = '', phone = '' }) {
     hotelCity: r.hotel_city,
     hotelAddress: r.hotel_address,
     hotelPhone: r.hotel_phone,
+    hotelWhatsapp: r.hotel_whatsapp || '',
+    hotelMapEmbedUrl: r.hotel_map_embed_url || '',
     roomId: r.room_id,
     roomName: r.room_name,
+    roomTypeName: r.room_type_name || '',
     guestName: r.guest_name,
     guestPhone: r.guest_phone,
     guestEmail: r.guest_email,
@@ -328,13 +350,13 @@ export function createWebsiteWorker({ rawFetch = fetch } = {}) {
       if (path === '/api/hotels' && method === 'GET') {
         const today = todayUtcIso();
         const tomorrow = addDaysIso(today, 1);
-        const [hotelsRes, busyTodayRes, tiersRes] = await Promise.all([
+        const [hotelsRes, busyTodayRes, tiersRes] = await withD1Retry(() => Promise.all([
           env.DB.prepare('SELECT * FROM hotels ORDER BY id DESC').all(),
           env.DB.prepare(
             "SELECT hotel_id, COUNT(DISTINCT room_id) AS busy_rooms FROM availability_calendar WHERE date >= ? AND date < ? AND status != 'available' GROUP BY hotel_id"
           ).bind(today, tomorrow).all(),
           env.DB.prepare('SELECT hotel_id, id, slug, name, price_tzs, photos_json FROM room_types ORDER BY sort_order ASC').all(),
-        ]);
+        ]));
         const busyByHotel = new Map((busyTodayRes.results || []).map(r => [r.hotel_id, Number(r.busy_rooms || 0)]));
         const hotels = (hotelsRes.results || []).map(h => {
           const hotelTiers = (tiersRes.results || []).filter(t => t.hotel_id === h.id).map(t => ({
@@ -376,11 +398,14 @@ export function createWebsiteWorker({ rawFetch = fetch } = {}) {
         const checkIn = url.searchParams.get('checkIn') || todayUtcIso();
         const checkOut = url.searchParams.get('checkOut') || addDaysIso(checkIn, 1);
         try {
-          const data = await queryHotelAvailability(env.DB, SLUG_TO_LODGE[slug] || slug, checkIn, checkOut);
+          const data = await withD1Retry(() => queryHotelAvailability(env.DB, SLUG_TO_LODGE[slug] || slug, checkIn, checkOut));
           if (!data) return jsonRes({ code: 'HOTEL_NOT_FOUND', error: 'Hotel branch not found' }, 404);
           return jsonRes({ ok: true, ...data });
         } catch (err) {
-          return jsonRes({ code: err?.code || 'BAD_REQUEST', error: err?.message || 'Invalid query' }, err?.status || 400);
+          return jsonRes(
+            { code: err?.code || 'SERVICE_UNAVAILABLE', error: err?.message || 'Temporary availability lookup error' },
+            err?.status || 503
+          );
         }
       }
 
@@ -428,6 +453,9 @@ export function createWebsiteWorker({ rawFetch = fetch } = {}) {
         const idempotencyKey = clip(body?.idempotencyKey || '', 120) || crypto.randomUUID();
         const existingIdemp = await env.DB.prepare('SELECT * FROM bookings WHERE idempotency_key = ? LIMIT 1').bind(idempotencyKey).first();
         if (existingIdemp) {
+          const existingTierRow = existingIdemp.room_type_id
+            ? await env.DB.prepare('SELECT name FROM room_types WHERE id = ? LIMIT 1').bind(existingIdemp.room_type_id).first()
+            : null;
           return jsonRes({
             ok: true,
             idempotent: true,
@@ -435,17 +463,30 @@ export function createWebsiteWorker({ rawFetch = fetch } = {}) {
               bookingRef: existingIdemp.booking_ref,
               pmsBookingId: existingIdemp.pms_booking_id,
               hotelId: existingIdemp.hotel_id,
+              hotelSlug: hotel.slug,
               hotelName: hotel.name,
+              hotelCity: hotel.city,
+              hotelAddress: hotel.address,
               hotelPhone: hotel.phone,
+              hotelWhatsapp: hotel.whatsapp || '',
+              hotelMapEmbedUrl: hotel.map_embed_url || '',
               roomId: existingIdemp.room_id,
               roomName: existingIdemp.room_name,
+              roomTypeName: existingTierRow?.name || '',
+              guestName: existingIdemp.guest_name,
+              guestPhone: existingIdemp.guest_phone,
+              guestEmail: existingIdemp.guest_email,
+              guestsCount: existingIdemp.guests_count,
               checkInDate: existingIdemp.check_in_date,
               checkOutDate: existingIdemp.check_out_date,
               nights: existingIdemp.nights,
               pricePerNightTzs: existingIdemp.price_per_night_tzs,
               totalTzs: existingIdemp.total_tzs,
+              expectedArrivalTime: existingIdemp.expected_arrival_time,
+              specialRequests: existingIdemp.special_requests,
               status: existingIdemp.status,
               pmsSyncStatus: existingIdemp.pms_sync_status,
+              createdAt: existingIdemp.created_at,
             },
           }, 200);
         }
@@ -520,6 +561,8 @@ export function createWebsiteWorker({ rawFetch = fetch } = {}) {
         const totalTzs = Number(lockRes.data.totalQuotedPrice || nights * pricePerNightTzs);
         const roomDbRow = await env.DB.prepare('SELECT room_type_id FROM rooms WHERE id = ?').bind(lockedRoomId).first();
         const finalTierId = roomDbRow?.room_type_id || resolvedTierId || `${hotel.id}-standard`;
+        const finalTierRow = await env.DB.prepare('SELECT name FROM room_types WHERE id = ? LIMIT 1').bind(finalTierId).first();
+        const finalTierName = finalTierRow?.name || '';
         const nowIso = new Date().toISOString();
         const bookingId = `wb_${crypto.randomUUID()}`;
 
@@ -578,18 +621,27 @@ export function createWebsiteWorker({ rawFetch = fetch } = {}) {
             hotelSlug: hotel.slug,
             hotelName: hotel.name,
             hotelCity: hotel.city,
+            hotelAddress: hotel.address,
             hotelPhone: hotel.phone,
-            hotelWhatsapp: hotel.whatsapp,
+            hotelWhatsapp: hotel.whatsapp || '',
+            hotelMapEmbedUrl: hotel.map_embed_url || '',
             roomId: lockedRoomId,
             roomName: lockedRoomName,
+            roomTypeName: finalTierName,
+            guestName,
+            guestPhone,
+            guestEmail: guestEmail || null,
+            guestsCount,
             checkInDate,
             checkOutDate,
             nights,
             pricePerNightTzs,
             totalTzs,
             expectedArrivalTime: expectedArrivalTime || null,
+            specialRequests: specialRequests || null,
             status: 'confirmed_unpaid',
             pmsSyncStatus: 'LOCKED',
+            createdAt: nowIso,
           },
         }, 201);
       }
@@ -603,8 +655,12 @@ export function createWebsiteWorker({ rawFetch = fetch } = {}) {
           return jsonRes({ code: 'MISSING_FIELDS', error: 'Booking reference and phone or email are required' }, 400);
         }
         const row = await env.DB.prepare(
-          `SELECT b.*, h.name AS hotel_name, h.city AS hotel_city, h.phone AS hotel_phone, h.slug AS hotel_slug, h.address AS hotel_address
-           FROM bookings b JOIN hotels h ON h.id = b.hotel_id
+          `SELECT b.*, h.name AS hotel_name, h.city AS hotel_city, h.phone AS hotel_phone, h.whatsapp AS hotel_whatsapp,
+                  h.slug AS hotel_slug, h.address AS hotel_address, h.map_embed_url AS hotel_map_embed_url,
+                  rt.name AS room_type_name
+           FROM bookings b
+           JOIN hotels h ON h.id = b.hotel_id
+           LEFT JOIN room_types rt ON rt.id = b.room_type_id
            WHERE UPPER(b.booking_ref) = ? LIMIT 1`
         ).bind(ref).first();
         if (!row || !contactMatches(row, contact)) {
@@ -621,8 +677,11 @@ export function createWebsiteWorker({ rawFetch = fetch } = {}) {
             hotelCity: row.hotel_city,
             hotelAddress: row.hotel_address,
             hotelPhone: row.hotel_phone,
+            hotelWhatsapp: row.hotel_whatsapp || '',
+            hotelMapEmbedUrl: row.hotel_map_embed_url || '',
             roomId: row.room_id,
             roomName: row.room_name,
+            roomTypeName: row.room_type_name || '',
             guestName: row.guest_name,
             guestPhone: row.guest_phone,
             guestEmail: row.guest_email,
@@ -813,7 +872,46 @@ export function createWebsiteWorker({ rawFetch = fetch } = {}) {
         const session = readGuestSessionFromRequest(request, env);
         if (!session) return jsonRes({ ok: true, authenticated: false, guest: null, bookings: [] });
         const bookings = await listGuestBookings(env.DB, session);
-        return jsonRes({ ok: true, authenticated: true, guest: session, bookings });
+        const refreshedToken = issueGuestSessionToken(session, env);
+        return jsonRes(
+          { ok: true, authenticated: true, guest: session, bookings },
+          200,
+          { 'Set-Cookie': buildGuestCookieHeader(refreshedToken) }
+        );
+      }
+
+      if (path === '/api/guest/link-pass' && method === 'POST') {
+        const session = readGuestSessionFromRequest(request, env);
+        if (!session) {
+          return jsonRes({ code: 'UNAUTHENTICATED', error: 'Sign in to link a saved booking pass to your Guest Hub.' }, 401);
+        }
+        let parsed;
+        try {
+          parsed = await readJsonBody(request, 8192);
+        } catch (err) {
+          return jsonRes({ code: err?.code || 'INVALID_JSON', error: err?.message || 'Invalid JSON' }, err?.status || 400);
+        }
+        const ref = clip(parsed.json?.bookingRef || '', 60).toUpperCase();
+        const contact = clip(parsed.json?.contact || '', 120);
+        if (!ref) return jsonRes({ code: 'MISSING_REF', error: 'Booking reference is required.' }, 400);
+
+        const row = await env.DB.prepare('SELECT * FROM bookings WHERE UPPER(booking_ref) = ? LIMIT 1').bind(ref).first();
+        if (!row) return jsonRes({ code: 'BOOKING_NOT_FOUND', error: 'Booking not found.' }, 404);
+
+        const sessionMatches = Boolean(
+          (session.email && row.guest_email && normalizeContactEmail(row.guest_email) === session.email) ||
+          (session.phone && row.guest_phone && normalizeContactPhone(row.guest_phone) === session.phone)
+        );
+        if (!sessionMatches && !contactMatches(row, contact)) {
+          return jsonRes({ code: 'CONTACT_MISMATCH', error: 'Confirm the phone number or email used on this reservation to link it.' }, 403);
+        }
+        if (row.guest_uid && row.guest_uid !== session.uid) {
+          return jsonRes({ code: 'ALREADY_LINKED_OTHER', error: 'This booking is already linked to a different Guest Hub profile.' }, 409);
+        }
+
+        await env.DB.prepare('UPDATE bookings SET guest_uid = ?, updated_at = ? WHERE id = ?')
+          .bind(session.uid, new Date().toISOString(), row.id).run();
+        return jsonRes({ ok: true, linked: true, bookingRef: row.booking_ref });
       }
 
       if (path === '/webhooks/pms-sync' && method === 'POST') {

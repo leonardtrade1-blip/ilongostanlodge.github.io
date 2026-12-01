@@ -3,13 +3,27 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta name="description" content="ILONGOSTAN LODGE Dar es Salaam — 13 air-conditioned rooms on Airport Rd, minutes from JNIA Airport. Live availability and instant PMS-locked reservations.">
+  <meta name="description" content="ILONGOSTAN LODGE Dar es Salaam — 13 air-conditioned rooms on Airport Rd, minutes from JNIA Airport. Live availability, interactive Room Explorer & instant reservations.">
   <meta name="theme-color" content="#07070d">
   <title>Dar es Salaam Branch — ILONGOSTAN LODGE | Airport Rd</title>
-  <link rel="stylesheet" href="/assets/css/style.css?v=3.0">
-  <link rel="stylesheet" href="/assets/css/dodoma.css?v=3.0">
-  <link rel="stylesheet" href="/assets/css/booking.css?v=3.0">
+  <link rel="stylesheet" href="/assets/css/style.css?v=4.2">
+  <link rel="stylesheet" href="/assets/css/dodoma.css?v=4.2">
+  <link rel="stylesheet" href="/assets/css/booking.css?v=4.2">
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🌊</text></svg>">
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "Hotel",
+    "name": "Ilongostan Lodge Dar es Salaam",
+    "description": "13 air-conditioned rooms on Airport Rd, Dar es Salaam minutes from Julius Nyerere International Airport with 24/7 reception and instant Digital Check-In Passes.",
+    "priceRange": "TZS 35,000 - TZS 60,000",
+    "checkinTime": "14:00",
+    "checkoutTime": "11:00",
+    "telephone": "+255759306656",
+    "email": "ilongo1@yahoo.com",
+    "address": { "@type": "PostalAddress", "streetAddress": "Airport Rd", "addressLocality": "Dar es Salaam", "addressCountry": "TZ" }
+  }
+  </script>
 </head>
 <body>
   <div class="nav-overlay"></div>
@@ -46,8 +60,8 @@
       <p class="hero-subtitle">Business Meets Coastal Convenience on Airport Rd — From TZS 35,000 / Night</p>
       <div class="location-tag">Airport Rd, Dar es Salaam, Tanzania</div>
       <div style="margin-top:22px;display:flex;gap:14px;justify-content:center;flex-wrap:wrap;">
-        <a href="#live-availability" class="btn btn-primary">Check Dar es Salaam Availability →</a>
-        <a href="tel:0759306656" class="btn btn-outline">Call Reception: 0759 306 656</a>
+        <a href="#live-availability" class="btn btn-primary">Check Dar es Salaam Availability &rarr;</a>
+        <a href="#explore" class="btn btn-outline">Explore Coastal Suites</a>
       </div>
     </div>
   </section>
@@ -55,6 +69,7 @@
   <section class="section" id="live-availability" style="padding-bottom: 30px;">
     <div class="container">
       <div id="liveBranchAvailability" data-hotel-slug="dar"></div>
+      <div id="branchRoomComparison"></div>
     </div>
   </section>
 
@@ -78,9 +93,83 @@
           <picture><source srcset="/media/rooms/king/20260401_093636.avif" type="image/avif"><img src="/media/rooms/king/20260401_093636.webp" alt="Dar Deluxe" loading="lazy"></picture>
           <span class="gallery-tag">1st Floor Deluxe</span>
         </div>
-        <div class="tour-gallery-item reveal delay-4" data-full-view="/media/rooms/queen/20260401_095940.webp">
-          <picture><source srcset="/media/rooms/queen/20260401_095940.avif" type="image/avif"><img src="/media/rooms/queen/20260401_095940.webp" alt="Luxury Interior" loading="lazy"></picture>
+        <div class="tour-gallery-item reveal delay-4" data-full-view="/media/rooms/queen/20260401_100005.webp">
+          <picture><source srcset="/media/rooms/queen/20260401_100005.avif" type="image/avif"><img src="/media/rooms/queen/20260401_100005.webp" alt="Luxury Interior" loading="lazy"></picture>
           <span class="gallery-tag">Coastal Comfort</span>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Dar es Salaam Interactive Room Explorer -->
+  <section class="section room-explorer" id="explore" data-hotel-slug="dar">
+    <div class="container">
+      <div class="section-header reveal">
+        <div class="section-tag">Interactive Experience</div>
+        <h2 class="section-title">Dar es Salaam <span class="highlight">Room Explorer</span></h2>
+        <p class="section-desc">Explore Coastal Standard, Dar Executive, and 1st Floor Deluxe suites with full photo galleries and walkthroughs before reserving.</p>
+      </div>
+
+      <div class="explorer-container reveal">
+        <div class="explorer-nav">
+          <button class="explorer-tab active" data-room="standard"><span class="tab-icon">✈️</span><span class="tab-label">Coastal Standard</span><span class="tab-desc">35–40k TZS</span></button>
+          <button class="explorer-tab" data-room="executive"><span class="tab-icon">💼</span><span class="tab-label">Dar Executive</span><span class="tab-desc">45,000 TZS</span></button>
+          <button class="explorer-tab" data-room="deluxe"><span class="tab-icon">💎</span><span class="tab-label">Dar Deluxe</span><span class="tab-desc">50–60k TZS</span></button>
+        </div>
+
+        <div class="explorer-content">
+          <div class="explorer-display">
+            <div class="explorer-visual">
+              <div class="visual-hero" id="explorerHero">
+                <img id="heroImage" src="" alt="Dar es Salaam Room View">
+                <div class="hero-overlay-badge" id="heroCounter">1 / 3</div>
+                <button class="hero-nav hero-prev" id="heroPrev" aria-label="Previous image">&#8249;</button>
+                <button class="hero-nav hero-next" id="heroNext" aria-label="Next image">&#8250;</button>
+                <button class="hero-fullscreen" id="heroFullscreen" aria-label="View fullscreen">⛶</button>
+              </div>
+              <div class="visual-thumbstrip" id="explorerThumbs"></div>
+              <div class="visual-video-section">
+                <div class="video-section-label">▶ Suite Walkthrough</div>
+                <div class="video-wrapper yt-mode" id="explorerVideoContainer"></div>
+              </div>
+            </div>
+
+            <div class="explorer-info">
+              <div class="room-category-badge" id="roomCategory">STANDARD</div>
+              <h3 id="roomTitle">Coastal Standard Room</h3>
+              <p id="roomDesc"></p>
+              <div class="room-features" id="roomFeatures"></div>
+              <div class="room-image-count" id="roomImageCount"></div>
+              <button type="button" id="explorerBookBtn" class="btn btn-primary room-book-btn">Book This Room Instantly &rarr;</button>
+              <a href="tel:0759306656" class="btn btn-outline room-book-btn" style="margin-top:10px;">Call Dar Desk: 0759 306 656</a>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- House Policies & Airport Transit FAQ -->
+  <section class="section" id="policies-dar" style="background: var(--bg-secondary);">
+    <div class="container">
+      <div class="section-header reveal">
+        <div class="section-tag">Good to Know</div>
+        <h2 class="section-title">Airport Transit &amp; <span class="highlight">Policies</span></h2>
+      </div>
+      <div class="policy-grid">
+        <div class="policy-card"><h4>24/7 Flight Check-In</h4><p>Arriving on a late-night JNIA flight? Set your flight ETA at booking or update it anytime in My Bookings.</p></div>
+        <div class="policy-card"><h4>Full Split AC</h4><p>All 13 rooms across Ground and 1st Floor feature split air conditioning and quiet private bathrooms.</p></div>
+        <div class="policy-card"><h4>Pay at Arrival</h4><p>Lock online with TZS 0 deposit. Pay at Dar reception via Cash, M-Pesa, Yas Mixx, or Airtel Money.</p></div>
+        <div class="policy-card"><h4>Express QR Pass</h4><p>Download `.ics` flight-aligned calendar reminder, Maps directions on Airport Rd, and instant QR check-in pass.</p></div>
+      </div>
+      <div class="faq-list">
+        <div class="faq-item">
+          <button type="button" class="faq-q" aria-expanded="false"><span>Can I check in late at night after landing at JNIA Airport?</span><span class="faq-chevron">+</span></button>
+          <div class="faq-a">Yes. Dar es Salaam reception is staffed 24 hours a day on Airport Rd. Enter your expected landing/arrival time when reserving so reception keeps your locked room ready.</div>
+        </div>
+        <div class="faq-item">
+          <button type="button" class="faq-q" aria-expanded="false"><span>Which floors are available at Dar es Salaam?</span><span class="faq-chevron">+</span></button>
+          <div class="faq-a">Step-free Ground Floor rooms (Dg 1, Dg 3, Dg 5, Dg 7, Dg 9, Dg 11, Dg 33, Dg 66) and elevated 1st Floor suites (Ax640, MD717, Ap710, Ax730, Ax740) are selectable individually in the live booking grid above.</div>
         </div>
       </div>
     </div>
@@ -124,8 +213,16 @@
     <button class="lightbox-close" aria-label="Close gallery">&times;</button>
     <div class="lightbox-content"><img class="lightbox-img" src="" alt="Gallery Image"></div>
   </div>
+  <button class="back-to-top" id="backToTop" aria-label="Back to top">&uarr;</button>
   <script src="/assets/js/firebase-guest-config.js"></script>
-  <script src="/assets/js/booking-engine.js?v=3.0"></script>
-  <script src="/assets/js/site.js?v=3.0"></script>
+  <script src="/assets/js/qrcode.min.js?v=4.2"></script>
+  <script src="/assets/js/qr-pass.js?v=4.2"></script>
+  <script src="/assets/js/booking-engine.js?v=4.2"></script>
+  <script src="/assets/js/site.js?v=4.2"></script>
+  <script>
+    const btt = document.getElementById('backToTop');
+    window.addEventListener('scroll', () => btt.classList.toggle('visible', window.pageYOffset > 500));
+    btt.addEventListener('click', () => window.scrollTo({ top: 0, behavior: 'smooth' }));
+  </script>
 </body>
 </html>

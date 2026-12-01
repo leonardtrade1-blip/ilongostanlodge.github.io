@@ -1,5 +1,5 @@
 /* ========================================
-   ILONGOSTAN LODGE — Core UI & Media Experience (AVIF/WebP Optimized)
+   ILONGOSTAN LODGE — Core UI, Multi-Branch Room Explorer & Concierge
    ======================================== */
 
 document.addEventListener('DOMContentLoaded', () => {
@@ -11,6 +11,8 @@ document.addEventListener('DOMContentLoaded', () => {
   initSmoothScroll();
   initCounterAnimation();
   initRoomExplorer();
+  initFaqAccordion();
+  initWhatsAppConcierge();
   initResponsiveUI();
 });
 
@@ -76,7 +78,7 @@ function initRoomExplorer() {
 
   let currentImages = [];
   let currentIndex = 0;
-  let activeKey = 'standard';
+  let activeKey = tabs[0]?.dataset?.room || 'standard';
 
   const branchSlug = explorerContainer.dataset.hotelSlug || 'dodoma';
 
@@ -92,11 +94,6 @@ function initRoomExplorer() {
           '/media/rooms/standard/20260401_093044.webp',
           '/media/rooms/standard/20260401_093109.webp',
           '/media/rooms/standard/20260401_093135.webp',
-        ],
-        thumbs: [
-          '/media/rooms/standard/20260401_093044-thumb.webp',
-          '/media/rooms/standard/20260401_093109-thumb.webp',
-          '/media/rooms/standard/20260401_093135-thumb.webp',
         ],
         features: [
           { icon: '🛏️', label: 'Premium Bed', detail: 'King-size comfort' },
@@ -191,9 +188,9 @@ function initRoomExplorer() {
         desc: 'Elegant design, fine furniture, private balcony views, and spa-inspired bathroom finishes tailored for memorable Dodoma stays.',
         ytId: 'nyjKFixFnhg',
         images: [
-          '/media/rooms/queen/20260401_095940.webp',
-          '/media/rooms/queen/20260401_095943.webp',
           '/media/rooms/queen/20260401_100005.webp',
+          '/media/rooms/queen/20260401_095943.webp',
+          '/media/rooms/queen/20260401_095940.webp',
           '/media/rooms/queen/20260401_100012.webp',
           '/media/rooms/queen/20260401_100023.webp',
           '/media/rooms/queen/20260401_100029.webp',
@@ -209,6 +206,122 @@ function initRoomExplorer() {
           { icon: '🌅', label: 'Balcony View', detail: 'Sunrise vista' },
           { icon: '🛁', label: 'Spa Bath', detail: 'Rainfall shower' },
           { icon: '✨', label: 'Futuristic', detail: 'State-of-the-art' },
+        ],
+      },
+    },
+    mbeya: {
+      standard: {
+        title: 'Highland Standard Room',
+        category: 'STANDARD · TZS 25,000 / NIGHT',
+        priceTzs: 25000,
+        desc: 'Cozy, quiet accommodation ideal for solo travelers and short Southern Highlands stopovers with steaming 24/7 hot showers and guarded parking.',
+        ytId: 'blzjlsjTw6Q',
+        images: [
+          '/media/rooms/standard/20260401_093044.webp',
+          '/media/rooms/standard/20260401_093109.webp',
+          '/media/rooms/standard/20260401_093135.webp',
+        ],
+        features: [
+          { icon: '🛏️', label: 'Cozy Bed', detail: 'Fresh crisp linens' },
+          { icon: '♨️', label: 'Hot Shower', detail: '24/7 warm water' },
+          { icon: '🔒', label: 'Secure Compound', detail: '24/7 guarded' },
+          { icon: '☕', label: 'Room Service', detail: 'Highland tea & dining' },
+        ],
+      },
+      comfort: {
+        title: 'Highland Comfort Room',
+        category: 'COMFORT · TZS 30,000 / NIGHT',
+        priceTzs: 30000,
+        desc: 'Spacious double rooms featuring handcrafted furniture, smart TV, fast Wi-Fi, and tranquil courtyard access at 4C4P+69 Mbeya.',
+        ytId: '_TaRgT4yQoU',
+        images: [
+          '/media/tour/IMG-20260330-WA0013.webp',
+          '/media/rooms/executive/20260401_092037.webp',
+          '/media/rooms/executive/20260401_092100.webp',
+          '/media/tour/IMG-20260330-WA0019.webp',
+        ],
+        features: [
+          { icon: '🛏️', label: 'King Comfort', detail: 'Orthopedic mattress' },
+          { icon: '📶', label: 'High-Speed Wi-Fi', detail: 'Work & streaming' },
+          { icon: '🚿', label: 'Private En-Suite', detail: 'Modern stone bath' },
+          { icon: '🚗', label: 'Free Parking', detail: 'Guarded courtyard' },
+        ],
+      },
+      executive: {
+        title: 'Mbeya Executive Suite',
+        category: 'EXECUTIVE · TZS 35,000 / NIGHT',
+        priceTzs: 35000,
+        desc: 'Our flagship Mbeya rooms with expanded floor space, dedicated executive workspace, lounge seating, and quiet highland serenity.',
+        ytId: 'JHUKVRfeGuU',
+        images: [
+          '/media/rooms/prince/20260401_091329.webp',
+          '/media/rooms/prince/20260401_091430.webp',
+          '/media/rooms/prince/20260401_091519.webp',
+          '/media/tour/IMG-20260330-WA0018.webp',
+        ],
+        features: [
+          { icon: '👑', label: 'Premier Space', detail: 'Expanded suite' },
+          { icon: '💼', label: 'Executive Desk', detail: 'Business ready' },
+          { icon: '🛁', label: 'Luxury Bath', detail: 'Premium fixtures' },
+          { icon: '🍽️', label: 'Dining Access', detail: 'In-room service' },
+        ],
+      },
+    },
+    dar: {
+      standard: {
+        title: 'Coastal Standard Room',
+        category: 'STANDARD · TZS 35,000 – 40,000 / NIGHT',
+        priceTzs: 40000,
+        desc: 'Cool, whisper-quiet air-conditioned comfort minutes from Julius Nyerere International Airport — tailored for rapid transit and coastal rests.',
+        ytId: 'blzjlsjTw6Q',
+        images: [
+          '/media/rooms/standard/20260401_093044.webp',
+          '/media/rooms/standard/20260401_093109.webp',
+          '/media/tour/IMG-20260330-WA0015.webp',
+        ],
+        features: [
+          { icon: '✈️', label: 'Near JNIA Airport', detail: 'Airport Rd corridor' },
+          { icon: '❄️', label: 'Full Split AC', detail: 'Coastal cooling' },
+          { icon: '🚿', label: 'Private Bath', detail: 'Refreshing rain shower' },
+          { icon: '🕐', label: '24/7 Check-In', detail: 'Late flights welcome' },
+        ],
+      },
+      executive: {
+        title: 'Dar Executive Room',
+        category: 'EXECUTIVE · TZS 45,000 / NIGHT',
+        priceTzs: 45000,
+        desc: 'Refined business accommodation with dedicated workspace, sound-insulated finishes, crisp AC, and seamless late-night reception check-in.',
+        ytId: '_TaRgT4yQoU',
+        images: [
+          '/media/rooms/executive/20260401_092037.webp',
+          '/media/rooms/executive/20260401_092116.webp',
+          '/media/rooms/executive/20260401_092235.webp',
+          '/media/rooms/executive/20260401_092330.webp',
+        ],
+        features: [
+          { icon: '💼', label: 'Business Ready', detail: 'Dedicated workspace' },
+          { icon: '❄️', label: 'Whisper AC', detail: 'Climate control' },
+          { icon: '🛏️', label: 'King Bedding', detail: 'Restorative sleep' },
+          { icon: '🍽️', label: 'Kitchen & Bar', detail: 'Fresh Swahili cuisine' },
+        ],
+      },
+      deluxe: {
+        title: 'Dar Deluxe Suite',
+        category: 'DELUXE · TZS 50,000 – 60,000 / NIGHT',
+        priceTzs: 55000,
+        desc: 'Our finest 1st Floor coastal suites (Ax730 & Ax740) offering generous living area, stone-and-glass luxury bath finishes, and airport proximity.',
+        ytId: 'zT-iayLN3OM',
+        images: [
+          '/media/rooms/king/20260401_093636.webp',
+          '/media/rooms/king/20260401_093719.webp',
+          '/media/rooms/queen/20260401_100005.webp',
+          '/media/rooms/queen/20260401_100023.webp',
+        ],
+        features: [
+          { icon: '💎', label: 'Deluxe Suite', detail: '1st floor privacy' },
+          { icon: '🛋️', label: 'Extra Space', detail: 'Lounge & wardrobe' },
+          { icon: '🛁', label: 'Spa Bathroom', detail: 'Stone & glass' },
+          { icon: '✈️', label: 'Express Transit', detail: 'Airport Rd access' },
         ],
       },
     },
@@ -257,7 +370,7 @@ function initRoomExplorer() {
 
       imageCountEl.innerHTML = `
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>
-        <span>${data.images.length} Photos</span> ·
+        <span>${data.images.length} Photos</span> &middot;
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="5 3 19 12 5 21 5 3"/></svg>
         <span>1 Video Tour</span>
       `;
@@ -285,6 +398,7 @@ function initRoomExplorer() {
         thumb.className = 'thumb-item' + (idx === 0 ? ' active' : '');
         const img = document.createElement('img');
         img.src = imgSrc.replace(/\.webp$/, '-thumb.webp');
+        img.onerror = () => { if (img.src !== imgSrc) img.src = imgSrc; };
         img.alt = `${data.title} - Photo ${idx + 1}`;
         thumb.appendChild(img);
         thumb.addEventListener('click', () => navigateTo(idx));
@@ -297,10 +411,31 @@ function initRoomExplorer() {
         heroCounter.textContent = `1 / ${data.images.length}`;
       }
 
+      refreshBookButtonLabel();
       displayArea.style.opacity = '1';
       displayArea.style.transform = 'translateY(0)';
-    }, 260);
+    }, 220);
   }
+
+  function refreshBookButtonLabel() {
+    if (!bookRoomBtn) return;
+    const liveAvail = window.__LATEST_BRANCH_AVAIL;
+    const tier = liveAvail?.tiers?.find(t => t.slug === activeKey);
+    const data = roomData[activeKey];
+    if (tier) {
+      bookRoomBtn.textContent = tier.availableCount > 0
+        ? `Book ${data?.title || tier.name} (${tier.availableCount} Open) →`
+        : `${data?.title || tier.name} — Fully Booked for Dates`;
+      bookRoomBtn.disabled = tier.availableCount <= 0;
+      bookRoomBtn.style.opacity = tier.availableCount <= 0 ? '0.5' : '';
+    } else {
+      bookRoomBtn.textContent = 'Book This Room Instantly →';
+      bookRoomBtn.disabled = false;
+      bookRoomBtn.style.opacity = '';
+    }
+  }
+
+  window.addEventListener('ilongostan:branch-availability-loaded', refreshBookButtonLabel);
 
   if (prevBtn) prevBtn.addEventListener('click', () => navigateTo(currentIndex - 1));
   if (nextBtn) nextBtn.addEventListener('click', () => navigateTo(currentIndex + 1));
@@ -329,7 +464,8 @@ function initRoomExplorer() {
 
       window.IlongostanBooking.openBookingModal({
         hotelSlug: branchSlug,
-        hotelName: liveAvail?.hotel?.name || 'Ilongostan Lodge Dodoma',
+        hotelName: liveAvail?.hotel?.name || `Ilongostan Lodge ${branchSlug}`,
+        hotelAddress: liveAvail?.hotel?.address || '',
         hotelPhone: liveAvail?.hotel?.phone || '0744306626',
         hotelWhatsapp: liveAvail?.hotel?.whatsapp || '255744306626',
         roomTypeSlug: activeKey,
@@ -360,7 +496,38 @@ function initRoomExplorer() {
     });
   });
 
-  updateDisplay('standard');
+  updateDisplay(activeKey);
+}
+
+function initFaqAccordion() {
+  document.querySelectorAll('.faq-q').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const item = btn.closest('.faq-item');
+      if (!item) return;
+      const isOpen = item.classList.toggle('open');
+      btn.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
+    });
+  });
+}
+
+function initWhatsAppConcierge() {
+  if (document.querySelector('.wa-concierge-fab')) return;
+  const branchSlug = document.getElementById('liveBranchAvailability')?.dataset?.hotelSlug || '';
+  const map = {
+    dodoma: { phone: '255744306626', label: 'Dodoma Reception' },
+    mbeya: { phone: '255767306626', label: 'Mbeya Reception' },
+    dar: { phone: '255759306656', label: 'Dar es Salaam Reception' },
+  };
+  const cfg = map[branchSlug] || { phone: '255744306626', label: '24/7 Concierge' };
+  const text = encodeURIComponent(`Hello ${cfg.label} at Ilongostan Lodge, I would like assistance with my reservation.`);
+  const a = document.createElement('a');
+  a.className = 'wa-concierge-fab';
+  a.href = `https://wa.me/${cfg.phone}?text=${text}`;
+  a.target = '_blank';
+  a.rel = 'noopener';
+  a.setAttribute('aria-label', 'Chat with 24/7 WhatsApp Reception');
+  a.innerHTML = `<span>💬</span><span>WhatsApp ${cfg.label}</span>`;
+  document.body.appendChild(a);
 }
 
 function switchMap(branch) {
@@ -369,9 +536,9 @@ function switchMap(branch) {
   if (!mapFrame) return;
 
   const maps = {
-    dodoma: 'https://www.google.com/maps/embed?pb=!1m18!1m12!1m3!1d3967.5855452285!2d35.74790781!3d-6.160475899999999!2m3!1f0!2f0!3f0!3m2!1i1024!2i768!4f13.1!3m3!1m2!1s0x184de50002b66217%3A0x30a03666a5d842d5!2sIlongostan%20lodge%20dodoma!5e0!3m2!1sen!2stz!4v1712000000000!5m2!1sen!2stz',
-    dar: 'https://www.google.com/maps/embed?pb=!1m18!1m12!1m3!1d3961.5!2d39.2244762!3d-6.8724553!2m3!1f0!2f0!3f0!3m2!1i1024!2i768!4f13.1!3m3!1m2!1s0x185c49dba0538c39%3A0x7a36e1cba854b90e!2sIlongostan%20lodge%20Dar%20es%20salaam.!5e0!3m2!1sen!2stz!4v1712000000000!5m2!1sen!2stz',
-    mbeya: 'https://www.google.com/maps/embed?pb=!1m18!1m12!1m3!1d15788.97!2d33.43341!3d-8.89448!2m3!1f0!2f0!3f0!3m2!1i1024!2i768!4f13.1!3m3!1m2!1s0x1900a00041cc036f%3A0x798c1fc809b1be52!2sIlongostan%20lodge%20Mbeya!5e0!3m2!1sen!2stz!4v1711990000000!5m2!1sen!2stz',
+    dodoma: 'https://maps.google.com/maps?q=-6.1604759,35.7479078+(Ilongostan+Lodge+Dodoma)&t=&z=16&ie=UTF8&iwloc=B&output=embed',
+    dar: 'https://maps.google.com/maps?q=-6.8724553,39.2244762+(Ilongostan+Lodge+Dar+es+Salaam)&t=&z=16&ie=UTF8&iwloc=B&output=embed',
+    mbeya: 'https://maps.google.com/maps?q=-8.89448,33.43341+(Ilongostan+Lodge+Mbeya)&t=&z=16&ie=UTF8&iwloc=B&output=embed',
   };
 
   mapFrame.style.opacity = '0.4';

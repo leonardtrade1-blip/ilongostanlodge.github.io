@@ -9,10 +9,24 @@
   <meta property="og:image" content="/media/tour/IMG-20260330-WA0016.webp">
 
   <title>Dodoma Branch — ILONGOSTAN LODGE | Tanzania's Capital</title>
-  <link rel="stylesheet" href="/assets/css/style.css?v=3.0">
-  <link rel="stylesheet" href="/assets/css/dodoma.css?v=3.0">
-  <link rel="stylesheet" href="/assets/css/booking.css?v=3.0">
+  <link rel="stylesheet" href="/assets/css/style.css?v=4.2">
+  <link rel="stylesheet" href="/assets/css/dodoma.css?v=4.2">
+  <link rel="stylesheet" href="/assets/css/booking.css?v=4.2">
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🏨</text></svg>">
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "Hotel",
+    "name": "Ilongostan Lodge Dodoma",
+    "description": "17 luxury rooms in Tanzania's capital across Standard, Executive, Royal Queen, Royal Prince, and Royal King suites with live reception PMS booking.",
+    "priceRange": "TZS 40,000 - TZS 70,000",
+    "checkinTime": "14:00",
+    "checkoutTime": "11:00",
+    "telephone": "+255744306626",
+    "email": "ilongo1@yahoo.com",
+    "address": { "@type": "PostalAddress", "addressLocality": "Dodoma", "addressCountry": "TZ" }
+  }
+  </script>
   <style>
     #preloader {
       position: fixed; inset: 0; z-index: 99999; background: var(--bg-primary);
@@ -79,6 +93,7 @@
   <section class="section" id="live-availability" style="padding-bottom: 30px;">
     <div class="container">
       <div id="liveBranchAvailability" data-hotel-slug="dodoma"></div>
+      <div id="branchRoomComparison"></div>
     </div>
   </section>
 
@@ -204,6 +219,32 @@
     </div>
   </section>
 
+  <!-- House Policies & Guest FAQ -->
+  <section class="section" id="policies-dodoma" style="background: var(--bg-secondary);">
+    <div class="container">
+      <div class="section-header reveal">
+        <div class="section-tag">Good to Know</div>
+        <h2 class="section-title">Stay Policies &amp; <span class="highlight">Check-In</span></h2>
+      </div>
+      <div class="policy-grid">
+        <div class="policy-card"><h4>Check-In &amp; Out</h4><p>Check-in from 14:00 EAT; check-out by 11:00 EAT. Late-night reception is open 24/7 — note your ETA during booking.</p></div>
+        <div class="policy-card"><h4>Payment at Arrival</h4><p>TZS 0 online deposit needed. Settle at reception prior to key handover via Cash, M-Pesa, Yas Mixx, or Airtel Money.</p></div>
+        <div class="policy-card"><h4>No Account Needed</h4><p>Instant booking lock + scannable QR Check-In Pass saved directly on your device. Optional Gmail Hub available for frequent guests.</p></div>
+        <div class="policy-card"><h4>Free Cancellation</h4><p>Cancel or update your arrival time online anytime before arrival in My Bookings with immediate PMS room release.</p></div>
+      </div>
+      <div class="faq-list">
+        <div class="faq-item">
+          <button type="button" class="faq-q" aria-expanded="false"><span>Which floors are the Dodoma suites on?</span><span class="faq-chevron">+</span></button>
+          <div class="faq-a">Standard and Executive rooms span Ground, First, and Second floors; Royal Queen and Royal Prince Suites are on the First and Second floors; and Royal King crown suites occupy the quiet top Second Floor.</div>
+        </div>
+        <div class="faq-item">
+          <button type="button" class="faq-q" aria-expanded="false"><span>Do I need a receipt or account to check in at Dodoma?</span><span class="faq-chevron">+</span></button>
+          <div class="faq-a">Simply present your booking reference (ILO-DOD-...) or your Digital QR Check-In Pass saved on your phone. No login or account is required.</div>
+        </div>
+      </div>
+    </div>
+  </section>
+
   <!-- Location & Contact Section -->
   <section class="section" id="contact-dodoma">
     <div class="container">
@@ -250,8 +291,10 @@
   <button class="back-to-top" id="backToTop" aria-label="Back to top">↑</button>
 
   <script src="/assets/js/firebase-guest-config.js"></script>
-  <script src="/assets/js/booking-engine.js?v=3.0"></script>
-  <script src="/assets/js/site.js?v=3.0"></script>
+  <script src="/assets/js/qrcode.min.js?v=4.2"></script>
+  <script src="/assets/js/qr-pass.js?v=4.2"></script>
+  <script src="/assets/js/booking-engine.js?v=4.2"></script>
+  <script src="/assets/js/site.js?v=4.2"></script>
   <script>
     const btt = document.getElementById('backToTop');
     window.addEventListener('scroll', () => btt.classList.toggle('visible', window.pageYOffset > 500));
