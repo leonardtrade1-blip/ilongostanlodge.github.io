@@ -1,0 +1,20 @@
+{
+  "name": "ilongostan-lodge-web",
+  "version": "2.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Ilongostan Lodge Cloudflare-First Website & Two-Way Booking Platform",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "test": "node --test tests/*.test.mjs",
+    "media:optimize": "python scripts/optimize_media.py",
+    "media:sync-r2": "node scripts/sync-media-to-r2.mjs",
+    "db:migrate:local": "wrangler d1 migrations apply ilongostan-lodge-db --local",
+    "db:migrate:remote": "wrangler d1 migrations apply ilongostan-lodge-db --remote",
+    "domain:attach": "node scripts/attach-cloudflare-domain.mjs"
+  },
+  "devDependencies": {
+    "wrangler": "^4.170.0"
+  }
+}

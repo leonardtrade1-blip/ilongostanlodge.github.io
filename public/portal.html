@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="ILONGOSTAN LODGE Guest Portal — Look up, manage, or cancel your reservations across Dodoma, Mbeya, and Dar es Salaam.">
+  <meta name="theme-color" content="#07070d">
+  <title>My Bookings &amp; Guest Portal — ILONGOSTAN LODGE</title>
+  <link rel="stylesheet" href="/assets/css/style.css?v=3.0">
+  <link rel="stylesheet" href="/assets/css/booking.css?v=3.0">
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🏨</text></svg>">
+</head>
+<body>
+  <div class="nav-overlay"></div>
+  <nav class="navbar scrolled" id="navbar">
+    <div class="nav-container">
+      <a href="/index.html" class="nav-brand">
+        <div class="nav-logo-icon">IL</div>
+        <span class="nav-logo">Ilongostan Lodge</span>
+      </a>
+      <div class="nav-links" id="navLinks">
+        <a href="/index.html" class="nav-link">Home</a>
+        <a href="/dodoma.html" class="nav-link">Dodoma</a>
+        <a href="/mbeya.html" class="nav-link">Mbeya</a>
+        <a href="/dar.html" class="nav-link">Dar es Salaam</a>
+        <a href="/portal.html" class="nav-link active">My Bookings</a>
+        <a href="/index.html#branches" class="nav-cta">New Booking</a>
+      </div>
+      <div class="nav-toggle" id="navToggle"><span></span><span></span><span></span></div>
+    </div>
+  </nav>
+
+  <section class="portal-hero">
+    <div class="container">
+      <div class="section-tag">Returning Guest Portal</div>
+      <h1 class="section-title" style="text-align:left;margin-bottom:10px;">Manage Your <span class="highlight">Reservations</span></h1>
+      <p style="color:var(--white-muted);max-width:720px;">Look up any booking by confirmation reference across Dodoma, Mbeya, and Dar es Salaam, or sign in to view your complete stay history.</p>
+    </div>
+  </section>
+
+  <section class="section" id="guestPortalApp" style="padding-top:20px;">
+    <div class="container">
+      <div class="portal-grid">
+        <div class="portal-card">
+          <div style="font-size:0.75rem;color:var(--gold);text-transform:uppercase;letter-spacing:1.8px;margin-bottom:6px;">No Account Needed</div>
+          <h2 style="font-family:var(--font-heading);font-size:1.5rem;margin-bottom:16px;">Quick Booking Lookup</h2>
+          <form id="portalLookupForm" class="ilo-form-grid">
+            <div class="ilo-form-group full">
+              <label for="lookupRef">Booking Reference *</label>
+              <input id="lookupRef" type="text" required placeholder="e.g. ILO-DOD-20261201-A1B2C3">
+            </div>
+            <div class="ilo-form-group full">
+              <label for="lookupContact">Phone or Email Used When Booking *</label>
+              <input id="lookupContact" type="text" required placeholder="e.g. 0744306626 or guest@example.com">
+            </div>
+            <div class="ilo-form-group full">
+              <button type="submit" class="btn btn-primary" style="width:100%;justify-content:center;">Find Reservation →</button>
+            </div>
+          </form>
+          <div id="portalLookupResult"></div>
+        </div>
+
+        <div class="portal-card">
+          <div style="font-size:0.75rem;color:var(--gold);text-transform:uppercase;letter-spacing:1.8px;margin-bottom:6px;">Unified Cross-Branch Account</div>
+          <h2 style="font-family:var(--font-heading);font-size:1.5rem;margin-bottom:16px;">Guest Portal Sign-In</h2>
+          <div id="portalAuthBox"></div>
+        </div>
+      </div>
+
+      <div class="portal-card">
+        <h3 style="font-family:var(--font-heading);font-size:1.4rem;margin-bottom:16px;">Your Stays Across Dodoma, Mbeya &amp; Dar es Salaam</h3>
+        <div id="portalBookingsList"></div>
+      </div>
+    </div>
+  </section>
+
+  <footer class="footer">
+    <div class="container">
+      <div class="footer-bottom">
+        <div class="footer-copyright">&copy; 2026 ILONGOSTAN LODGE.</div>
+        <div style="display:flex;gap:18px;font-size:0.85rem;">
+          <a href="/index.html">Home</a>
+          <a href="/dodoma.html">Dodoma</a>
+          <a href="/mbeya.html">Mbeya</a>
+          <a href="/dar.html">Dar es Salaam</a>
+        </div>
+      </div>
+    </div>
+  </footer>
+
+  <script src="/assets/js/firebase-guest-config.js"></script>
+  <script src="/assets/js/booking-engine.js?v=3.0"></script>
+  <script src="/assets/js/site.js?v=3.0"></script>
+</body>
+</html>

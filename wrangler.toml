@@ -1,0 +1,58 @@
+name = "ilongostan-lodge-web"
+account_id = "162bb8e9ee91cf94c58f149168e03ec4"
+main = "src/worker.js"
+compatibility_date = "2026-10-01"
+compatibility_flags = ["nodejs_compat"]
+workers_dev = true
+
+[assets]
+directory = "./public"
+binding = "ASSETS"
+html_handling = "auto-trailing-slash"
+run_worker_first = ["/api/*", "/webhooks/*", "/media/*", "/robots.txt", "/sitemap.xml"]
+
+[vars]
+PMS_GATEWAY_URL = "https://ilongostan-hotel-gateway.leonardmalaysian.workers.dev"
+STAFF_ALERT_EMAIL = "ilongo1@yahoo.com"
+BOOKING_FROM_EMAIL = "bookings@ilongostanlodge.com"
+FIREBASE_GUEST_PROJECT_ID = "ilongostan-lodge-guests-tz"
+SITE_ORIGIN = "https://ilongostan-lodge-web.ilongostanlodge.workers.dev"
+CANONICAL_DOMAIN = ""
+
+# Cloudflare Registrar .com Custom Domains (populated automatically by `npm run domain:attach -- <yourdomain.com>`):
+# routes = [
+#   { pattern = "ilongostanlodge.com", custom_domain = true },
+#   { pattern = "www.ilongostanlodge.com", custom_domain = true }
+# ]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "ilongostan-lodge-db"
+database_id = "81d32e5b-ad17-4af1-976f-689e55bf1e5a"
+migrations_dir = "migrations"
+
+[triggers]
+crons = ["*/5 * * * *"]
+
+# Optional zero-egress R2 bucket (enable R2 in Cloudflare Dashboard, then uncomment or run scripts/bootstrap-cloudflare.mjs):
+# [[r2_buckets]]
+# binding = "MEDIA_BUCKET"
+# bucket_name = "ilongostan-media"
+
+# Optional Cloudflare Queue for high-volume async retries (uncomment after `wrangler queues create ilongostan-sync-retry`):
+# [[queues.producers]]
+# binding = "SYNC_QUEUE"
+# queue = "ilongostan-sync-retry"
+# [[queues.consumers]]
+# queue = "ilongostan-sync-retry"
+# max_batch_size = 10
+# max_retries = 5
+
+# Optional Cloudflare Email Service binding (attach custom .com domain first):
+# [[send_email]]
+# name = "EMAIL_SENDER"
+# destination_address = "ilongo1@yahoo.com"
+
+# Secrets (set via `npx wrangler secret put <KEY>` — NEVER commit):
+# - WEBSITE_BRIDGE_SECRET (shared 256-bit HMAC secret with ilongostan-hotel-gateway)
+# - RESEND_API_KEY (optional external transactional email API key if PMS doesn't email guests)

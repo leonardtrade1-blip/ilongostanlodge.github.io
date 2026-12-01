@@ -1,0 +1,172 @@
+-- Seed all 3 Ilongostan Lodge properties, room tiers, and canonical rooms aligned with HOTEL PMS (lodge1, lodge2, lodge3)
+
+INSERT OR REPLACE INTO hotels (
+  id, slug, name, city, address, phone, whatsapp, email, tagline, description, map_embed_url, hero_image, room_count, min_price_tzs, max_price_tzs, badge_label, updated_at
+) VALUES
+(
+  'lodge3',
+  'dodoma',
+  'Ilongostan Lodge Dodoma',
+  'Dodoma',
+  'Dodoma, Tanzania',
+  '0744306626',
+  '255744306626',
+  'ilongo1@yahoo.com',
+  'Tanzania''s Capital — Architectural Luxury',
+  'Our newest and most architecturally stunning branch in the heart of Tanzania''s capital city. Featuring 17 handcrafted rooms across Standard, Executive, Royal Queen, Royal Prince, and Royal King suites.',
+  'https://maps.google.com/maps?q=-6.1604759,35.7479078+(Ilongostan+Lodge+Dodoma)&t=&z=16&ie=UTF8&iwloc=B&output=embed',
+  '/media/tour/IMG-20260330-WA0016.webp',
+  17, 40000, 70000, 'Flagship Capital Branch', '2026-12-01T00:00:00Z'
+),
+(
+  'lodge2',
+  'mbeya',
+  'Ilongostan Lodge Mbeya',
+  'Mbeya',
+  '4C4P+69, Mbeya, Tanzania',
+  '0767306626',
+  '255767306626',
+  'ilongo1@yahoo.com',
+  'Southern Highlands — Original Comfort',
+  'Our heritage flagship in the cool Southern Highlands of Mbeya (4C4P+69). Offering 16 serene, impeccably kept rooms with warm Tanzanian hospitality, instant online availability, and 24/7 reception.',
+  'https://maps.google.com/maps?q=-8.89448,33.43341+(Ilongostan+Lodge+Mbeya)&t=&z=16&ie=UTF8&iwloc=B&output=embed',
+  '/media/tour/IMG-20260330-WA0018.webp',
+  16, 25000, 35000, 'Southern Highlands', '2026-12-01T00:00:00Z'
+),
+(
+  'lodge1',
+  'dar',
+  'Ilongostan Lodge Dar es Salaam',
+  'Dar es Salaam',
+  'Airport Rd, Dar es Salaam, Tanzania',
+  '0759306656',
+  '255759306656',
+  'ilongo1@yahoo.com',
+  'Coastal Metropolis — Airport Corridor',
+  'Positioned minutes from Julius Nyerere International Airport on Airport Rd, Dar es Salaam. 13 quiet, air-conditioned luxury rooms tailored for business travelers, transit guests, and coastal stays.',
+  'https://maps.google.com/maps?q=-6.8724553,39.2244762+(Ilongostan+Lodge+Dar+es+Salaam)&t=&z=16&ie=UTF8&iwloc=B&output=embed',
+  '/media/tour/IMG-20260330-WA0015.webp',
+  13, 35000, 60000, 'Airport Corridor', '2026-12-01T00:00:00Z'
+);
+
+-- Room Types
+INSERT OR REPLACE INTO room_types (
+  id, hotel_id, slug, name, category_label, description, price_tzs, max_guests, youtube_id, features_json, photos_json, sort_order
+) VALUES
+-- Dodoma (lodge3)
+('lodge3-standard', 'lodge3', 'standard', 'Standard Room', 'STANDARD',
+ 'Elegant handcrafted dark wood furniture, split air conditioning, stone-finished private bath, and plush bedding at exceptional value.',
+ 40000, 2, 'kIR3uH8tgv4',
+ '[{"icon":"🛏️","label":"Premium Bed","detail":"King-size comfort"},{"icon":"❄️","label":"Climate Control","detail":"Split AC system"},{"icon":"🚿","label":"Private Bath","detail":"Stone-finished"},{"icon":"✨","label":"Luxury Finish","detail":"Dark wood & stone"}]',
+ '["/media/rooms/standard/20260401_093044.webp","/media/rooms/standard/20260401_093109.webp","/media/rooms/standard/20260401_093135.webp"]', 1),
+('lodge3-executive', 'lodge3', 'executive', 'Executive Suite', 'EXECUTIVE',
+ 'Superior furniture, dedicated business workspace, panoramic windows, and spacious layout built for modern executives and extended stays.',
+ 50000, 2, 'gWdzuTZ27a4',
+ '[{"icon":"🛏️","label":"Executive Bed","detail":"Oversized king"},{"icon":"💼","label":"Work Desk","detail":"Business ready"},{"icon":"🚿","label":"Rain Shower","detail":"Premium fixtures"},{"icon":"🪟","label":"Elegant Views","detail":"Panoramic windows"}]',
+ '["/media/rooms/executive/20260401_092037.webp","/media/rooms/executive/20260401_092042.webp","/media/rooms/executive/20260401_092100.webp","/media/rooms/executive/20260401_092116.webp","/media/rooms/executive/20260401_092122.webp","/media/rooms/executive/20260401_092214.webp","/media/rooms/executive/20260401_092235.webp","/media/rooms/executive/20260401_092258.webp","/media/rooms/executive/20260401_092330.webp"]', 2),
+('lodge3-queen', 'lodge3', 'queen', 'Royal Queen Suite', 'ROYAL · QUEEN',
+ 'Private sunrise balcony, designer stone bathroom with rainfall shower, and elevated royal styling on Dodoma''s upper floors.',
+ 60000, 2, 'nyjKFixFnhg',
+ '[{"icon":"👸","label":"Queen Suite","detail":"Luxury balcony"},{"icon":"🌅","label":"Balcony View","detail":"Sunrise vista"},{"icon":"🛁","label":"Spa Bath","detail":"Rainfall shower"},{"icon":"✨","label":"Futuristic","detail":"State-of-the-art"}]',
+ '["/media/rooms/queen/20260401_100005.webp","/media/rooms/queen/20260401_095943.webp","/media/rooms/queen/20260401_095940.webp","/media/rooms/queen/20260401_100012.webp","/media/rooms/queen/20260401_100023.webp","/media/rooms/queen/20260401_100029.webp","/media/rooms/queen/20260401_100044.webp","/media/rooms/queen/20260401_100054.webp","/media/rooms/queen/20260401_100103.webp","/media/rooms/queen/20260401_100108.webp","/media/rooms/queen/20260401_100127.webp","/media/rooms/queen/20260401_100131.webp"]', 3),
+('lodge3-prince', 'lodge3', 'prince', 'Royal Prince Suite', 'ROYAL · PRINCE',
+ 'Generous lounge proportions, bespoke ambient lighting, and refined views curated for distinguished travelers.',
+ 70000, 2, '4LDvjx9NQ9k',
+ '[{"icon":"🤴","label":"Prince Suite","detail":"Generous layout"},{"icon":"🛋️","label":"Lounge Area","detail":"Designer seating"},{"icon":"🚿","label":"Stone Bath","detail":"Designer vanity"},{"icon":"🌆","label":"City Horizon","detail":"Elevated views"}]',
+ '["/media/rooms/prince/20260401_091329.webp","/media/rooms/prince/20260401_091348.webp","/media/rooms/prince/20260401_091430.webp","/media/rooms/prince/20260401_091435.webp","/media/rooms/prince/20260401_091450.webp","/media/rooms/prince/20260401_091519.webp","/media/rooms/prince/20260401_091525.webp","/media/rooms/prince/20260401_091602.webp","/media/rooms/prince/20260401_091608.webp","/media/rooms/prince/20260401_091624.webp","/media/rooms/prince/20260401_091900.webp"]', 4),
+('lodge3-king', 'lodge3', 'king', 'Royal King Suite', 'ROYAL · KING',
+ 'Our flagship crown jewel suite on the top floor — panoramic Dodoma skyline views, grand king bed, spa bathroom, and bespoke dark-wood craftsmanship.',
+ 70000, 2, 'zT-iayLN3OM',
+ '[{"icon":"👑","label":"Royal Bed","detail":"Grand king suite"},{"icon":"🏔️","label":"Grand Views","detail":"Panoramic skyline"},{"icon":"🛁","label":"Luxury Bath","detail":"Spa-level design"},{"icon":"💎","label":"Premium Suite","detail":"Crown jewel"}]',
+ '["/media/rooms/king/20260401_093636.webp","/media/rooms/king/20260401_093648.webp","/media/rooms/king/20260401_093651.webp","/media/rooms/king/20260401_093659.webp","/media/rooms/king/20260401_093719.webp","/media/rooms/king/20260401_093728.webp","/media/rooms/king/20260401_093755.webp","/media/rooms/king/20260401_093959.webp","/media/rooms/king/20260401_094004.webp","/media/rooms/king/20260401_094032.webp","/media/rooms/king/20260401_094043.webp","/media/rooms/king/20260401_094049.webp","/media/rooms/king/20260401_094054.webp","/media/rooms/king/20260401_094058.webp"]', 5),
+
+-- Mbeya (lodge2)
+('lodge2-standard', 'lodge2', 'standard', 'Highland Standard Room', 'STANDARD',
+ 'Cozy, quiet accommodation ideal for solo travelers and short Southern Highlands stopovers with hot showers and 24/7 reception.',
+ 25000, 2, 'blzjlsjTw6Q',
+ '[{"icon":"🛏️","label":"Cozy Bed","detail":"Fresh crisp linens"},{"icon":"♨️","label":"Hot Shower","detail":"24/7 warm water"},{"icon":"🔒","label":"Secure Compound","detail":"24/7 guarded"},{"icon":"☕","label":"Room Service","detail":"Highland tea & dining"}]',
+ '["/media/rooms/standard/20260401_093044.webp","/media/rooms/standard/20260401_093109.webp","/media/rooms/standard/20260401_093135.webp"]', 1),
+('lodge2-comfort', 'lodge2', 'comfort', 'Highland Comfort Room', 'COMFORT',
+ 'Spacious double rooms featuring handcrafted furniture, smart TV, high-speed Wi-Fi, and easy ground/main floor courtyard access.',
+ 30000, 2, '_TaRgT4yQoU',
+ '[{"icon":"🛏️","label":"King Comfort","detail":"Orthopedic mattress"},{"icon":"📶","label":"High-Speed Wi-Fi","detail":"Work & streaming"},{"icon":"🚿","label":"Private En-suite","detail":"Modern stone bath"},{"icon":"🚗","label":"Free Parking","detail":"Guarded courtyard"}]',
+ '["/media/tour/IMG-20260330-WA0013.webp","/media/rooms/executive/20260401_092037.webp","/media/rooms/executive/20260401_092100.webp","/media/tour/IMG-20260330-WA0019.webp"]', 2),
+('lodge2-executive', 'lodge2', 'executive', 'Mbeya Executive Suite', 'EXECUTIVE',
+ 'Our premier Mbeya rooms with expanded floor space, lounge seating, executive desk, and tranquil highland courtyard views.',
+ 35000, 2, 'JHUKVRfeGuU',
+ '[{"icon":"👑","label":"Premier Space","detail":"Expanded suite"},{"icon":"💼","label":"Executive Desk","detail":"Business ready"},{"icon":"🛁","label":"Luxury Bath","detail":"Premium fixtures"},{"icon":"🍽️","label":"Dining Access","detail":"In-room service"}]',
+ '["/media/rooms/prince/20260401_091329.webp","/media/rooms/prince/20260401_091430.webp","/media/rooms/prince/20260401_091519.webp","/media/tour/IMG-20260330-WA0018.webp"]', 3),
+
+-- Dar es Salaam (lodge1)
+('lodge1-standard', 'lodge1', 'standard', 'Coastal Standard Room', 'STANDARD',
+ 'Cool air-conditioned comfort minutes from Julius Nyerere International Airport — ideal for arrivals, departures, and city visits.',
+ 40000, 2, 'blzjlsjTw6Q',
+ '[{"icon":"✈️","label":"Near Airport","detail":"Airport Rd corridor"},{"icon":"❄️","label":"Full AC","detail":"Coastal cooling"},{"icon":"🚿","label":"Private Bath","detail":"Refreshing rain shower"},{"icon":"🕐","label":"24/7 Check-in","detail":"Late flights welcome"}]',
+ '["/media/rooms/standard/20260401_093044.webp","/media/rooms/standard/20260401_093109.webp","/media/tour/IMG-20260330-WA0015.webp"]', 1),
+('lodge1-executive', 'lodge1', 'executive', 'Dar Executive Room', 'EXECUTIVE',
+ 'Refined business accommodation with dedicated desk, crisp AC, sound-insulated finishes, and rapid check-in/out.',
+ 45000, 2, '_TaRgT4yQoU',
+ '[{"icon":"💼","label":"Business Ready","detail":"Dedicated workspace"},{"icon":"❄️","label":"Split AC","detail":"Whisper quiet"},{"icon":"🛏️","label":"King Bedding","detail":"Restorative sleep"},{"icon":"🍽️","label":"Kitchen & Bar","detail":"Fresh Swahili cuisine"}]',
+ '["/media/rooms/executive/20260401_092037.webp","/media/rooms/executive/20260401_092116.webp","/media/rooms/executive/20260401_092235.webp","/media/rooms/executive/20260401_092330.webp"]', 2),
+('lodge1-deluxe', 'lodge1', 'deluxe', 'Dar Deluxe Suite', 'DELUXE',
+ 'Our finest coastal suites (Ax730 & Ax740) on the 1st Floor offering generous living space, luxury bath finishes, and serene airport-side convenience.',
+ 55000, 2, 'zT-iayLN3OM',
+ '[{"icon":"💎","label":"Deluxe Suite","detail":"First floor privacy"},{"icon":"🛋️","label":"Extra Space","detail":"Lounge & wardrobe"},{"icon":"🛁","label":"Spa Bathroom","detail":"Stone & glass"},{"icon":"✈️","label":"Express Transit","detail":"Airport Rd access"}]',
+ '["/media/rooms/king/20260401_093636.webp","/media/rooms/king/20260401_093719.webp","/media/rooms/queen/20260401_100005.webp","/media/rooms/queen/20260401_100023.webp"]', 3);
+
+-- Canonical 46 Rooms matching HOTEL src/constants.ts 1:1
+INSERT OR REPLACE INTO rooms (id, hotel_id, room_type_id, name, floor, price_tzs, is_active, is_ooo, updated_at) VALUES
+-- Dar es Salaam (lodge1: 13 rooms)
+('l1r1', 'lodge1', 'lodge1-standard', 'Ax640', '1st Floor', 35000, 1, 0, '2026-12-01T00:00:00Z'),
+('l1r2', 'lodge1', 'lodge1-standard', 'Dg 5', 'Ground Floor', 40000, 1, 0, '2026-12-01T00:00:00Z'),
+('l1r3', 'lodge1', 'lodge1-standard', 'Dg 3', 'Ground Floor', 40000, 1, 0, '2026-12-01T00:00:00Z'),
+('l1r4', 'lodge1', 'lodge1-standard', 'Dg 1', 'Ground Floor', 40000, 1, 0, '2026-12-01T00:00:00Z'),
+('l1r5', 'lodge1', 'lodge1-executive', 'MD717', '1st Floor', 45000, 1, 0, '2026-12-01T00:00:00Z'),
+('l1r6', 'lodge1', 'lodge1-executive', 'Ap710', '1st Floor', 45000, 1, 0, '2026-12-01T00:00:00Z'),
+('l1r7', 'lodge1', 'lodge1-deluxe', 'Ax740', '1st Floor', 60000, 1, 0, '2026-12-01T00:00:00Z'),
+('l1r8', 'lodge1', 'lodge1-deluxe', 'Ax730', '1st Floor', 50000, 1, 0, '2026-12-01T00:00:00Z'),
+('l1r9', 'lodge1', 'lodge1-executive', 'Dg 66', 'Ground Floor', 45000, 1, 0, '2026-12-01T00:00:00Z'),
+('l1r10', 'lodge1', 'lodge1-executive', 'Dg 33', 'Ground Floor', 45000, 1, 0, '2026-12-01T00:00:00Z'),
+('l1r11', 'lodge1', 'lodge1-executive', 'Dg 11', 'Ground Floor', 45000, 1, 0, '2026-12-01T00:00:00Z'),
+('l1r12', 'lodge1', 'lodge1-executive', 'Dg 7', 'Ground Floor', 45000, 1, 0, '2026-12-01T00:00:00Z'),
+('l1r13', 'lodge1', 'lodge1-executive', 'Dg 9', 'Ground Floor', 45000, 1, 0, '2026-12-01T00:00:00Z'),
+-- Mbeya (lodge2: 16 rooms)
+('l2r1', 'lodge2', 'lodge2-comfort', 'DG 55', 'Main Floor', 30000, 1, 0, '2026-12-01T00:00:00Z'),
+('l2r2', 'lodge2', 'lodge2-executive', 'RX 3j', 'Main Floor', 35000, 1, 0, '2026-12-01T00:00:00Z'),
+('l2r3', 'lodge2', 'lodge2-comfort', 'CH 700', 'Main Floor', 30000, 1, 0, '2026-12-01T00:00:00Z'),
+('l2r4', 'lodge2', 'lodge2-comfort', 'M 70', 'Main Floor', 30000, 1, 0, '2026-12-01T00:00:00Z'),
+('l2r5', 'lodge2', 'lodge2-executive', 'Dc v5', 'Main Floor', 35000, 1, 0, '2026-12-01T00:00:00Z'),
+('l2r6', 'lodge2', 'lodge2-standard', 'RX z92', 'Main Floor', 25000, 1, 0, '2026-12-01T00:00:00Z'),
+('l2r7', 'lodge2', 'lodge2-standard', 'A 7j', 'Main Floor', 25000, 1, 0, '2026-12-01T00:00:00Z'),
+('l2r8', 'lodge2', 'lodge2-executive', 'DG 77', 'Main Floor', 35000, 1, 0, '2026-12-01T00:00:00Z'),
+('l2r9', 'lodge2', 'lodge2-comfort', 'Rx 720', 'Main Floor', 30000, 1, 0, '2026-12-01T00:00:00Z'),
+('l2r10', 'lodge2', 'lodge2-comfort', 'A 85', 'Main Floor', 30000, 1, 0, '2026-12-01T00:00:00Z'),
+('l2r11', 'lodge2', 'lodge2-executive', 'A 97', 'Main Floor', 35000, 1, 0, '2026-12-01T00:00:00Z'),
+('l2r12', 'lodge2', 'lodge2-standard', 'A 5j', 'Main Floor', 25000, 1, 0, '2026-12-01T00:00:00Z'),
+('l2r13', 'lodge2', 'lodge2-executive', 'p 910', 'Main Floor', 35000, 1, 0, '2026-12-01T00:00:00Z'),
+('l2r14', 'lodge2', 'lodge2-comfort', 'Md 99', 'Main Floor', 30000, 1, 0, '2026-12-01T00:00:00Z'),
+('l2r15', 'lodge2', 'lodge2-comfort', 'M 911', 'Main Floor', 30000, 1, 0, '2026-12-01T00:00:00Z'),
+('l2r16', 'lodge2', 'lodge2-comfort', 'A j9', 'Main Floor', 30000, 1, 0, '2026-12-01T00:00:00Z'),
+-- Dodoma (lodge3: 17 rooms)
+('l3r1', 'lodge3', 'lodge3-standard', 'DO-640', 'Ground Floor', 40000, 1, 0, '2026-12-01T00:00:00Z'),
+('l3r2', 'lodge3', 'lodge3-executive', 'DO-J9', 'Ground Floor', 50000, 1, 0, '2026-12-01T00:00:00Z'),
+('l3r3', 'lodge3', 'lodge3-standard', 'DO-911', 'Ground Floor', 40000, 1, 0, '2026-12-01T00:00:00Z'),
+('l3r4', 'lodge3', 'lodge3-executive', 'DO-717', 'Ground Floor', 50000, 1, 0, '2026-12-01T00:00:00Z'),
+('l3r5', 'lodge3', 'lodge3-executive', 'DO-710', 'Ground Floor', 50000, 1, 0, '2026-12-01T00:00:00Z'),
+('l3r6', 'lodge3', 'lodge3-queen', 'DO-75', 'First Floor', 60000, 1, 0, '2026-12-01T00:00:00Z'),
+('l3r7', 'lodge3', 'lodge3-executive', 'DO-77', 'First Floor', 50000, 1, 0, '2026-12-01T00:00:00Z'),
+('l3r8', 'lodge3', 'lodge3-standard', 'DO-720', 'First Floor', 40000, 1, 0, '2026-12-01T00:00:00Z'),
+('l3r9', 'lodge3', 'lodge3-prince', 'DO-830', 'First Floor', 70000, 1, 0, '2026-12-01T00:00:00Z'),
+('l3r10', 'lodge3', 'lodge3-queen', 'DO-9', 'First Floor', 60000, 1, 0, '2026-12-01T00:00:00Z'),
+('l3r11', 'lodge3', 'lodge3-prince', 'DO-730', 'First Floor', 70000, 1, 0, '2026-12-01T00:00:00Z'),
+('l3r12', 'lodge3', 'lodge3-queen', 'DO-55', 'Second Floor', 60000, 1, 0, '2026-12-01T00:00:00Z'),
+('l3r13', 'lodge3', 'lodge3-executive', 'DO-3J', 'Second Floor', 50000, 1, 0, '2026-12-01T00:00:00Z'),
+('l3r14', 'lodge3', 'lodge3-standard', 'DO-11', 'Second Floor', 40000, 1, 0, '2026-12-01T00:00:00Z'),
+('l3r15', 'lodge3', 'lodge3-king', 'DO-840', 'Second Floor', 70000, 1, 0, '2026-12-01T00:00:00Z'),
+('l3r16', 'lodge3', 'lodge3-queen', 'DO-V5', 'Second Floor', 60000, 1, 0, '2026-12-01T00:00:00Z'),
+('l3r17', 'lodge3', 'lodge3-king', 'DO-740', 'Second Floor', 70000, 1, 0, '2026-12-01T00:00:00Z');
+
+INSERT OR REPLACE INTO sync_state (hotel_id, pms_epoch, pms_seq, business_day, last_synced_at, last_status, last_error) VALUES
+('lodge1', 0, 0, NULL, NULL, 'seeded', NULL),
+('lodge2', 0, 0, NULL, NULL, 'seeded', NULL),
+('lodge3', 0, 0, NULL, NULL, 'seeded', NULL);
