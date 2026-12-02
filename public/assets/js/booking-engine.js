@@ -9,7 +9,25 @@
   const formatTzs = amount => `TZS ${TZS_FMT.format(Number(amount || 0))}`;
 
   function todayIso() {
-    return new Date().toISOString().slice(0, 10);
+    const d = new Date();
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${y}-${m}-${day}`;
+  }
+
+  let guestSessionPromise = null;
+  function getGuestSession(force = false) {
+    if (force || !guestSessionPromise) {
+      guestSessionPromise = fetch('/api/guest/me')
+        .then(r => r.json())
+        .catch(() => ({ ok: false, authenticated: false, guest: null, bookings: [] }));
+    }
+    return guestSessionPromise;
+  }
+
+  function invalidateGuestSession() {
+    guestSessionPromise = null;
   }
 
   function addDaysIso(dateStr, days) {
@@ -104,7 +122,9 @@
     const photos = (Array.isArray(tier.photos) && tier.photos.length) ? tier.photos : [hotelMeta.heroImage];
     let idx = 0;
 
-    badgeEl.textContent = `${tier.categoryLabel || 'SUITE'} • ${formatTzs(tier.priceTzs)} / NIGHT`;
+    const firstOpen = tier.availableRooms?.[0];
+    const displayPrice = firstOpen?.priceTzs || tier.priceTzs;
+    badgeEl.textContent = `${tier.categoryLabel || 'SUITE'} • ${formatTzs(displayPrice)} / NIGHT`;
     titleEl.textContent = tier.name;
 
     const featuresHtml = (tier.features || []).map(f =>
@@ -141,7 +161,7 @@
       <div style="display:flex;gap:10px;flex-wrap:wrap;">
         ${tier.availableCount > 0 ? `
           <button type="button" id="iloGalBookBtn" class="btn btn-primary" style="flex:1;justify-content:center;">
-            Book ${escapeHtml(tier.name)} (${formatTzs(tier.priceTzs)} / night) &rarr;
+            Book ${escapeHtml(tier.name)} (${formatTzs(displayPrice)} / night) &rarr;
           </button>
         ` : `<button type="button" disabled class="btn btn-outline" style="flex:1;justify-content:center;opacity:0.5;">Sold Out for Selected Dates</button>`}
       </div>
@@ -165,11 +185,10 @@
       if (!wrap) return;
       e.currentTarget.style.display = 'none';
       wrap.style.display = 'block';
-      wrap.innerHTML = `<iframe style="width:100%;height:100%;border:0;" src="https://www.youtube.com/embed/${encodeURIComponent(tier.youtubeId)}?autoplay=1&rel=0" allow="autoplay; fullscreen" allowfullscreen></iframe>`;
+      wrap.innerHTML = `<iframe title="Room Walkthrough Video" referrerpolicy="strict-origin-when-cross-origin" style="width:100%;height:100%;border:0;" src="https://www.youtube.com/embed/${encodeURIComponent(tier.youtubeId)}?autoplay=1&rel=0" allow="autoplay; fullscreen" allowfullscreen></iframe>`;
     });
 
     document.getElementById('iloGalBookBtn')?.addEventListener('click', () => {
-      const firstOpen = tier.availableRooms?.[0];
       openBookingModal({
         hotelSlug: hotelMeta.slug,
         hotelName: hotelMeta.name,
@@ -183,6 +202,7 @@
         checkInDate: datesCtx.checkInDate,
         checkOutDate: datesCtx.checkOutDate,
         nights: datesCtx.nights,
+        guestsCount: datesCtx.guestsCount,
         pricePerNightTzs: firstOpen?.priceTzs || tier.priceTzs,
       });
     });
@@ -223,11 +243,16 @@
       : activeCheckoutCtx.roomTypeName;
 
     const prefill = window.IlongostanPass?.getGuestPrefill?.() || null;
+    const initialGuests = Math.max(1, Math.min(3, Number(opts.guestsCount || prefill?.defaultGuests || 2) || 2));
+    const initialEta = prefill?.defaultEta || '14:00';
+    const initialRequests = prefill?.specialRequests || '';
+    const googleVaultActive = prefill?.source === 'google_vault';
 
     bodyEl.innerHTML = `
       <div class="ilo-modal-trust-bar">
         ✓ NO ACCOUNT REQUIRED • TZS 0 ONLINE DEPOSIT • PAY AT RECEPTION (CASH / M-PESA / YAS MIXX / AIRTEL)
       </div>
+      ${googleVaultActive ? `<div class="ilo-vault-autofill-note">✓ Pre-filled from your Google Account Guest Vault (Zero Server Profile Storage)</div>` : ''}
       <div class="ilo-summary-box">
         <div><span class="ilo-meta-k">CHECK-IN (FROM 14:00)</span><strong>${escapeHtml(activeCheckoutCtx.checkInDate)}</strong></div>
         <div><span class="ilo-meta-k">CHECK-OUT (BY 11:00)</span><strong>${escapeHtml(activeCheckoutCtx.checkOutDate)}</strong> (${activeCheckoutCtx.nights} night${activeCheckoutCtx.nights > 1 ? 's' : ''})</div>
@@ -250,14 +275,14 @@
         <div class="ilo-form-group">
           <label for="iloGuestsCount">Guests</label>
           <select id="iloGuestsCount">
-            <option value="1">1 Guest</option>
-            <option value="2" selected>2 Guests</option>
-            <option value="3">3 Guests</option>
+            <option value="1" ${initialGuests === 1 ? 'selected' : ''}>1 Guest</option>
+            <option value="2" ${initialGuests === 2 ? 'selected' : ''}>2 Guests</option>
+            <option value="3" ${initialGuests === 3 ? 'selected' : ''}>3 Guests</option>
           </select>
         </div>
         <div class="ilo-form-group">
           <label for="iloEta">Expected Arrival Time</label>
-          <input id="iloEta" type="time" value="14:00" />
+          <input id="iloEta" type="time" value="${escapeHtml(initialEta)}" />
         </div>
         <div class="ilo-form-group">
           <label for="iloRoomChoice">Room Assignment</label>
@@ -265,12 +290,12 @@
         </div>
         <div class="ilo-form-group full">
           <label for="iloSpecialRequests">Special Requests (Optional)</label>
-          <textarea id="iloSpecialRequests" rows="2" placeholder="Late flight arrival, extra pillows, quiet floor..."></textarea>
+          <textarea id="iloSpecialRequests" rows="2" placeholder="Late flight arrival, extra pillows, quiet floor...">${escapeHtml(initialRequests)}</textarea>
         </div>
         <div class="ilo-form-group full">
           <label class="ilo-check-row">
             <input id="iloRememberDevice" type="checkbox" checked />
-            <span>Remember my name, phone &amp; Digital Check-In Pass on this device (no account needed)</span>
+            <span>Remember my details &amp; Digital Pass on this device (and sync to Google Account if connected)</span>
           </label>
         </div>
         <div class="ilo-form-group full" style="margin-top:4px;">
@@ -288,15 +313,15 @@
     backdrop.classList.add('open');
     document.body.style.overflow = 'hidden';
 
-    // Signed-in guest takes priority over anonymous local prefill
-    fetch('/api/guest/me').then(r => r.json()).then(data => {
+    // Fill only empty inputs from signed-in session (preserves Google Vault edited phone/name)
+    getGuestSession().then(data => {
       if (data?.authenticated && data?.guest) {
         const n = document.getElementById('iloGuestName');
         const e = document.getElementById('iloGuestEmail');
         const p = document.getElementById('iloGuestPhone');
-        if (n && data.guest.displayName) n.value = data.guest.displayName;
-        if (e && data.guest.email) e.value = data.guest.email;
-        if (p && data.guest.phone) p.value = data.guest.phone;
+        if (n && !n.value && data.guest.displayName) n.value = data.guest.displayName;
+        if (e && !e.value && data.guest.email) e.value = data.guest.email;
+        if (p && !p.value && data.guest.phone) p.value = data.guest.phone;
       }
     }).catch(() => {});
 
@@ -331,6 +356,9 @@
             name: payload.guestName,
             phone: payload.guestPhone,
             email: payload.guestEmail,
+            defaultGuests: payload.guestsCount,
+            defaultEta: payload.expectedArrivalTime || '14:00',
+            specialRequests: payload.specialRequests,
           });
         } else {
           window.IlongostanPass.clearGuestPrefill();
@@ -359,6 +387,7 @@
 
           if (rememberChecked && window.IlongostanPass) {
             window.IlongostanPass.saveDevicePass(b);
+            window.IlongostanGoogleVault?.syncLatestLocalChangesInBackground?.();
           }
 
           if (window.IlongostanPass) {
@@ -367,6 +396,7 @@
           } else {
             bodyEl.innerHTML = `<div class="ilo-receipt-ref">${escapeHtml(b.bookingRef)}</div>`;
           }
+          invalidateGuestSession();
           window.dispatchEvent(new CustomEvent('ilongostan:booking-updated', { detail: b }));
           return;
         }
@@ -374,20 +404,25 @@
         if (res.status === 409) {
           activeCheckoutCtx.idempotencyKey = genIdempotencyKey();
           activeCheckoutCtx.roomId = '';
-          const altCount = (data?.availableRoomIds || []).length;
+          const sameTierAlt = (data?.availableRoomIds || []).length;
+          const otherTierAlt = Number(data?.otherTierAvailableCount || 0);
           feedback.innerHTML = `
             <div class="ilo-alert error">
               <strong>Room Just Taken!</strong> ${escapeHtml(data?.error || 'That specific room was just reserved.')}
-              ${altCount > 0 ? `<br>We found <strong>${altCount}</strong> alternative room(s) open — click Confirm again to auto-assign an available room, or close to pick another.` : ''}
+              ${sameTierAlt > 0
+                ? `<br>We found <strong>${sameTierAlt}</strong> other room(s) open in <strong>${escapeHtml(activeCheckoutCtx.roomTypeName)}</strong> — click below to auto-assign.`
+                : otherTierAlt > 0
+                  ? `<br>This room tier is now full for those dates, but <strong>${otherTierAlt}</strong> room(s) are open in other categories. Close this window to pick another tier.`
+                  : `<br>All rooms are now reserved for those exact dates. Close this modal to adjust your dates.`}
             </div>
           `;
-          if (altCount > 0) {
+          if (sameTierAlt > 0) {
             document.getElementById('iloRoomChoice').value = 'Auto-Assign Available Room';
             btn.disabled = false;
             btn.textContent = `Assign Next Available Room (${formatTzs(totalTzs)})`;
           } else {
-            btn.disabled = false;
-            btn.textContent = 'Unavailable for Selected Dates';
+            btn.disabled = true;
+            btn.textContent = 'Sold Out for Selected Tier';
           }
           window.dispatchEvent(new CustomEvent('ilongostan:booking-updated'));
           return;
@@ -418,14 +453,13 @@
   /* ========================================
      PERSISTENT NAVBAR GUEST HUB PILL
      ======================================== */
-  async function initNavbarGuestPill() {
-    const link = document.querySelector('#navLinks a[href="/portal.html"]');
+  async function initNavbarGuestPill(forceSessionRefresh = false) {
+    const link = document.querySelector('#navLinks a[href="/portal"], #navLinks a[href="/portal.html"]');
     if (!link) return;
 
-    const passes = window.IlongostanPass?.getDevicePasses?.() || [];
-    const activePassCount = passes.filter(p => p.status !== 'cancelled').length;
-
     function applyAnonymousPill() {
+      const passes = window.IlongostanPass?.getDevicePasses?.() || [];
+      const activePassCount = passes.filter(p => p.status !== 'cancelled').length;
       if (activePassCount > 0) {
         link.classList.add('nav-guest-pill');
         link.innerHTML = `My Pass <span class="nav-pass-count">${activePassCount}</span>`;
@@ -438,16 +472,25 @@
     applyAnonymousPill();
 
     try {
-      const res = await fetch('/api/guest/me');
-      const data = await res.json();
+      const data = await getGuestSession(forceSessionRefresh);
       if (data?.authenticated && data?.guest) {
-        const firstName = String(data.guest.displayName || 'Guest').trim().split(/\s+/)[0].slice(0, 14);
+        const prefill = window.IlongostanPass?.getGuestPrefill?.();
+        const bestName = prefill?.name || data.guest.displayName || 'Guest';
+        const firstName = String(bestName).trim().split(/\s+/)[0].slice(0, 14);
         const initial = firstName.charAt(0).toUpperCase() || 'G';
-        const activeCount = (data.bookings || []).filter(b => b.status !== 'cancelled').length;
+        const devicePasses = window.IlongostanPass?.getDevicePasses?.() || [];
+        const activeCount = Math.max(
+          (data.bookings || []).filter(b => b.status !== 'cancelled').length,
+          devicePasses.filter(p => p.status !== 'cancelled').length
+        );
         link.classList.add('nav-guest-pill');
         link.innerHTML = `<span class="nav-guest-avatar">${escapeHtml(initial)}</span><span>${escapeHtml(firstName)}</span>${activeCount > 0 ? `<span class="nav-pass-count">${activeCount}</span>` : ''}`;
+      } else {
+        applyAnonymousPill();
       }
-    } catch {}
+    } catch {
+      applyAnonymousPill();
+    }
   }
 
   /* ========================================
@@ -457,6 +500,18 @@
     const searchForm = document.getElementById('homeAvailabilityForm');
     const checkInEl = document.getElementById('homeCheckIn');
     const checkOutEl = document.getElementById('homeCheckOut');
+    const branchSel = document.getElementById('homeBranchSelect');
+    const guestsSel = document.getElementById('homeGuests');
+    const prefill = window.IlongostanPass?.getGuestPrefill?.();
+
+    if (branchSel && prefill?.preferredBranch && branchSel.querySelector(`option[value="${prefill.preferredBranch}"]`)) {
+      branchSel.value = prefill.preferredBranch;
+    }
+    if (guestsSel && prefill?.defaultGuests) {
+      const gVal = String(Math.max(1, Math.min(3, Number(prefill.defaultGuests) || 2)));
+      if (guestsSel.querySelector(`option[value="${gVal}"]`)) guestsSel.value = gVal;
+    }
+
     if (checkInEl && checkOutEl) {
       const t = todayIso();
       checkInEl.min = t;
@@ -479,7 +534,8 @@
         const branch = document.getElementById('homeBranchSelect')?.value || 'dodoma';
         const ci = checkInEl?.value || todayIso();
         const co = checkOutEl?.value || addDaysIso(ci, 1);
-        window.location.href = `/${branch}.html?checkIn=${encodeURIComponent(ci)}&checkOut=${encodeURIComponent(co)}#live-availability`;
+        const guests = guestsSel?.value || '2';
+        window.location.href = `/${branch}?checkIn=${encodeURIComponent(ci)}&checkOut=${encodeURIComponent(co)}&guests=${encodeURIComponent(guests)}#live-availability`;
       });
     }
 
@@ -524,7 +580,7 @@
     document.documentElement.style.setProperty('--sticky-fab-bottom', `${h + 14}px`);
   }
 
-  function updateStickyBookingBar(data) {
+  function updateStickyBookingBar(data, guestsCount = 2) {
     const bar = ensureStickyBookingBar();
     const minAvailTier = (data.tiers || [])
       .filter(t => t.availableCount > 0)
@@ -569,6 +625,7 @@
         checkInDate: data.checkInDate,
         checkOutDate: data.checkOutDate,
         nights: data.nights,
+        guestsCount,
         pricePerNightTzs: room.priceTzs,
       });
     });
@@ -676,6 +733,8 @@
     if (!root) return;
     const slug = root.dataset.hotelSlug || 'dodoma';
     const params = new URLSearchParams(window.location.search);
+    const prefill = window.IlongostanPass?.getGuestPrefill?.() || null;
+    const guestsCount = Math.max(1, Math.min(3, Number(params.get('guests') || prefill?.defaultGuests || 2) || 2));
     const defaultCi = params.get('checkIn') || todayIso();
     const defaultCo = params.get('checkOut') && params.get('checkOut') > defaultCi
       ? params.get('checkOut')
@@ -710,6 +769,7 @@
     const coEl = document.getElementById('availCheckOut');
     const refreshBtn = document.getElementById('availRefreshBtn');
     const selectedRoomByTier = {};
+    let lastAvailabilityData = null;
 
     function openCheckoutForTier(data, tierSlug) {
       const tier = data.tiers.find(t => t.slug === tierSlug);
@@ -729,7 +789,129 @@
         checkInDate: data.checkInDate,
         checkOutDate: data.checkOutDate,
         nights: data.nights,
+        guestsCount,
         pricePerNightTzs: room.priceTzs,
+      });
+    }
+
+    function renderAvailability(data) {
+      if (!data) return;
+      const grid = document.getElementById('availTierGrid');
+      const pill = document.getElementById('branchSyncPill');
+      const subtitle = document.getElementById('branchAvailabilitySubtitle');
+      const heatmapEl = document.getElementById('availHeatmap');
+
+      pill.innerHTML = `<span class="live-dot"></span> ${data.totalAvailableCount} of ${data.hotel.roomCount} Rooms Available (${data.nights} night${data.nights > 1 ? 's' : ''})`;
+      subtitle.textContent = `Showing live room inventory for ${data.checkInDate} → ${data.checkOutDate}. No account needed — pay TZS 0 online and verify instantly with ${data.hotel.city} reception.`;
+
+      grid.innerHTML = data.tiers.map(tier => {
+        const cover = tier.photos[0] || data.hotel.heroImage;
+        const avail = tier.availableCount > 0;
+        const lowStock = avail && tier.availableCount <= 2;
+        const selectedId = selectedRoomByTier[tier.slug] || (tier.availableRooms[0]?.id || '');
+        const chosenRoom = tier.availableRooms.find(r => r.id === selectedId) || tier.availableRooms[0] || null;
+
+        const featuresHtml = (tier.features || []).slice(0, 4).map(f =>
+          `<span class="tier-feat-pill">${escapeHtml(f.icon || '✨')} ${escapeHtml(f.label)}</span>`
+        ).join('');
+
+        const chips = tier.rooms.map(r => {
+          const isSel = chosenRoom && chosenRoom.id === r.id;
+          const floorTxt = shortFloorLabel(r.floor);
+          return `
+            <button type="button" class="room-chip ${isSel ? 'selected' : ''}" data-tier="${escapeHtml(tier.slug)}" data-room-id="${escapeHtml(r.id)}" ${!r.available ? 'disabled title="Reserved or occupied"' : `title="${escapeHtml(r.floor || '')}"`}>
+              <span>${escapeHtml(r.name)}</span>
+              ${floorTxt ? `<span class="room-chip-floor">&middot; ${escapeHtml(floorTxt)}</span>` : ''}
+            </button>
+          `;
+        }).join('');
+
+        const countBadgeClass = !avail ? 'soldout' : (lowStock ? 'scarcity' : '');
+        const countBadgeText = !avail ? 'Sold Out' : (lowStock ? `Only ${tier.availableCount} Left` : `${tier.availableCount} Open`);
+
+        const roomPrices = (tier.rooms || []).map(r => Number(r.priceTzs || 0)).filter(p => p > 0);
+        const minTierP = roomPrices.length ? Math.min(...roomPrices) : tier.priceTzs;
+        const maxTierP = roomPrices.length ? Math.max(...roomPrices) : tier.priceTzs;
+        const activeRoomPrice = chosenRoom ? chosenRoom.priceTzs : minTierP;
+
+        return `
+          <div class="avail-tier-card">
+            <div class="avail-tier-photo">
+              <img src="${escapeHtml(cover)}" alt="${escapeHtml(tier.name)}" loading="lazy" />
+              <span class="avail-tier-badge">${escapeHtml(tier.categoryLabel)}</span>
+              <span class="avail-tier-count ${countBadgeClass}">${countBadgeText}</span>
+              <button type="button" class="avail-tier-photo-btn" data-inspect-tier="${escapeHtml(tier.slug)}">
+                📷 ${tier.photos.length} Photos${tier.youtubeId ? ' & Video' : ''}
+              </button>
+            </div>
+            <div class="avail-tier-body">
+              <h4>${escapeHtml(tier.name)}</h4>
+              <div class="avail-tier-price">
+                <span class="nightly">${formatTzs(activeRoomPrice)} <small style="font-size:0.7rem;color:var(--white-muted)">/ night</small></span>
+                <span class="total">${formatTzs(activeRoomPrice * data.nights)} total${minTierP !== maxTierP ? ` · tier ${formatTzs(minTierP)}–${formatTzs(maxTierP)}` : ''}</span>
+              </div>
+              <div class="avail-tier-features">${featuresHtml}</div>
+              <p class="avail-tier-desc">${escapeHtml(tier.description)}</p>
+              <div class="avail-room-chips">${chips}</div>
+              <button type="button" class="btn btn-primary" data-book-tier="${escapeHtml(tier.slug)}" ${!avail ? 'disabled style="opacity:0.45;cursor:not-allowed;"' : ''} style="width:100%;justify-content:center;margin-top:6px;">
+                ${avail ? `Book ${chosenRoom ? `Room ${escapeHtml(chosenRoom.name)}` : escapeHtml(tier.name)}` : 'Fully Booked for Dates'}
+              </button>
+            </div>
+          </div>
+        `;
+      }).join('');
+
+      grid.querySelectorAll('.room-chip:not(:disabled)').forEach(chip => {
+        chip.addEventListener('click', () => {
+          selectedRoomByTier[chip.dataset.tier] = chip.dataset.roomId;
+          renderAvailability(lastAvailabilityData);
+        });
+      });
+
+      grid.querySelectorAll('[data-inspect-tier]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const tier = data.tiers.find(t => t.slug === btn.dataset.inspectTier);
+          if (tier) openTierGalleryModal(tier, data.hotel, { ...data, guestsCount });
+        });
+      });
+
+      grid.querySelectorAll('[data-book-tier]').forEach(btn => {
+        btn.addEventListener('click', () => openCheckoutForTier(data, btn.dataset.bookTier));
+      });
+
+      renderComparisonMatrix(data, tierSlug => openCheckoutForTier(data, tierSlug));
+      updateStickyBookingBar(data, guestsCount);
+
+      // 21-day interactive calendar occupancy heatmap
+      const baseBookable = Number(data.totalBookableRooms ?? data.hotel.roomCount);
+      const mapByDate = new Map((data.heatmap || []).map(h => [h.date, h]));
+      const cells = [];
+      for (let i = 0; i < 21; i++) {
+        const d = addDaysIso(todayIso(), i);
+        const info = mapByDate.get(d);
+        const open = info ? info.availableCount : baseBookable;
+        const cls = open === 0 ? 'full' : (open <= Math.ceil(baseBookable * 0.35) ? 'busy' : '');
+        const isActive = d === data.checkInDate ? 'active' : '';
+        cells.push(`
+          <button type="button" class="heatmap-cell ${cls} ${isActive}" data-heatmap-date="${d}" title="${d}: ${open} rooms open — click to check this date">
+            <div style="color:var(--white-muted);font-size:0.65rem;">${d.slice(5)}</div>
+            <div style="font-weight:700;color:${open === 0 ? '#fda4af' : '#6ee7b7'};margin-top:2px;">${open} free</div>
+          </button>
+        `);
+      }
+      heatmapEl.innerHTML = `
+        <div class="heatmap-strip-title">Next 21 Days Availability Snapshot (Click any date to select)</div>
+        <div class="heatmap-cells">${cells.join('')}</div>
+      `;
+      heatmapEl.querySelectorAll('[data-heatmap-date]').forEach(cell => {
+        cell.addEventListener('click', () => {
+          const picked = cell.dataset.heatmapDate;
+          if (!picked) return;
+          ciEl.value = picked;
+          coEl.value = addDaysIso(picked, 1);
+          coEl.min = addDaysIso(picked, 1);
+          load();
+        });
       });
     }
 
@@ -739,118 +921,16 @@
       coEl.min = addDaysIso(ci, 1);
       const co = coEl.value;
       const grid = document.getElementById('availTierGrid');
-      const pill = document.getElementById('branchSyncPill');
-      const subtitle = document.getElementById('branchAvailabilitySubtitle');
-      const heatmapEl = document.getElementById('availHeatmap');
 
       try {
         const res = await fetch(`/api/hotels/${encodeURIComponent(slug)}/availability?checkIn=${encodeURIComponent(ci)}&checkOut=${encodeURIComponent(co)}`);
         const data = await res.json();
         if (!res.ok || !data?.ok) throw new Error(data?.error || 'Failed to load availability');
 
+        lastAvailabilityData = data;
         window.__LATEST_BRANCH_AVAIL = data;
         window.dispatchEvent(new CustomEvent('ilongostan:branch-availability-loaded', { detail: data }));
-
-        pill.innerHTML = `<span class="live-dot"></span> ${data.totalAvailableCount} of ${data.hotel.roomCount} Rooms Available (${data.nights} night${data.nights > 1 ? 's' : ''})`;
-        subtitle.textContent = `Showing live room inventory for ${ci} → ${co}. No account needed — pay TZS 0 online and verify instantly with ${data.hotel.city} reception.`;
-
-        grid.innerHTML = data.tiers.map(tier => {
-          const cover = tier.photos[0] || data.hotel.heroImage;
-          const avail = tier.availableCount > 0;
-          const lowStock = avail && tier.availableCount <= 2;
-          const selectedId = selectedRoomByTier[tier.slug] || (tier.availableRooms[0]?.id || '');
-          const chosenRoom = tier.availableRooms.find(r => r.id === selectedId) || tier.availableRooms[0] || null;
-
-          const featuresHtml = (tier.features || []).slice(0, 4).map(f =>
-            `<span class="tier-feat-pill">${escapeHtml(f.icon || '✨')} ${escapeHtml(f.label)}</span>`
-          ).join('');
-
-          const chips = tier.rooms.map(r => {
-            const isSel = chosenRoom && chosenRoom.id === r.id;
-            const floorTxt = shortFloorLabel(r.floor);
-            return `
-              <button type="button" class="room-chip ${isSel ? 'selected' : ''}" data-tier="${escapeHtml(tier.slug)}" data-room-id="${escapeHtml(r.id)}" ${!r.available ? 'disabled title="Reserved or occupied"' : `title="${escapeHtml(r.floor || '')}"`}>
-                <span>${escapeHtml(r.name)}</span>
-                ${floorTxt ? `<span class="room-chip-floor">&middot; ${escapeHtml(floorTxt)}</span>` : ''}
-              </button>
-            `;
-          }).join('');
-
-          const countBadgeClass = !avail ? 'soldout' : (lowStock ? 'scarcity' : '');
-          const countBadgeText = !avail ? 'Sold Out' : (lowStock ? `Only ${tier.availableCount} Left` : `${tier.availableCount} Open`);
-
-          const roomPrices = (tier.rooms || []).map(r => Number(r.priceTzs || 0)).filter(p => p > 0);
-          const minTierP = roomPrices.length ? Math.min(...roomPrices) : tier.priceTzs;
-          const maxTierP = roomPrices.length ? Math.max(...roomPrices) : tier.priceTzs;
-          const activeRoomPrice = chosenRoom ? chosenRoom.priceTzs : minTierP;
-
-          return `
-            <div class="avail-tier-card">
-              <div class="avail-tier-photo">
-                <img src="${escapeHtml(cover)}" alt="${escapeHtml(tier.name)}" loading="lazy" />
-                <span class="avail-tier-badge">${escapeHtml(tier.categoryLabel)}</span>
-                <span class="avail-tier-count ${countBadgeClass}">${countBadgeText}</span>
-                <button type="button" class="avail-tier-photo-btn" data-inspect-tier="${escapeHtml(tier.slug)}">
-                  📷 ${tier.photos.length} Photos${tier.youtubeId ? ' & Video' : ''}
-                </button>
-              </div>
-              <div class="avail-tier-body">
-                <h4>${escapeHtml(tier.name)}</h4>
-                <div class="avail-tier-price">
-                  <span class="nightly">${formatTzs(activeRoomPrice)} <small style="font-size:0.7rem;color:var(--white-muted)">/ night</small></span>
-                  <span class="total">${formatTzs(activeRoomPrice * data.nights)} total${minTierP !== maxTierP ? ` · tier ${formatTzs(minTierP)}–${formatTzs(maxTierP)}` : ''}</span>
-                </div>
-                <div class="avail-tier-features">${featuresHtml}</div>
-                <p class="avail-tier-desc">${escapeHtml(tier.description)}</p>
-                <div class="avail-room-chips">${chips}</div>
-                <button type="button" class="btn btn-primary" data-book-tier="${escapeHtml(tier.slug)}" ${!avail ? 'disabled style="opacity:0.45;cursor:not-allowed;"' : ''} style="width:100%;justify-content:center;margin-top:6px;">
-                  ${avail ? `Book ${chosenRoom ? `Room ${escapeHtml(chosenRoom.name)}` : escapeHtml(tier.name)}` : 'Fully Booked for Dates'}
-                </button>
-              </div>
-            </div>
-          `;
-        }).join('');
-
-        grid.querySelectorAll('.room-chip:not(:disabled)').forEach(chip => {
-          chip.addEventListener('click', () => {
-            selectedRoomByTier[chip.dataset.tier] = chip.dataset.roomId;
-            load();
-          });
-        });
-
-        grid.querySelectorAll('[data-inspect-tier]').forEach(btn => {
-          btn.addEventListener('click', () => {
-            const tier = data.tiers.find(t => t.slug === btn.dataset.inspectTier);
-            if (tier) openTierGalleryModal(tier, data.hotel, data);
-          });
-        });
-
-        grid.querySelectorAll('[data-book-tier]').forEach(btn => {
-          btn.addEventListener('click', () => openCheckoutForTier(data, btn.dataset.bookTier));
-        });
-
-        renderComparisonMatrix(data, tierSlug => openCheckoutForTier(data, tierSlug));
-        updateStickyBookingBar(data);
-
-        // 21-day calendar occupancy heatmap
-        const mapByDate = new Map((data.heatmap || []).map(h => [h.date, h]));
-        const cells = [];
-        for (let i = 0; i < 21; i++) {
-          const d = addDaysIso(todayIso(), i);
-          const info = mapByDate.get(d);
-          const open = info ? info.availableCount : data.hotel.roomCount;
-          const cls = open === 0 ? 'full' : (open <= Math.ceil(data.hotel.roomCount * 0.35) ? 'busy' : '');
-          cells.push(`
-            <div class="heatmap-cell ${cls}" title="${d}: ${open} rooms open">
-              <div style="color:var(--white-muted);font-size:0.65rem;">${d.slice(5)}</div>
-              <div style="font-weight:700;color:${open === 0 ? '#fda4af' : '#6ee7b7'};margin-top:2px;">${open} free</div>
-            </div>
-          `);
-        }
-        heatmapEl.innerHTML = `
-          <div class="heatmap-strip-title">Next 21 Days Availability Snapshot</div>
-          <div class="heatmap-cells">${cells.join('')}</div>
-        `;
+        renderAvailability(data);
       } catch (err) {
         grid.innerHTML = `<div class="ilo-alert error">${escapeHtml(err.message)}</div>`;
       }
@@ -864,7 +944,7 @@
   }
 
   /* ========================================
-     GUEST PORTAL (DEVICE PASSES + LOOKUP + OPTIONAL 30-DAY GMAIL HUB)
+     GUEST PORTAL (DEVICE PASSES + LOOKUP + GOOGLE DRIVE APPDATA HUB)
      ======================================== */
   async function initGuestPortal() {
     const portalRoot = document.getElementById('guestPortalApp');
@@ -876,17 +956,71 @@
     const authBox = document.getElementById('portalAuthBox');
     const bookingsListEl = document.getElementById('portalBookingsList');
     const params = new URLSearchParams(window.location.search);
+    const fbCfg = window.ILONGOSTAN_FIREBASE_GUEST_CONFIG;
+
+    let lastLookupQuery = null;
 
     if (params.get('ref')) {
       const refInput = document.getElementById('lookupRef');
       if (refInput) refInput.value = params.get('ref');
     }
 
+    async function getFirebaseClient() {
+      const { initializeApp, getApps } = await import('https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js');
+      const authMod = await import('https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js');
+      const app = getApps().length ? getApps()[0] : initializeApp(fbCfg);
+      const auth = authMod.getAuth(app);
+      await authMod.setPersistence(auth, authMod.browserLocalPersistence);
+      return { auth, authMod };
+    }
+
+    function buildGoogleProvider(authMod, loginHint = '', includeDriveScope = false) {
+      const provider = new authMod.GoogleAuthProvider();
+      if (includeDriveScope) {
+        provider.addScope('https://www.googleapis.com/auth/drive.appdata');
+      }
+      const custom = { prompt: 'select_account' };
+      if (loginHint) custom.login_hint = loginHint;
+      provider.setCustomParameters(custom);
+      return provider;
+    }
+
+    async function completeFirebaseCredential(cred, authMod, { expectDriveScope = false } = {}) {
+      const idToken = await cred.user.getIdToken();
+      const oauthCred = authMod.GoogleAuthProvider.credentialFromResult(cred);
+      const accessToken = expectDriveScope ? (oauthCred?.accessToken || '') : '';
+      if (accessToken && window.IlongostanGoogleVault) {
+        window.IlongostanGoogleVault.saveAccessToken(accessToken, cred.user.email || '');
+      }
+      const res = await fetch('/api/guest/auth/firebase', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ idToken }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data?.error || 'Firebase sign-in failed');
+      invalidateGuestSession();
+      if (data?.guest && window.IlongostanPass?.saveGuestPrefill) {
+        window.IlongostanPass.saveGuestPrefill({
+          name: data.guest.displayName || undefined,
+          email: data.guest.email || undefined,
+        });
+      }
+      if (accessToken && window.IlongostanGoogleVault) {
+        await window.IlongostanGoogleVault.syncWithGoogleAccount({
+          accessToken,
+          guest: data.guest,
+        });
+      }
+      return data;
+    }
+
     function renderBookingCard(b, contactHint = '', opts = {}) {
       const badgeColor = b.status === 'cancelled' ? '#fda4af' : (b.status === 'checked_in' ? '#93c5fd' : '#6ee7b7');
       const canModify = b.status !== 'cancelled' && b.status !== 'checked_in';
-      const whatsappHref = b.hotelWhatsapp
-        ? `https://wa.me/${b.hotelWhatsapp}?text=${encodeURIComponent(`Hello ${b.hotelName}, ref ${b.bookingRef} for Room ${b.roomName}.`)}`
+      const waDigits = String(b.hotelWhatsapp || '').replace(/[^\d]/g, '');
+      const whatsappHref = waDigits
+        ? `https://wa.me/${waDigits}?text=${encodeURIComponent(`Hello ${b.hotelName}, ref ${b.bookingRef} for Room ${b.roomName}.`)}`
         : '';
 
       return `
@@ -897,7 +1031,7 @@
               <span style="padding:3px 10px;border-radius:999px;font-size:0.7rem;font-weight:700;text-transform:uppercase;background:rgba(255,255,255,0.06);color:${badgeColor};border:1px solid ${badgeColor};">
                 ${escapeHtml(String(b.status || 'confirmed').replace(/_/g, ' '))}
               </span>
-              ${opts.deviceSaved ? `<span style="padding:2px 8px;border-radius:999px;font-size:0.66rem;background:rgba(212,168,83,0.14);color:var(--gold-light);border:1px solid rgba(212,168,83,0.3);">Saved on Device</span>` : ''}
+              ${opts.deviceSaved ? `<span style="padding:2px 8px;border-radius:999px;font-size:0.66rem;background:rgba(212,168,83,0.14);color:var(--gold-light);border:1px solid rgba(212,168,83,0.3);">Saved Pass</span>` : ''}
             </div>
             <div style="font-size:1.05rem;font-weight:600;">${escapeHtml(b.hotelName)} — Room ${escapeHtml(b.roomName)}</div>
             <div style="font-size:0.86rem;color:var(--white-muted);margin-top:4px;">
@@ -913,8 +1047,9 @@
                 <button type="button" class="btn btn-outline" style="padding:6px 12px;font-size:0.74rem;" data-eta-save="${escapeHtml(b.bookingRef)}" data-contact="${escapeHtml(contactHint)}">Save ETA</button>
               </div>
             ` : ''}
+            <div data-card-feedback="${escapeHtml(b.bookingRef)}"></div>
           </div>
-          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <div class="portal-card-actions" style="display:flex;gap:8px;flex-wrap:wrap;">
             <button type="button" class="btn btn-primary" style="padding:9px 14px;font-size:0.76rem;" data-open-pass="${escapeHtml(b.bookingRef)}">QR Check-In Pass</button>
             <button type="button" class="btn btn-outline" style="padding:9px 14px;font-size:0.76rem;" data-ics-ref="${escapeHtml(b.bookingRef)}">Calendar (.ics)</button>
             ${whatsappHref ? `<a href="${whatsappHref}" target="_blank" rel="noopener" class="btn btn-outline" style="padding:9px 14px;font-size:0.76rem;">WhatsApp</a>` : ''}
@@ -925,8 +1060,37 @@
       `;
     }
 
+    async function runCrossPanelSync(source = 'any') {
+      renderDevicePasses();
+      window.IlongostanGoogleVault?.syncLatestLocalChangesInBackground?.();
+      if (source !== 'lookup' && lastLookupQuery) {
+        try {
+          const res = await fetch(`/api/bookings/lookup?ref=${encodeURIComponent(lastLookupQuery.ref)}&contact=${encodeURIComponent(lastLookupQuery.contact)}`);
+          const d = await res.json();
+          if (res.ok && d?.booking && lookupResult) {
+            lookupResult.innerHTML = `<div style="margin-top:14px;">${renderBookingCard(d.booking, lastLookupQuery.contact)}</div>`;
+            wireCardActions(lookupResult, [d.booking], () => runCrossPanelSync('lookup'));
+          }
+        } catch {}
+      }
+      invalidateGuestSession();
+      if (source !== 'account') {
+        await refreshSession();
+      } else {
+        await initNavbarGuestPill(true);
+      }
+    }
+
     function wireCardActions(container, bookingsList, onDone) {
       const byRef = new Map(bookingsList.map(b => [String(b.bookingRef).toUpperCase(), b]));
+
+      function showCardFeedback(ref, msg, isError = true) {
+        const card = container.querySelector(`[data-ref="${CSS.escape(ref)}"]`);
+        const slot = card?.querySelector(`[data-card-feedback="${CSS.escape(ref)}"]`);
+        if (slot) {
+          slot.innerHTML = `<div class="ilo-alert ${isError ? 'error' : 'success'}" style="margin-top:10px;">${escapeHtml(msg)}</div>`;
+        }
+      }
 
       container.querySelectorAll('[data-open-pass]').forEach(btn => {
         btn.addEventListener('click', () => {
@@ -961,9 +1125,9 @@
             if (!res.ok) throw new Error(data?.error || 'Could not update ETA');
             window.IlongostanPass?.updateDevicePass?.(ref, { expectedArrivalTime });
             btn.textContent = '✓ ETA Saved';
-            setTimeout(() => onDone(), 600);
+            setTimeout(() => onDone(), 450);
           } catch (err) {
-            alert(err.message);
+            showCardFeedback(ref, err.message, true);
             btn.disabled = false;
             btn.textContent = 'Save ETA';
           }
@@ -971,8 +1135,25 @@
       });
 
       container.querySelectorAll('[data-cancel-ref]').forEach(btn => {
+        let resetTimer = null;
         btn.addEventListener('click', async () => {
           const ref = btn.dataset.cancelRef;
+          if (btn.dataset.armed !== '1') {
+            btn.dataset.armed = '1';
+            btn.classList.add('btn-danger-confirm');
+            btn.textContent = 'Confirm Cancel?';
+            clearTimeout(resetTimer);
+            resetTimer = setTimeout(() => {
+              if (btn.isConnected && btn.dataset.armed === '1') {
+                btn.dataset.armed = '';
+                btn.classList.remove('btn-danger-confirm');
+                btn.textContent = 'Cancel';
+              }
+            }, 5000);
+            return;
+          }
+
+          clearTimeout(resetTimer);
           const b = byRef.get(String(ref || '').toUpperCase());
           const contact = btn.dataset.contact || b?.guestPhone || b?.guestEmail || '';
           btn.disabled = true;
@@ -988,8 +1169,10 @@
             window.IlongostanPass?.updateDevicePass?.(ref, { status: 'cancelled' });
             await onDone();
           } catch (err) {
-            alert(err.message);
+            showCardFeedback(ref, err.message, true);
             btn.disabled = false;
+            btn.dataset.armed = '';
+            btn.classList.remove('btn-danger-confirm');
             btn.textContent = 'Cancel';
           }
         });
@@ -999,6 +1182,7 @@
         btn.addEventListener('click', () => {
           window.IlongostanPass?.removeDevicePass?.(btn.dataset.forgetRef);
           renderDevicePasses();
+          initNavbarGuestPill();
         });
       });
     }
@@ -1016,10 +1200,10 @@
         <div class="portal-card">
           <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;margin-bottom:16px;">
             <div>
-              <div style="font-size:0.75rem;color:var(--gold);text-transform:uppercase;letter-spacing:1.8px;">Saved Automatically On This Device • No Account Needed</div>
-              <h2 style="font-family:var(--font-heading);font-size:1.45rem;margin-top:4px;">Your Device Digital Check-In Passes (${passes.length})</h2>
+              <div style="font-size:0.75rem;color:var(--gold);text-transform:uppercase;letter-spacing:1.8px;">Saved on Device &amp; Synced to Google Account</div>
+              <h2 style="font-family:var(--font-heading);font-size:1.45rem;margin-top:4px;">Your Digital Check-In Passes (${passes.length})</h2>
             </div>
-            <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <div class="portal-card-actions" style="display:flex;gap:8px;flex-wrap:wrap;">
               <button type="button" id="refreshDevicePassesBtn" class="btn btn-outline" style="padding:8px 14px;font-size:0.76rem;">Refresh Live Status</button>
               <button type="button" id="clearDevicePassesBtn" class="btn btn-outline" style="padding:8px 14px;font-size:0.76rem;opacity:0.78;">Forget All on This Device</button>
             </div>
@@ -1030,11 +1214,12 @@
         </div>
       `;
 
-      wireCardActions(document.getElementById('portalDevicePassesList'), passes, renderDevicePasses);
+      wireCardActions(document.getElementById('portalDevicePassesList'), passes, () => runCrossPanelSync('device'));
 
       document.getElementById('clearDevicePassesBtn')?.addEventListener('click', () => {
         window.IlongostanPass?.clearAllDevicePasses?.();
         renderDevicePasses();
+        initNavbarGuestPill();
       });
 
       document.getElementById('refreshDevicePassesBtn')?.addEventListener('click', async e => {
@@ -1052,6 +1237,7 @@
             }
           } catch {}
         }
+        window.IlongostanGoogleVault?.syncLatestLocalChangesInBackground?.();
         renderDevicePasses();
       });
     }
@@ -1069,10 +1255,12 @@
             lookupResult.innerHTML = `<div class="ilo-alert error">${escapeHtml(data?.error || 'Booking not found')}</div>`;
             return;
           }
+          lastLookupQuery = { ref, contact };
           window.IlongostanPass?.saveDevicePass?.(data.booking);
           renderDevicePasses();
+          window.IlongostanGoogleVault?.syncLatestLocalChangesInBackground?.();
           lookupResult.innerHTML = `<div style="margin-top:14px;">${renderBookingCard(data.booking, contact)}</div>`;
-          wireCardActions(lookupResult, [data.booking], () => lookupForm.dispatchEvent(new Event('submit')));
+          wireCardActions(lookupResult, [data.booking], () => runCrossPanelSync('any'));
         } catch {
           lookupResult.innerHTML = '<div class="ilo-alert error">Lookup failed. Please check your connection.</div>';
         }
@@ -1082,22 +1270,94 @@
     async function refreshSession() {
       if (!authBox || !bookingsListEl) return;
       try {
-        const res = await fetch('/api/guest/me');
-        const data = await res.json();
+        const data = await getGuestSession(true);
         if (data?.authenticated && data?.guest) {
           const devicePasses = window.IlongostanPass?.getDevicePasses?.() || [];
           const existingRefs = new Set((data.bookings || []).map(b => b.bookingRef));
           const unlinked = devicePasses.filter(p => !existingRefs.has(p.bookingRef) && (p.guestPhone || p.guestEmail));
+          const prefill = window.IlongostanPass?.getGuestPrefill?.() || {};
+          const hasDriveTok = Boolean(window.IlongostanGoogleVault?.getAccessToken?.());
+          const syncMeta = window.IlongostanGoogleVault?.getSyncMeta?.() || {};
+          const isGoogleUser = data.guest.provider === 'firebase';
+          const isSynced = hasDriveTok && syncMeta.status === 'synced';
+          const displayName = prefill?.name || data.guest.displayName || 'Guest';
+          const phoneVal = prefill?.phone || data.guest.phone || '';
+          const emailVal = data.guest.email || prefill?.email || '';
 
           authBox.innerHTML = `
             <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
               <div>
-                <div class="hub-device-badge">✓ Device Remembered for 30 Days</div>
-                <h3 style="margin-top:2px;">${escapeHtml(data.guest.displayName)}</h3>
-                <p style="font-size:0.84rem;color:var(--white-muted);">${escapeHtml(data.guest.email || data.guest.phone || '')}</p>
+                <div class="hub-device-badge">${isGoogleUser ? '✓ Zero-DB Google Session (30 Days)' : '✓ Device Remembered for 30 Days'}</div>
+                <h3 style="margin-top:2px;">${escapeHtml(displayName)}</h3>
+                <p style="font-size:0.84rem;color:var(--white-muted);">${escapeHtml(emailVal || phoneVal || '')}</p>
               </div>
               <button type="button" id="portalLogoutBtn" class="btn btn-outline" style="padding:9px 16px;font-size:0.78rem;">Sign Out of Device</button>
             </div>
+
+            <div class="google-vault-card">
+              <div class="google-vault-header">
+                <div>
+                  <div class="vault-sync-pill ${isSynced ? 'synced' : (isGoogleUser ? 'reconnect' : 'local')}">
+                    ${isSynced
+                      ? '✓ Stored in Your Google Account (Drive AppData)'
+                      : isGoogleUser
+                        ? 'Google Signed In • Click Connect to Sync Drive Storage'
+                        : '✓ Stored Privately on This Device'}
+                  </div>
+                  <div style="font-size:0.76rem;color:var(--white-muted);margin-top:4px;">
+                    Store your name, WhatsApp phone, preferred branch &amp; passes directly in your own Google Drive AppData folder (zero profile storage strain on our servers).
+                  </div>
+                </div>
+                ${isGoogleUser && fbCfg ? `
+                  <button type="button" id="reconnectGoogleVaultBtn" class="btn ${isSynced ? 'btn-outline' : 'btn-primary'}" style="padding:7px 14px;font-size:0.74rem;white-space:nowrap;">
+                    ${isSynced ? 'Sync Now' : 'Connect Google Drive Sync'}
+                  </button>
+                ` : ''}
+              </div>
+
+              <form id="googleVaultProfileForm" class="ilo-form-grid" style="margin-top:12px;">
+                <div class="ilo-form-group">
+                  <label for="vaultName">Full Name</label>
+                  <input id="vaultName" type="text" maxlength="120" value="${escapeHtml(displayName)}" placeholder="Your full name" />
+                </div>
+                <div class="ilo-form-group">
+                  <label for="vaultPhone">Phone / WhatsApp</label>
+                  <input id="vaultPhone" type="tel" maxlength="40" value="${escapeHtml(phoneVal)}" placeholder="e.g. 0744 306 626" />
+                </div>
+                <div class="ilo-form-group">
+                  <label for="vaultBranch">Preferred Lodge</label>
+                  <select id="vaultBranch">
+                    <option value="" ${!prefill?.preferredBranch ? 'selected' : ''}>Any Branch</option>
+                    <option value="dodoma" ${prefill?.preferredBranch === 'dodoma' ? 'selected' : ''}>Dodoma</option>
+                    <option value="mbeya" ${prefill?.preferredBranch === 'mbeya' ? 'selected' : ''}>Mbeya</option>
+                    <option value="dar" ${prefill?.preferredBranch === 'dar' ? 'selected' : ''}>Dar es Salaam</option>
+                  </select>
+                </div>
+                <div class="ilo-form-group">
+                  <label for="vaultGuests">Default Guests</label>
+                  <select id="vaultGuests">
+                    <option value="1" ${Number(prefill?.defaultGuests) === 1 ? 'selected' : ''}>1 Guest</option>
+                    <option value="2" ${(!prefill?.defaultGuests || Number(prefill?.defaultGuests) === 2) ? 'selected' : ''}>2 Guests</option>
+                    <option value="3" ${Number(prefill?.defaultGuests) === 3 ? 'selected' : ''}>3 Guests</option>
+                  </select>
+                </div>
+                <div class="ilo-form-group">
+                  <label for="vaultEta">Default Arrival</label>
+                  <input id="vaultEta" type="time" value="${escapeHtml(prefill?.defaultEta || '14:00')}" />
+                </div>
+                <div class="ilo-form-group">
+                  <label for="vaultRequests">Default Room Note</label>
+                  <input id="vaultRequests" type="text" maxlength="200" value="${escapeHtml(prefill?.specialRequests || '')}" placeholder="e.g. Quiet floor" />
+                </div>
+                <div class="ilo-form-group full" style="display:flex;flex-direction:row;gap:10px;align-items:center;flex-wrap:wrap;">
+                  <button type="submit" id="saveGoogleVaultProfileBtn" class="btn btn-primary" style="padding:9px 16px;font-size:0.78rem;">
+                    ${isGoogleUser ? 'Save Details to My Google Account' : 'Save Details on This Device'}
+                  </button>
+                  <span id="vaultProfileStatus" style="font-size:0.76rem;color:var(--white-muted);"></span>
+                </div>
+              </form>
+            </div>
+
             ${unlinked.length ? `
               <div class="ilo-alert success" style="margin-top:14px;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
                 <span>Found <strong>${unlinked.length}</strong> reservation pass(es) saved on this device not yet linked to your Guest Hub.</span>
@@ -1105,10 +1365,114 @@
               </div>
             ` : ''}
           `;
+
           document.getElementById('portalLogoutBtn').addEventListener('click', async () => {
+            window.IlongostanGoogleVault?.clearAccessToken?.();
+            if (fbCfg) {
+              try {
+                const { auth, authMod } = await getFirebaseClient();
+                await authMod.signOut(auth);
+              } catch {}
+            }
             await fetch('/api/guest/auth/logout', { method: 'POST' });
-            refreshSession();
+            invalidateGuestSession();
+            await refreshSession();
+            await initNavbarGuestPill(true);
           });
+
+          async function triggerGoogleDriveReconnect(profileOverride = null) {
+            if (!fbCfg) return { ok: false, reason: 'no_firebase' };
+            const { auth, authMod } = await getFirebaseClient();
+            const provider = buildGoogleProvider(authMod, emailVal, true);
+            const cred = await authMod.signInWithPopup(auth, provider);
+            const oauthCred = authMod.GoogleAuthProvider.credentialFromResult(cred);
+            const accessToken = oauthCred?.accessToken || '';
+            if (!accessToken) return { ok: false, reason: 'scope_denied' };
+            window.IlongostanGoogleVault?.saveAccessToken?.(accessToken, cred.user.email || '');
+            return window.IlongostanGoogleVault.syncWithGoogleAccount({
+              accessToken,
+              guest: data.guest,
+              profileOverride,
+              forcePush: true,
+            });
+          }
+
+          document.getElementById('reconnectGoogleVaultBtn')?.addEventListener('click', async e => {
+            const btn = e.currentTarget;
+            const statusEl = document.getElementById('vaultProfileStatus');
+            btn.disabled = true;
+            btn.textContent = 'Syncing...';
+            try {
+              const syncRes = hasDriveTok
+                ? await window.IlongostanGoogleVault.syncWithGoogleAccount({ accessToken: window.IlongostanGoogleVault.getAccessToken(), guest: data.guest, forcePush: true })
+                : await triggerGoogleDriveReconnect();
+              if (!syncRes?.ok) {
+                throw new Error(syncRes?.reason === 'scope_denied'
+                  ? 'Google Drive AppData permission was not granted or awaits Google Cloud OAuth verification.'
+                  : 'Google Drive sync could not complete.');
+              }
+              renderDevicePasses();
+              await refreshSession();
+            } catch (err) {
+              if (statusEl) statusEl.innerHTML = `<span style="color:#fda4af;">${escapeHtml(err.message || 'Could not sync with Google.')}</span>`;
+              btn.disabled = false;
+              btn.textContent = hasDriveTok ? 'Sync Now' : 'Connect Google Drive Sync';
+            }
+          });
+
+          document.getElementById('googleVaultProfileForm')?.addEventListener('submit', async e => {
+            e.preventDefault();
+            const saveBtn = document.getElementById('saveGoogleVaultProfileBtn');
+            const statusEl = document.getElementById('vaultProfileStatus');
+            const profileOverride = {
+              name: document.getElementById('vaultName')?.value.trim() || displayName,
+              phone: document.getElementById('vaultPhone')?.value.trim() || '',
+              email: emailVal,
+              preferredBranch: document.getElementById('vaultBranch')?.value || '',
+              defaultGuests: Number(document.getElementById('vaultGuests')?.value || 2) || 2,
+              defaultEta: document.getElementById('vaultEta')?.value || '14:00',
+              specialRequests: document.getElementById('vaultRequests')?.value.trim() || '',
+            };
+            saveBtn.disabled = true;
+            saveBtn.textContent = 'Saving...';
+            window.IlongostanPass?.saveGuestPrefill?.({ ...profileOverride, source: isGoogleUser ? 'google_vault' : 'device' });
+
+            let activeTok = window.IlongostanGoogleVault?.getAccessToken?.() || '';
+            if (isGoogleUser && activeTok && window.IlongostanGoogleVault) {
+              const res = await window.IlongostanGoogleVault.syncWithGoogleAccount({
+                accessToken: activeTok,
+                guest: data.guest,
+                profileOverride,
+                forcePush: true,
+              });
+              if (res?.ok) {
+                if (statusEl) statusEl.innerHTML = '<span style="color:#6ee7b7;">✓ Saved directly in your Google Account (zero DB writes)</span>';
+                saveBtn.disabled = false;
+                saveBtn.textContent = 'Save Details to My Google Account';
+                initNavbarGuestPill();
+                return;
+              }
+            }
+            if (isGoogleUser && fbCfg) {
+              try {
+                const res = await triggerGoogleDriveReconnect(profileOverride);
+                if (res?.ok) {
+                  if (statusEl) statusEl.innerHTML = '<span style="color:#6ee7b7;">✓ Saved directly in your Google Account</span>';
+                  await refreshSession();
+                  return;
+                }
+              } catch {}
+            }
+            if (statusEl) {
+              statusEl.innerHTML = isGoogleUser
+                ? '<span style="color:var(--gold-light);">Saved on device — click "Connect Google Drive Sync" above to push to your Google Account.</span>'
+                : '<span style="color:#6ee7b7;">✓ Saved on this device for instant booking prefill</span>';
+            }
+            saveBtn.disabled = false;
+            saveBtn.textContent = isGoogleUser ? 'Save Details to My Google Account' : 'Save Details on This Device';
+            initNavbarGuestPill();
+          });
+
           document.getElementById('linkDevicePassesBtn')?.addEventListener('click', async e => {
             e.currentTarget.disabled = true;
             e.currentTarget.textContent = 'Linking...';
@@ -1119,19 +1483,21 @@
                 body: JSON.stringify({ bookingRef: p.bookingRef, contact: p.guestPhone || p.guestEmail }),
               }).catch(() => {});
             }
+            invalidateGuestSession();
             refreshSession();
           });
 
           if (!data.bookings?.length) {
-            bookingsListEl.innerHTML = `<p style="color:var(--white-muted);">No reservations linked to this account yet. Any booking you make across Dodoma, Mbeya, or Dar es Salaam while signed in — or with matching Gmail/phone — appears here automatically.</p>`;
+            bookingsListEl.innerHTML = `<p style="color:var(--white-muted);">No reservations linked to this session yet. Any booking you make across Dodoma, Mbeya, or Dar es Salaam while signed in — or with matching Gmail/phone — appears here automatically (and your saved passes roam via your Google Account).</p>`;
           } else {
             bookingsListEl.innerHTML = data.bookings.map(b => renderBookingCard(b)).join('');
-            wireCardActions(bookingsListEl, data.bookings, refreshSession);
+            wireCardActions(bookingsListEl, data.bookings, () => runCrossPanelSync('account').then(refreshSession));
           }
           initNavbarGuestPill();
         } else {
           renderAuthForms();
-          bookingsListEl.innerHTML = `<p style="color:var(--white-muted);">Sign in above with your Gmail or Email to keep your cross-branch stay history on this device for 30 days — or use Quick Booking Lookup / Device Passes above without any account.</p>`;
+          bookingsListEl.innerHTML = `<p style="color:var(--white-muted);">Sign in above with Gmail / Google to store your profile &amp; preferences directly inside your own Google account (zero database strain) and auto-fill bookings anywhere — or use Quick Booking Lookup / Device Passes above without any account.</p>`;
+          initNavbarGuestPill();
         }
       } catch {
         renderAuthForms();
@@ -1139,17 +1505,21 @@
     }
 
     function renderAuthForms() {
-      const fbCfg = window.ILONGOSTAN_FIREBASE_GUEST_CONFIG;
       authBox.innerHTML = `
-        <div class="hub-device-badge">✓ Optional • Device Stays Signed In 30 Days</div>
+        <div class="hub-device-badge">✓ Optional • Zero-DB Profile Storage in Your Google Account</div>
         ${fbCfg ? `
           <button type="button" id="firebaseGoogleSignInBtn" class="btn-google-signin">
             <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true">
-              <path fill="#EA4335" d="M12 10.2v3.9h5.5c-.2 1.3-1.5 3.9-5.5 3.9-3.3 0-6-2.7-6-6s2.7-6 6-6c1.9 0 3.1.8 3.9 1.5l2.7-2.6C16.9 3.3 14.7 2.4 12 2.4 6.7 2.4 2.4 6.7 2.4 12s4.3 9.6 9.6 9.6c5.5 0 9.2-3.9 9.2-9.4 0-.6-.1-1.1-.2-1.6H12z"/>
-              <path fill="#34A853" d="M3.5 7.5l3.2 2.3C7.5 7.7 9.6 6 12 6c1.9 0 3.1.8 3.9 1.5l2.7-2.6C16.9 3.3 14.7 2.4 12 2.4 8.2 2.4 4.9 4.5 3.5 7.5z" opacity="0.01"/>
+              <path fill="#4285F4" d="M23.745 12.27c0-.79-.07-1.54-.19-2.27H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-8.97z"/>
+              <path fill="#34A853" d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24z"/>
+              <path fill="#FBBC05" d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14z"/>
+              <path fill="#EA4335" d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96z"/>
             </svg>
-            Continue with Gmail / Google
+            <span id="googleBtnLabel">Continue with Gmail / Google</span>
           </button>
+          <p style="font-size:0.74rem;color:var(--white-muted);text-align:center;margin:2px 0 10px;">
+            Saves your contact details &amp; passes privately in your Google account so our servers store zero personal profile data.
+          </p>
           <div class="hub-divider">or sign in with email</div>
         ` : ''}
         <div style="display:flex;gap:10px;margin-bottom:14px;">
@@ -1228,6 +1598,7 @@
           });
           const data = await res.json();
           if (!res.ok) throw new Error(data?.error || 'Authentication failed');
+          invalidateGuestSession();
           refreshSession();
         } catch (err) {
           errEl.innerHTML = `<div class="ilo-alert error">${escapeHtml(err.message)}</div>`;
@@ -1235,36 +1606,52 @@
       });
 
       const googleBtn = document.getElementById('firebaseGoogleSignInBtn');
+      const googleBtnLabel = document.getElementById('googleBtnLabel');
       if (googleBtn && fbCfg) {
         googleBtn.addEventListener('click', async () => {
           const errEl = document.getElementById('portalAuthError');
           errEl.innerHTML = '';
+          googleBtn.disabled = true;
+          if (googleBtnLabel) googleBtnLabel.textContent = 'Connecting to Google...';
           try {
-            const { initializeApp, getApps } = await import('https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js');
-            const { getAuth, GoogleAuthProvider, signInWithPopup, setPersistence, browserLocalPersistence } = await import('https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js');
-            const app = getApps().length ? getApps()[0] : initializeApp(fbCfg);
-            const auth = getAuth(app);
-            await setPersistence(auth, browserLocalPersistence);
-            const cred = await signInWithPopup(auth, new GoogleAuthProvider());
-            const idToken = await cred.user.getIdToken();
-            const res = await fetch('/api/guest/auth/firebase', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ idToken }),
-            });
-            const data = await res.json();
-            if (!res.ok) throw new Error(data?.error || 'Firebase sign-in failed');
-            refreshSession();
+            const { auth, authMod } = await getFirebaseClient();
+            const provider = buildGoogleProvider(authMod, '', false);
+            const cred = await authMod.signInWithPopup(auth, provider);
+            await completeFirebaseCredential(cred, authMod, { expectDriveScope: false });
+            renderDevicePasses();
+            await refreshSession();
           } catch (err) {
             const msg = String(err?.code || err?.message || '');
+            if (msg.includes('popup-blocked')) {
+              try {
+                const { auth, authMod } = await getFirebaseClient();
+                if (googleBtnLabel) googleBtnLabel.textContent = 'Redirecting to Google...';
+                await authMod.signInWithRedirect(auth, buildGoogleProvider(authMod, '', false));
+                return;
+              } catch {}
+            }
             const isProviderPending = msg.includes('operation-not-allowed') || msg.includes('configuration-not-found') || msg.includes('admin-restricted-operation');
-            const friendly = isProviderPending
-              ? 'One-click Google popup is awaiting provider activation in Firebase Console. Sign in or create a free Hub account with your Gmail address below — this device will remember you for 30 days!'
-              : (err?.message || 'Google sign-in unavailable.');
+            const friendly = msg.includes('popup-closed-by-user')
+              ? 'Google sign-in popup was closed before completing.'
+              : isProviderPending
+                ? 'One-click Google popup is awaiting provider activation in Firebase Console. Sign in or create a free Hub account below.'
+                : (err?.message || 'Google sign-in unavailable.');
             errEl.innerHTML = `<div class="ilo-alert ${isProviderPending ? 'success' : 'error'}" style="color:${isProviderPending ? 'var(--gold-light)' : '#fecdd3'};">${escapeHtml(friendly)}</div>`;
+            googleBtn.disabled = false;
+            if (googleBtnLabel) googleBtnLabel.textContent = 'Continue with Gmail / Google';
           }
         });
       }
+    }
+
+    if (fbCfg) {
+      try {
+        const { auth, authMod } = await getFirebaseClient();
+        const redirCred = await authMod.getRedirectResult(auth);
+        if (redirCred?.user) {
+          await completeFirebaseCredential(redirCred, authMod);
+        }
+      } catch {}
     }
 
     renderDevicePasses();
@@ -1273,6 +1660,8 @@
 
   document.addEventListener('DOMContentLoaded', () => {
     initNavbarGuestPill();
+    window.addEventListener('ilongostan:passes-changed', () => initNavbarGuestPill(false));
+    window.addEventListener('ilongostan:vault-synced', () => initNavbarGuestPill(false));
     initHomeAvailability();
     initBranchAvailabilityWidget();
     initGuestPortal();

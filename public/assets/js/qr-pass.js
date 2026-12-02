@@ -166,7 +166,28 @@
     window.dispatchEvent(new CustomEvent('ilongostan:passes-changed', { detail: { count: 0 } }));
   }
 
-  /* ---- Optional On-Device Guest Autofill ---- */
+  function replaceDevicePasses(list) {
+    if (!Array.isArray(list)) return;
+    const normalized = list
+      .filter(item => item && typeof item.bookingRef === 'string' && item.bookingRef.trim())
+      .map(item => {
+        const meta = resolveBranchMeta(item);
+        return {
+          ...item,
+          hotelSlug: item.hotelSlug || meta.slug,
+          hotelName: item.hotelName || meta.name,
+          hotelAddress: item.hotelAddress || meta.address,
+          hotelPhone: item.hotelPhone || meta.phone,
+          hotelWhatsapp: item.hotelWhatsapp || meta.whatsapp,
+        };
+      })
+      .sort((a, b) => String(b.savedAt || b.createdAt || '').localeCompare(String(a.savedAt || a.createdAt || '')))
+      .slice(0, 25);
+    writeJsonStorage(PASS_STORAGE_KEY, normalized);
+    window.dispatchEvent(new CustomEvent('ilongostan:passes-changed', { detail: { count: normalized.length } }));
+  }
+
+  /* ---- Optional On-Device & Google-Synced Guest Autofill ---- */
   function getGuestPrefill() {
     const obj = readJsonStorage(PREFILL_STORAGE_KEY, null);
     if (!obj || typeof obj !== 'object') return null;
@@ -174,17 +195,30 @@
       name: String(obj.name || ''),
       phone: String(obj.phone || ''),
       email: String(obj.email || ''),
+      preferredBranch: String(obj.preferredBranch || ''),
+      defaultGuests: Number(obj.defaultGuests || 2) || 2,
+      defaultEta: String(obj.defaultEta || '14:00'),
+      specialRequests: String(obj.specialRequests || ''),
+      source: String(obj.source || 'device'),
+      updatedAt: String(obj.updatedAt || ''),
     };
   }
 
-  function saveGuestPrefill({ name, phone, email }) {
-    if (!name && !phone) return;
-    writeJsonStorage(PREFILL_STORAGE_KEY, {
-      name: String(name || '').trim(),
-      phone: String(phone || '').trim(),
-      email: String(email || '').trim(),
-      updatedAt: new Date().toISOString(),
-    });
+  function saveGuestPrefill(fields = {}) {
+    const existing = getGuestPrefill() || {};
+    const merged = {
+      name: fields.name !== undefined ? String(fields.name || '').trim() : (existing.name || ''),
+      phone: fields.phone !== undefined ? String(fields.phone || '').trim() : (existing.phone || ''),
+      email: fields.email !== undefined ? String(fields.email || '').trim() : (existing.email || ''),
+      preferredBranch: fields.preferredBranch !== undefined ? String(fields.preferredBranch || '').trim() : (existing.preferredBranch || ''),
+      defaultGuests: fields.defaultGuests !== undefined ? (Math.max(1, Math.min(6, Number(fields.defaultGuests) || 2))) : (existing.defaultGuests || 2),
+      defaultEta: fields.defaultEta !== undefined ? String(fields.defaultEta || '14:00').trim() : (existing.defaultEta || '14:00'),
+      specialRequests: fields.specialRequests !== undefined ? String(fields.specialRequests || '').trim() : (existing.specialRequests || ''),
+      source: fields.source || existing.source || 'device',
+      updatedAt: fields.updatedAt || new Date().toISOString(),
+    };
+    if (!merged.name && !merged.phone && !merged.email && !merged.preferredBranch) return;
+    writeJsonStorage(PREFILL_STORAGE_KEY, merged);
   }
 
   function clearGuestPrefill() {
@@ -224,6 +258,7 @@
       `Google Maps Directions: ${dirUrl}`,
     ].filter(Boolean).join('\n');
 
+    const icsStatus = String(booking.status || '').toLowerCase() === 'cancelled' ? 'CANCELLED' : 'CONFIRMED';
     const ics = [
       'BEGIN:VCALENDAR',
       'VERSION:2.0',
@@ -239,16 +274,17 @@
       `LOCATION:${escapeIcsText(`${hotelName}, ${address}`)}`,
       `DESCRIPTION:${escapeIcsText(desc)}`,
       `URL:${dirUrl}`,
-      'STATUS:CONFIRMED',
+      `STATUS:${icsStatus}`,
       'END:VEVENT',
       'END:VCALENDAR',
     ].join('\r\n');
 
+    const safeFileRef = String(booking.bookingRef || 'pass').replace(/[^A-Za-z0-9_-]/g, '');
     const blob = new Blob([ics], { type: 'text/calendar;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `Ilongostan-${booking.bookingRef}.ics`;
+    a.download = `Ilongostan-${safeFileRef}.ics`;
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
@@ -317,7 +353,7 @@
     const hotelName = booking.hotelName || meta.name;
     const address = booking.hotelAddress || meta.address;
     const phone = booking.hotelPhone || meta.phone;
-    const whatsapp = booking.hotelWhatsapp || meta.whatsapp;
+    const whatsapp = String(booking.hotelWhatsapp || meta.whatsapp || '').replace(/[^\d]/g, '');
     const dirUrl = getDirectionsUrl(booking);
     const nights = Number(booking.nights || 1);
     const nightly = Number(booking.pricePerNightTzs || 0);
@@ -379,7 +415,7 @@
         ${opts.hideHubCta ? '' : `
           <div class="ilo-pass-optional-cta">
             <span>✓ Saved on this device — <strong>no account needed</strong> for check-in. Returning later across devices?</span>
-            <a href="/portal.html?ref=${encodeURIComponent(booking.bookingRef)}#guest-hub">Optional Gmail Guest Hub &rarr;</a>
+            <a href="/portal?ref=${encodeURIComponent(booking.bookingRef)}#guest-hub">Optional Gmail Guest Hub &rarr;</a>
           </div>
         `}
       </div>
@@ -423,6 +459,7 @@
     updateDevicePass,
     removeDevicePass,
     clearAllDevicePasses,
+    replaceDevicePasses,
     getGuestPrefill,
     saveGuestPrefill,
     clearGuestPrefill,

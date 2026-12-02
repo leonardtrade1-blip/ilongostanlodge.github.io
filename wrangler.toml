@@ -9,7 +9,7 @@ workers_dev = true
 directory = "./public"
 binding = "ASSETS"
 html_handling = "auto-trailing-slash"
-run_worker_first = ["/api/*", "/webhooks/*", "/media/*", "/robots.txt", "/sitemap.xml"]
+run_worker_first = ["/", "/index.html", "/dodoma", "/dodoma.html", "/mbeya", "/mbeya.html", "/dar", "/dar.html", "/portal", "/portal.html", "/my-bookings", "/dar-es-salaam", "/api/*", "/webhooks/*", "/media/*", "/robots.txt", "/sitemap.xml"]
 
 [vars]
 PMS_GATEWAY_URL = "https://ilongostan-hotel-gateway.leonardmalaysian.workers.dev"

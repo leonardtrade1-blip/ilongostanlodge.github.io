@@ -449,6 +449,19 @@ body,
   text-align: center;
   font-size: 0.7rem;
   flex-shrink: 0;
+  color: inherit;
+  cursor: pointer;
+  transition: border-color 0.2s ease, transform 0.2s ease, box-shadow 0.2s ease;
+}
+
+.heatmap-cell:hover {
+  border-color: var(--gold);
+  transform: translateY(-2px);
+}
+
+.heatmap-cell.active {
+  border-color: var(--gold-light);
+  box-shadow: 0 0 0 2px rgba(212, 168, 83, 0.35);
 }
 
 .heatmap-cell.busy {
@@ -1109,9 +1122,77 @@ body,
   transition: transform 0.2s ease, box-shadow 0.2s ease;
 }
 
-.btn-google-signin:hover {
+.btn-google-signin:hover:not(:disabled) {
   transform: translateY(-2px);
   box-shadow: 0 12px 26px rgba(212, 168, 83, 0.25);
+}
+
+.btn-google-signin:disabled {
+  opacity: 0.7;
+  cursor: wait;
+}
+
+.ilo-vault-autofill-note {
+  background: rgba(59, 130, 246, 0.12);
+  border: 1px solid rgba(96, 165, 250, 0.35);
+  color: #bfdbfe;
+  border-radius: 10px;
+  padding: 8px 12px;
+  font-size: 0.74rem;
+  font-weight: 600;
+  margin-bottom: 12px;
+  text-align: center;
+}
+
+.google-vault-card {
+  margin-top: 16px;
+  padding: 16px;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid rgba(212, 168, 83, 0.24);
+}
+
+.google-vault-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.vault-sync-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 0.7rem;
+  font-weight: 700;
+}
+
+.vault-sync-pill.synced {
+  background: rgba(16, 185, 129, 0.14);
+  border: 1px solid rgba(16, 185, 129, 0.4);
+  color: #6ee7b7;
+}
+
+.vault-sync-pill.reconnect {
+  background: rgba(245, 158, 11, 0.15);
+  border: 1px solid rgba(245, 158, 11, 0.45);
+  color: #fcd34d;
+}
+
+.vault-sync-pill.local {
+  background: rgba(148, 163, 184, 0.14);
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  color: #cbd5e1;
+}
+
+.btn-danger-confirm {
+  background: rgba(244, 63, 94, 0.24) !important;
+  border-color: rgba(244, 63, 94, 0.85) !important;
+  color: #fecdd3 !important;
+  font-weight: 700 !important;
 }
 
 .hub-divider {
@@ -1324,6 +1405,14 @@ body.sticky-bar-active .back-to-top {
 @media (max-width: 768px) {
   .footer {
     padding-bottom: 84px;
+  }
+  .portal-card-actions .btn,
+  .google-vault-header .btn,
+  #portalLogoutBtn,
+  #linkDevicePassesBtn,
+  .portal-eta-row .btn,
+  .ilo-pass-actions .btn {
+    width: auto;
   }
 }
 

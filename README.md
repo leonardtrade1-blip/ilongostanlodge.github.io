@@ -1,33 +1,35 @@
-# 🏨 ILONGOSTAN LODGE — Official Website
+# ILONGOSTAN LODGE — Official Website & Live Reservation Platform
 
-> **Tanzania's Premier Luxury Lodge Experience**
+> **Tanzania's Premier Luxury Lodge Experience** — Real-time PMS-locked booking across Dodoma, Mbeya & Dar es Salaam on Cloudflare Workers + D1.
 
-Welcome to the official website of **ILONGOSTAN LODGE** — a prestigious hospitality brand with three luxurious locations across Tanzania:
+## Live Destinations
 
-- 🏛️ **Dodoma** — Tanzania's Capital City *(Now Open)*
-- ⛰️ **Mbeya** — The Southern Highlands *(Flagship)*
-- 🌊 **Dar es Salaam** — Coastal Metropolis *(Coming Soon)*
+- **Dodoma** (`/dodoma`) — Tanzania's Capital City (17 Rooms: Standard, Executive, Royal Queen, Royal Prince & Royal King Suites)
+- **Mbeya** (`/mbeya`) — Southern Highlands Flagship at 4C4P+69 Mbeya (16 Rooms: Highland Standard, Comfort & Mbeya Executive)
+- **Dar es Salaam** (`/dar`) — Airport Rd Corridor near JNIA (13 Rooms: Coastal Standard, Dar Executive & Dar Deluxe)
+- **My Bookings & Guest Hub** (`/portal`) — Instant QR Check-In Pass lookup, no-account device pass wallet, and Zero-DB-Strain Gmail / Google Drive `appDataFolder` profile sync
 
-## 🌐 Live Website
+## Live Platform URL
 
-Visit: [ilongostanlodge.github.io](https://ilongostanlodge.github.io)
+- **Production Worker**: [ilongostan-lodge-web.ilongostanlodge.workers.dev](https://ilongostan-lodge-web.ilongostanlodge.workers.dev)
 
-## ✨ Features
+## Architecture Highlights
 
-- Futuristic dark luxury design with gold accents
-- Interactive photo gallery with lightbox
-- Video tour showcase
-- Fully responsive (mobile, tablet, desktop)
-- Smooth scroll animations
-- Floating particle effects
-- Fast loading with lazy-loaded media
+- **Cloudflare Workers + D1 + Queues + R2**: Low-latency edge routing, composite-indexed availability calendar, HMAC-signed two-way PMS bridge, and async retry queue.
+- **PMS-First Room Lock (Zero Double Booking)**: Online reservations lock directly with each lodge's front-desk PMS before writing to D1, failing closed if reception PMS is offline.
+- **Zero-DB-Strain Google Guest Vault**: Signing in with Gmail / Google uses stateless RS256 verification for a 30-day `HttpOnly` session cookie and stores personal profile/contact details & roaming passes privately inside the guest's own Google Drive `appDataFolder` (`https://www.googleapis.com/auth/drive.appdata`) with zero server profile storage strain.
 
-## 📞 Contact
+## Development & Tests
 
-- **Phone:** +255 767 306 626
-- **Email:** ilongo1@yahoo.com
-- **Hours:** 24/7 Reception
+```bash
+npm test
+```
 
-## 📄 License
+## Contact
+
+- **Dodoma 24/7 Reception**: +255 744 306 626
+- **Mbeya 24/7 Reception**: +255 767 306 626
+- **Dar es Salaam 24/7 Reception**: +255 759 306 656
+- **Email**: ilongo1@yahoo.com
 
 © 2026 ILONGOSTAN LODGE. All rights reserved.

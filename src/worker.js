@@ -11,16 +11,19 @@ import {
   expandStayDates,
   queryHotelAvailability,
   reconcileSnapshotToD1,
+  safeJsonParse,
 } from './lib/availability.js';
 import {
   normalizeContactEmail,
   normalizeContactPhone,
+  phonesMatch,
   hashPasswordPbkdf2,
   verifyPasswordPbkdf2,
   issueGuestSessionToken,
   buildGuestCookieHeader,
   readGuestSessionFromRequest,
   verifyFirebaseGuestIdToken,
+  SESSION_TTL_SEC,
 } from './lib/guestAuth.js';
 import { sendStaffBookingEmail, handleInboundEmailMessage } from './lib/emailService.js';
 import { checkRateLimit } from './lib/rateLimit.js';
@@ -54,6 +57,26 @@ async function withD1Retry(fn, attempts = 3) {
   throw lastErr;
 }
 
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+const TIME_HHMM_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
+
+function withSecurityHeaders(response, { isHtml = false } = {}) {
+  const headers = new Headers(response.headers);
+  headers.set('X-Content-Type-Options', 'nosniff');
+  headers.set('Referrer-Policy', 'strict-origin-when-cross-origin');
+  headers.set('X-Frame-Options', 'SAMEORIGIN');
+  headers.set('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+  if (isHtml) {
+    headers.set('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
+  }
+  const nullBody = response.status === 204 || response.status === 205 || response.status === 304;
+  return new Response(nullBody ? null : response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
+}
+
 function jsonRes(data, status = 200, extraHeaders = {}) {
   return new Response(JSON.stringify(data), {
     status,
@@ -61,6 +84,8 @@ function jsonRes(data, status = 200, extraHeaders = {}) {
       'Content-Type': 'application/json; charset=utf-8',
       'Cache-Control': 'no-store',
       'X-Content-Type-Options': 'nosniff',
+      'Referrer-Policy': 'strict-origin-when-cross-origin',
+      'X-Frame-Options': 'DENY',
       ...extraHeaders,
     },
   });
@@ -94,11 +119,9 @@ function contactMatches(booking, contactRaw) {
   const contactStr = String(contactRaw || '').trim();
   if (!contactStr) return false;
   const emailNorm = normalizeContactEmail(contactStr);
-  const phoneNorm = normalizeContactPhone(contactStr);
   const bEmail = normalizeContactEmail(booking.guest_email || '');
-  const bPhone = normalizeContactPhone(booking.guest_phone || '');
   if (emailNorm.includes('@') && bEmail && emailNorm === bEmail) return true;
-  if (phoneNorm.length >= 6 && bPhone && (bPhone === phoneNorm || bPhone.endsWith(phoneNorm.slice(-9)) || phoneNorm.endsWith(bPhone.slice(-9)))) return true;
+  if (phonesMatch(booking.guest_phone || '', contactStr)) return true;
   return false;
 }
 
@@ -164,8 +187,9 @@ async function drainRetryQueue(env, rawFetch = fetch) {
         }
       } else if (job.job_type === 'STAFF_EMAIL_RETRY') {
         const hotel = await env.DB.prepare('SELECT * FROM hotels WHERE id = ?').bind(job.hotel_id).first();
-        await sendStaffBookingEmail(env, env.DB, payload.booking || {}, hotel, payload.eventKind || 'NEW_BOOKING', rawFetch);
-        ok = true;
+        const emailRes = await sendStaffBookingEmail(env, env.DB, payload.booking || {}, hotel, payload.eventKind || 'NEW_BOOKING', rawFetch);
+        ok = emailRes?.status !== 'failed' && !String(emailRes?.status || '').startsWith('http_');
+        if (!ok) errText = emailRes?.status || 'EMAIL_RETRY_FAILED';
       }
     } catch (err) {
       errText = err?.message || 'RETRY_FAILED';
@@ -199,7 +223,7 @@ async function listGuestBookings(db, { uid = '', email = '', phone = '' }) {
      LEFT JOIN room_types rt ON rt.id = b.room_type_id
      WHERE (b.guest_uid = ? AND ? != '')
         OR (LOWER(COALESCE(b.guest_email, '')) = ? AND ? != '')
-        OR (REPLACE(REPLACE(COALESCE(b.guest_phone, ''), '+', ''), ' ', '') LIKE ? AND ? != '')
+        OR (REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(COALESCE(b.guest_phone, ''), '+', ''), ' ', ''), '-', ''), '(', ''), ')', '') LIKE ? AND ? != '')
      ORDER BY b.created_at DESC
      LIMIT 50`
   ).bind(
@@ -242,6 +266,9 @@ async function listGuestBookings(db, { uid = '', email = '', phone = '' }) {
 
 async function handleMediaRequest(request, env, url) {
   const key = url.pathname.replace(/^\/+/, '');
+  if (!key.startsWith('media/') || key.includes('..')) {
+    return jsonRes({ code: 'MEDIA_NOT_FOUND', error: 'Media asset not found' }, 404);
+  }
   const ext = key.split('.').pop()?.toLowerCase() || '';
   const contentTypes = {
     avif: 'image/avif',
@@ -287,6 +314,7 @@ export function createWebsiteWorker({ rawFetch = fetch } = {}) {
       const path = url.pathname;
       const method = request.method.toUpperCase();
 
+      try {
       const canonicalDomain = String(env?.CANONICAL_DOMAIN || '').trim().toLowerCase().replace(/^www\./, '');
       if (canonicalDomain && (method === 'GET' || method === 'HEAD') && url.hostname.toLowerCase() === `www.${canonicalDomain}`) {
         return Response.redirect(`https://${canonicalDomain}${url.pathname}${url.search}`, 301);
@@ -300,6 +328,7 @@ export function createWebsiteWorker({ rawFetch = fetch } = {}) {
           headers: {
             'Content-Type': 'text/plain; charset=utf-8',
             'Cache-Control': 'public, max-age=3600',
+            'X-Content-Type-Options': 'nosniff',
           },
         });
       }
@@ -308,10 +337,10 @@ export function createWebsiteWorker({ rawFetch = fetch } = {}) {
         const origin = `https://${url.host}`;
         const pages = [
           { path: '/', priority: '1.0' },
-          { path: '/dodoma.html', priority: '0.9' },
-          { path: '/mbeya.html', priority: '0.9' },
-          { path: '/dar.html', priority: '0.9' },
-          { path: '/portal.html', priority: '0.7' },
+          { path: '/dodoma', priority: '0.9' },
+          { path: '/mbeya', priority: '0.9' },
+          { path: '/dar', priority: '0.9' },
+          { path: '/portal', priority: '0.7' },
         ];
         const urlsXml = pages.map(p => `  <url><loc>${origin}${p.path}</loc><priority>${p.priority}</priority></url>`).join('\n');
         const xml = `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urlsXml}\n</urlset>\n`;
@@ -320,8 +349,16 @@ export function createWebsiteWorker({ rawFetch = fetch } = {}) {
           headers: {
             'Content-Type': 'application/xml; charset=utf-8',
             'Cache-Control': 'public, max-age=3600',
+            'X-Content-Type-Options': 'nosniff',
           },
         });
+      }
+
+      if ((method === 'GET' || method === 'HEAD') && path === '/my-bookings') {
+        return Response.redirect(`${url.origin}/portal${url.search}`, 301);
+      }
+      if ((method === 'GET' || method === 'HEAD') && path === '/dar-es-salaam') {
+        return Response.redirect(`${url.origin}/dar${url.search}`, 301);
       }
 
       if (path.startsWith('/media/') && (method === 'GET' || method === 'HEAD')) {
@@ -350,24 +387,47 @@ export function createWebsiteWorker({ rawFetch = fetch } = {}) {
       if (path === '/api/hotels' && method === 'GET') {
         const today = todayUtcIso();
         const tomorrow = addDaysIso(today, 1);
-        const [hotelsRes, busyTodayRes, tiersRes] = await withD1Retry(() => Promise.all([
+        const [hotelsRes, roomsRes, busyTodayRes, tiersRes] = await withD1Retry(() => Promise.all([
           env.DB.prepare('SELECT * FROM hotels ORDER BY id DESC').all(),
+          env.DB.prepare('SELECT id, hotel_id, is_ooo FROM rooms WHERE is_active = 1').all(),
           env.DB.prepare(
-            "SELECT hotel_id, COUNT(DISTINCT room_id) AS busy_rooms FROM availability_calendar WHERE date >= ? AND date < ? AND status != 'available' GROUP BY hotel_id"
+            "SELECT DISTINCT hotel_id, room_id FROM availability_calendar WHERE date >= ? AND date < ? AND status != 'available'"
           ).bind(today, tomorrow).all(),
           env.DB.prepare('SELECT hotel_id, id, slug, name, price_tzs, photos_json FROM room_types ORDER BY sort_order ASC').all(),
         ]));
-        const busyByHotel = new Map((busyTodayRes.results || []).map(r => [r.hotel_id, Number(r.busy_rooms || 0)]));
+
+        const activeRoomsByHotel = new Map();
+        const bookableIdsByHotel = new Map();
+        for (const r of roomsRes.results || []) {
+          const hid = String(r.hotel_id);
+          activeRoomsByHotel.set(hid, (activeRoomsByHotel.get(hid) || 0) + 1);
+          if (!r.is_ooo) {
+            if (!bookableIdsByHotel.has(hid)) bookableIdsByHotel.set(hid, new Set());
+            bookableIdsByHotel.get(hid).add(String(r.id));
+          }
+        }
+
+        const busyCountByHotel = new Map();
+        for (const b of busyTodayRes.results || []) {
+          const hid = String(b.hotel_id);
+          const bookableSet = bookableIdsByHotel.get(hid);
+          if (!bookableSet || bookableSet.has(String(b.room_id))) {
+            busyCountByHotel.set(hid, (busyCountByHotel.get(hid) || 0) + 1);
+          }
+        }
+
         const hotels = (hotelsRes.results || []).map(h => {
           const hotelTiers = (tiersRes.results || []).filter(t => t.hotel_id === h.id).map(t => ({
             id: t.id,
             slug: t.slug,
             name: t.name,
             priceTzs: Number(t.price_tzs),
-            coverPhoto: (JSON.parse(t.photos_json || '[]'))[0] || h.hero_image,
+            coverPhoto: (safeJsonParse(t.photos_json, []))[0] || h.hero_image,
           }));
-          const totalRooms = Number(h.room_count || 0);
-          const busy = busyByHotel.get(h.id) || 0;
+          const activeCount = activeRoomsByHotel.get(h.id) || 0;
+          const totalRooms = activeCount > 0 ? activeCount : Number(h.room_count || 0);
+          const bookableCount = activeCount > 0 ? (bookableIdsByHotel.get(h.id)?.size || 0) : totalRooms;
+          const busy = busyCountByHotel.get(h.id) || 0;
           return {
             id: h.id,
             slug: h.slug,
@@ -382,7 +442,8 @@ export function createWebsiteWorker({ rawFetch = fetch } = {}) {
             mapEmbedUrl: h.map_embed_url,
             heroImage: h.hero_image,
             roomCount: totalRooms,
-            availableTonight: Math.max(0, totalRooms - busy),
+            bookableRoomCount: bookableCount,
+            availableTonight: Math.max(0, bookableCount - busy),
             minPriceTzs: Number(h.min_price_tzs),
             maxPriceTzs: Number(h.max_price_tzs),
             badgeLabel: h.badge_label,
@@ -436,6 +497,11 @@ export function createWebsiteWorker({ rawFetch = fetch } = {}) {
         if (!stayDates.length) {
           return jsonRes({ code: 'INVALID_DATES', error: 'Check-out date must be 1 to 60 nights after check-in date.' }, 400);
         }
+        const minCheckIn = addDaysIso(todayUtcIso(), -1);
+        const maxCheckIn = addDaysIso(todayUtcIso(), 540);
+        if (checkInDate < minCheckIn || checkInDate > maxCheckIn) {
+          return jsonRes({ code: 'INVALID_DATES', error: 'Check-in date must be today or within the next 18 months.' }, 400);
+        }
 
         const guestName = clip(body?.guestName, 120);
         const guestPhone = clip(body?.guestPhone, 40);
@@ -448,6 +514,12 @@ export function createWebsiteWorker({ rawFetch = fetch } = {}) {
 
         if (!guestName || guestPhone.replace(/[^\d]/g, '').length < 7) {
           return jsonRes({ code: 'INVALID_GUEST_DETAILS', error: 'Full name and a valid phone number are required.' }, 400);
+        }
+        if (guestEmail && !EMAIL_RE.test(guestEmail)) {
+          return jsonRes({ code: 'INVALID_EMAIL', error: 'Please enter a valid email address or leave email blank.' }, 400);
+        }
+        if (expectedArrivalTime && !TIME_HHMM_RE.test(expectedArrivalTime)) {
+          return jsonRes({ code: 'INVALID_ARRIVAL_TIME', error: 'Expected arrival time must use HH:MM format (e.g. 14:00).' }, 400);
         }
 
         const idempotencyKey = clip(body?.idempotencyKey || '', 120) || crypto.randomUUID();
@@ -496,11 +568,20 @@ export function createWebsiteWorker({ rawFetch = fetch } = {}) {
         if (requestedTierSlug) {
           const tier = await env.DB.prepare('SELECT id FROM room_types WHERE hotel_id = ? AND (slug = ? OR id = ?) LIMIT 1')
             .bind(hotel.id, requestedTierSlug, requestedTierSlug).first();
-          if (tier) {
-            resolvedTierId = tier.id;
-            const tierRooms = await env.DB.prepare('SELECT id FROM rooms WHERE hotel_id = ? AND room_type_id = ? AND is_active = 1 AND is_ooo = 0')
-              .bind(hotel.id, tier.id).all();
-            candidateRoomIds = (tierRooms.results || []).map(r => String(r.id));
+          if (!tier) {
+            return jsonRes({ code: 'INVALID_ROOM_TYPE', error: 'Selected room category does not exist at this branch.' }, 400);
+          }
+          resolvedTierId = tier.id;
+          const tierRooms = await env.DB.prepare('SELECT id FROM rooms WHERE hotel_id = ? AND room_type_id = ? AND is_active = 1 AND is_ooo = 0')
+            .bind(hotel.id, tier.id).all();
+          candidateRoomIds = (tierRooms.results || []).map(r => String(r.id));
+          if (!candidateRoomIds.length) {
+            return jsonRes({
+              code: 'ROOM_UNAVAILABLE',
+              error: 'No bookable rooms are currently open in that category.',
+              availableRoomIds: [],
+              otherTierAvailableCount: 0,
+            }, 409);
           }
         }
 
@@ -538,10 +619,19 @@ export function createWebsiteWorker({ rawFetch = fetch } = {}) {
           if (lockRes.data?.snapshot && ctx?.waitUntil) {
             ctx.waitUntil(reconcileSnapshotToD1(env.DB, lockRes.data.snapshot, 'synced_on_conflict').catch(() => {}));
           }
+          const rawAvail = Array.isArray(lockRes.data?.availableRoomIds) ? lockRes.data.availableRoomIds.map(String) : [];
+          let filteredAvail = rawAvail;
+          let otherTierAvailableCount = 0;
+          if (candidateRoomIds.length > 0) {
+            const tierSet = new Set(candidateRoomIds);
+            filteredAvail = rawAvail.filter(id => tierSet.has(id));
+            otherTierAvailableCount = Math.max(0, rawAvail.length - filteredAvail.length);
+          }
           return jsonRes({
             code: 'ROOM_UNAVAILABLE',
             error: lockRes.data?.error || 'Selected room is no longer available for those dates.',
-            availableRoomIds: lockRes.data?.availableRoomIds || [],
+            availableRoomIds: filteredAvail,
+            otherTierAvailableCount,
           }, 409);
         }
 
@@ -590,7 +680,7 @@ export function createWebsiteWorker({ rawFetch = fetch } = {}) {
             ).bind(hotel.id, finalTierId, lockedRoomId, d, nowIso)
           );
         }
-        await env.DB.batch(stmts);
+        await withD1Retry(() => env.DB.batch(stmts));
 
         const bookingSummary = {
           booking_ref: websiteBookingRef,
@@ -608,7 +698,16 @@ export function createWebsiteWorker({ rawFetch = fetch } = {}) {
           special_requests: specialRequests,
         };
         if (ctx?.waitUntil) {
-          ctx.waitUntil(sendStaffBookingEmail(env, env.DB, bookingSummary, hotel, 'NEW_BOOKING', rawFetch).catch(() => {}));
+          ctx.waitUntil(
+            sendStaffBookingEmail(env, env.DB, bookingSummary, hotel, 'NEW_BOOKING', rawFetch)
+              .then(r => {
+                if (r?.status === 'failed' || String(r?.status || '').startsWith('http_')) {
+                  return enqueueRetryJob(env, 'STAFF_EMAIL_RETRY', hotel.id, { booking: bookingSummary, eventKind: 'NEW_BOOKING' });
+                }
+                return null;
+              })
+              .catch(() => enqueueRetryJob(env, 'STAFF_EMAIL_RETRY', hotel.id, { booking: bookingSummary, eventKind: 'NEW_BOOKING' }))
+          );
         }
 
         return jsonRes({
@@ -703,6 +802,12 @@ export function createWebsiteWorker({ rawFetch = fetch } = {}) {
 
       const bookingActionMatch = path.match(/^\/api\/bookings\/([A-Za-z0-9-]+)\/(cancel|arrival)$/);
       if (bookingActionMatch && method === 'POST') {
+        const rl = await checkRateLimit(env.DB, `booking_action:${clientIp(request)}`, 20, 60);
+        if (!rl.allowed) {
+          return jsonRes({ code: 'RATE_LIMITED', error: 'Too many reservation updates. Please wait a minute.' }, 429, {
+            'Retry-After': String(rl.retryAfterSec),
+          });
+        }
         const ref = bookingActionMatch[1].toUpperCase();
         const actionKind = bookingActionMatch[2];
         let parsed;
@@ -718,22 +823,43 @@ export function createWebsiteWorker({ rawFetch = fetch } = {}) {
         const sessionOwns = Boolean(session && (
           (row.guest_uid && row.guest_uid === session.uid) ||
           (session.email && row.guest_email && normalizeContactEmail(row.guest_email) === session.email) ||
-          (session.phone && row.guest_phone && normalizeContactPhone(row.guest_phone) === session.phone)
+          (session.phone && row.guest_phone && phonesMatch(row.guest_phone, session.phone))
         ));
         if (!sessionOwns && !contactMatches(row, parsed.json?.contact || '')) {
           return jsonRes({ code: 'UNAUTHORIZED', error: 'Please sign in or confirm the booking phone/email.' }, 401);
         }
 
+        if (row.status === 'checked_in') {
+          return jsonRes({ code: 'ALREADY_CHECKED_IN', error: 'Guest has already checked in at reception. Contact the front desk for changes.' }, 409);
+        }
+        if (row.status === 'cancelled') {
+          if (actionKind === 'cancel') {
+            return jsonRes({ ok: true, cancelled: true, alreadyCancelled: true, bookingRef: row.booking_ref }, 200);
+          }
+          return jsonRes({ code: 'BOOKING_CANCELLED', error: 'Cannot update arrival time for a cancelled reservation.' }, 409);
+        }
+
         const mode = actionKind === 'arrival' ? 'update_arrival' : 'cancel';
         const expectedArrivalTime = clip(parsed.json?.expectedArrivalTime || '', 16);
+        if (mode === 'update_arrival' && !TIME_HHMM_RE.test(expectedArrivalTime)) {
+          return jsonRes({ code: 'INVALID_ARRIVAL_TIME', error: 'Expected arrival time must use HH:MM format (e.g. 14:00).' }, 400);
+        }
         const reason = clip(parsed.json?.reason || 'Cancelled by guest online', 200);
-        const pmsReply = await cancelOrUpdatePmsBooking(env, row.hotel_id, {
-          websiteBookingRef: row.booking_ref,
-          pmsBookingId: row.pms_booking_id,
-          mode,
-          expectedArrivalTime,
-          reason,
-        }, rawFetch);
+        let pmsReply;
+        try {
+          pmsReply = await cancelOrUpdatePmsBooking(env, row.hotel_id, {
+            websiteBookingRef: row.booking_ref,
+            pmsBookingId: row.pms_booking_id,
+            mode,
+            expectedArrivalTime,
+            reason,
+          }, rawFetch);
+        } catch {
+          return jsonRes({
+            code: 'PMS_TEMPORARILY_UNAVAILABLE',
+            error: 'Live reception connection timed out. Please retry or contact reception directly.',
+          }, 503);
+        }
 
         if (!pmsReply.ok) {
           return jsonRes({
@@ -744,8 +870,10 @@ export function createWebsiteWorker({ rawFetch = fetch } = {}) {
 
         const nowIso = new Date().toISOString();
         if (mode === 'update_arrival') {
-          await env.DB.prepare('UPDATE bookings SET expected_arrival_time = ?, updated_at = ? WHERE id = ?')
-            .bind(expectedArrivalTime, nowIso, row.id).run();
+          await withD1Retry(() =>
+            env.DB.prepare('UPDATE bookings SET expected_arrival_time = ?, updated_at = ? WHERE id = ?')
+              .bind(expectedArrivalTime, nowIso, row.id).run()
+          );
           return jsonRes({ ok: true, updated: true, expectedArrivalTime });
         }
 
@@ -760,17 +888,28 @@ export function createWebsiteWorker({ rawFetch = fetch } = {}) {
               .bind(row.hotel_id, row.room_id, d)
           );
         }
-        await env.DB.batch(stmts);
+        await withD1Retry(() => env.DB.batch(stmts));
 
         const hotel = await env.DB.prepare('SELECT * FROM hotels WHERE id = ?').bind(row.hotel_id).first();
         if (ctx?.waitUntil) {
-          ctx.waitUntil(sendStaffBookingEmail(env, env.DB, row, hotel, 'CANCELLED_BOOKING', rawFetch).catch(() => {}));
+          ctx.waitUntil(
+            sendStaffBookingEmail(env, env.DB, row, hotel, 'CANCELLED_BOOKING', rawFetch)
+              .then(r => {
+                if (r?.status === 'failed' || String(r?.status || '').startsWith('http_')) {
+                  return enqueueRetryJob(env, 'STAFF_EMAIL_RETRY', row.hotel_id, { booking: row, eventKind: 'CANCELLED_BOOKING' });
+                }
+                return null;
+              })
+              .catch(() => enqueueRetryJob(env, 'STAFF_EMAIL_RETRY', row.hotel_id, { booking: row, eventKind: 'CANCELLED_BOOKING' }))
+          );
         }
         return jsonRes({ ok: true, cancelled: true, bookingRef: row.booking_ref });
       }
 
-      // Guest Portal Authentication (Firebase Auth JWKS + Edge D1 fallback)
+      // Guest Portal Authentication (Zero-DB-Strain Stateless Firebase Google Auth + Legacy Edge Fallback)
       if (path === '/api/guest/auth/firebase' && method === 'POST') {
+        const rl = await checkRateLimit(env.DB, `fb_auth:${clientIp(request)}`, 30, 60);
+        if (!rl.allowed) return jsonRes({ code: 'RATE_LIMITED', error: 'Too many sign-in attempts. Please wait a minute.' }, 429);
         let parsed;
         try {
           parsed = await readJsonBody(request, 24576);
@@ -779,23 +918,51 @@ export function createWebsiteWorker({ rawFetch = fetch } = {}) {
         }
         try {
           const verified = await verifyFirebaseGuestIdToken(parsed.json?.idToken, env, rawFetch);
-          const nowIso = new Date().toISOString();
-          await env.DB.prepare(
-            `INSERT INTO guest_accounts(uid, auth_provider, email, phone, display_name, created_at, last_login_at)
-             VALUES(?, 'firebase', ?, ?, ?, ?, ?)
-             ON CONFLICT(uid) DO UPDATE SET
-               email = COALESCE(excluded.email, guest_accounts.email),
-               phone = COALESCE(excluded.phone, guest_accounts.phone),
-               display_name = excluded.display_name,
-               last_login_at = excluded.last_login_at`
-          ).bind(verified.uid, verified.email || null, verified.phone || null, verified.displayName, nowIso, nowIso).run();
+          // Zero DB writes for Google Sign-In: guest profile/preferences reside in the guest's own Google Drive appDataFolder.
+          // Perform only a read-only check so any legacy edge_password account with the same verified email stays linked.
+          let canonicalUid = verified.uid;
+          let canonicalPhone = verified.phone;
+          let canonicalDisplayName = verified.displayName;
+          if (verified.email && verified.emailVerified) {
+            const existingByEmail = await withD1Retry(() =>
+              env.DB.prepare('SELECT uid, phone, display_name FROM guest_accounts WHERE LOWER(email) = ? LIMIT 1')
+                .bind(verified.email).first()
+            );
+            if (existingByEmail?.uid) {
+              canonicalUid = existingByEmail.uid;
+              if (!canonicalPhone && existingByEmail.phone) canonicalPhone = normalizeContactPhone(existingByEmail.phone);
+              if ((!canonicalDisplayName || canonicalDisplayName === verified.email) && existingByEmail.display_name) {
+                canonicalDisplayName = existingByEmail.display_name;
+              }
+            }
+          }
 
-          const sessionToken = issueGuestSessionToken(verified, env);
-          const bookings = await listGuestBookings(env.DB, verified);
+          const sessionGuest = {
+            uid: canonicalUid,
+            email: verified.email,
+            phone: canonicalPhone,
+            displayName: canonicalDisplayName,
+            authProvider: 'firebase',
+            emailVerified: verified.emailVerified,
+          };
+          const sessionToken = issueGuestSessionToken(sessionGuest, env);
+          const bookings = await withD1Retry(() => listGuestBookings(env.DB, sessionGuest));
           return jsonRes(
-            { ok: true, guest: { uid: verified.uid, email: verified.email, phone: verified.phone, displayName: verified.displayName, provider: 'firebase' }, bookings },
+            {
+              ok: true,
+              storageMode: 'google_appdata_stateless',
+              guest: {
+                uid: canonicalUid,
+                email: verified.email,
+                phone: canonicalPhone,
+                displayName: canonicalDisplayName,
+                provider: 'firebase',
+                emailVerified: verified.emailVerified,
+              },
+              bookings,
+            },
             200,
-            { 'Set-Cookie': buildGuestCookieHeader(sessionToken) }
+            { 'Set-Cookie': buildGuestCookieHeader(sessionToken, SESSION_TTL_SEC, { secure: url.protocol === 'https:' }) }
           );
         } catch (err) {
           return jsonRes({ code: err?.code || 'UNAUTHENTICATED', error: err?.message || 'Authentication failed' }, err?.status || 401);
@@ -815,10 +982,10 @@ export function createWebsiteWorker({ rawFetch = fetch } = {}) {
         const phone = normalizeContactPhone(parsed.json?.phone || '');
         const displayName = clip(parsed.json?.displayName || '', 80);
         const password = String(parsed.json?.password || '');
-        if (!email.includes('@') || !displayName || password.length < 6) {
-          return jsonRes({ code: 'INVALID_INPUT', error: 'Valid email, full name, and password (6+ chars) required.' }, 400);
+        if (!EMAIL_RE.test(email) || !displayName || password.length < 6 || password.length > 128) {
+          return jsonRes({ code: 'INVALID_INPUT', error: 'Valid email, full name, and password (6-128 chars) required.' }, 400);
         }
-        const existing = await env.DB.prepare('SELECT uid FROM guest_accounts WHERE email = ?').bind(email).first();
+        const existing = await env.DB.prepare('SELECT uid FROM guest_accounts WHERE LOWER(email) = ?').bind(email).first();
         if (existing) {
           return jsonRes({ code: 'ACCOUNT_EXISTS', error: 'An account with that email already exists. Please sign in.' }, 409);
         }
@@ -833,7 +1000,9 @@ export function createWebsiteWorker({ rawFetch = fetch } = {}) {
         const guest = { uid, email, phone, displayName, authProvider: 'edge_password' };
         const sessionToken = issueGuestSessionToken(guest, env);
         const bookings = await listGuestBookings(env.DB, guest);
-        return jsonRes({ ok: true, guest, bookings }, 201, { 'Set-Cookie': buildGuestCookieHeader(sessionToken) });
+        return jsonRes({ ok: true, guest, bookings }, 201, {
+          'Set-Cookie': buildGuestCookieHeader(sessionToken, SESSION_TTL_SEC, { secure: url.protocol === 'https:' }),
+        });
       }
 
       if (path === '/api/guest/auth/login' && method === 'POST') {
@@ -847,9 +1016,18 @@ export function createWebsiteWorker({ rawFetch = fetch } = {}) {
         }
         const email = normalizeContactEmail(parsed.json?.email || '');
         const password = String(parsed.json?.password || '');
-        const account = await env.DB.prepare('SELECT * FROM guest_accounts WHERE email = ?').bind(email).first();
+        const account = await env.DB.prepare('SELECT * FROM guest_accounts WHERE LOWER(email) = ?').bind(email).first();
+        if (account && (!account.password_hash || !account.password_salt)) {
+          return jsonRes({
+            code: 'GOOGLE_ACCOUNT_ONLY',
+            error: 'This email uses Google Sign-In. Please click "Continue with Gmail / Google" above.',
+          }, 409);
+        }
         if (!account || !verifyPasswordPbkdf2(password, account.password_salt, account.password_hash)) {
-          return jsonRes({ code: 'INVALID_CREDENTIALS', error: 'Invalid email or password.' }, 401);
+          return jsonRes({
+            code: 'INVALID_CREDENTIALS',
+            error: 'Invalid email or password. If you usually sign in with Google, click "Continue with Gmail / Google" above.',
+          }, 401);
         }
         await env.DB.prepare('UPDATE guest_accounts SET last_login_at = ? WHERE uid = ?').bind(new Date().toISOString(), account.uid).run();
         const guest = {
@@ -861,26 +1039,38 @@ export function createWebsiteWorker({ rawFetch = fetch } = {}) {
         };
         const sessionToken = issueGuestSessionToken(guest, env);
         const bookings = await listGuestBookings(env.DB, guest);
-        return jsonRes({ ok: true, guest, bookings }, 200, { 'Set-Cookie': buildGuestCookieHeader(sessionToken) });
+        return jsonRes({ ok: true, guest, bookings }, 200, {
+          'Set-Cookie': buildGuestCookieHeader(sessionToken, SESSION_TTL_SEC, { secure: url.protocol === 'https:' }),
+        });
       }
 
       if (path === '/api/guest/auth/logout' && method === 'POST') {
-        return jsonRes({ ok: true }, 200, { 'Set-Cookie': buildGuestCookieHeader('', 0) });
+        return jsonRes({ ok: true }, 200, {
+          'Set-Cookie': buildGuestCookieHeader('', 0, { secure: url.protocol === 'https:' }),
+        });
       }
 
       if (path === '/api/guest/me' && method === 'GET') {
         const session = readGuestSessionFromRequest(request, env);
         if (!session) return jsonRes({ ok: true, authenticated: false, guest: null, bookings: [] });
-        const bookings = await listGuestBookings(env.DB, session);
+        const bookings = await withD1Retry(() => listGuestBookings(env.DB, session));
         const refreshedToken = issueGuestSessionToken(session, env);
         return jsonRes(
-          { ok: true, authenticated: true, guest: session, bookings },
+          {
+            ok: true,
+            authenticated: true,
+            storageMode: session.provider === 'firebase' ? 'google_appdata_stateless' : 'edge_account',
+            guest: session,
+            bookings,
+          },
           200,
-          { 'Set-Cookie': buildGuestCookieHeader(refreshedToken) }
+          { 'Set-Cookie': buildGuestCookieHeader(refreshedToken, SESSION_TTL_SEC, { secure: url.protocol === 'https:' }) }
         );
       }
 
       if (path === '/api/guest/link-pass' && method === 'POST') {
+        const rl = await checkRateLimit(env.DB, `link_pass:${clientIp(request)}`, 20, 60);
+        if (!rl.allowed) return jsonRes({ code: 'RATE_LIMITED', error: 'Too many link attempts' }, 429);
         const session = readGuestSessionFromRequest(request, env);
         if (!session) {
           return jsonRes({ code: 'UNAUTHENTICATED', error: 'Sign in to link a saved booking pass to your Guest Hub.' }, 401);
@@ -900,7 +1090,7 @@ export function createWebsiteWorker({ rawFetch = fetch } = {}) {
 
         const sessionMatches = Boolean(
           (session.email && row.guest_email && normalizeContactEmail(row.guest_email) === session.email) ||
-          (session.phone && row.guest_phone && normalizeContactPhone(row.guest_phone) === session.phone)
+          (session.phone && row.guest_phone && phonesMatch(row.guest_phone, session.phone))
         );
         if (!sessionMatches && !contactMatches(row, contact)) {
           return jsonRes({ code: 'CONTACT_MISMATCH', error: 'Confirm the phone number or email used on this reservation to link it.' }, 403);
@@ -940,9 +1130,18 @@ export function createWebsiteWorker({ rawFetch = fetch } = {}) {
       }
 
       if (env.ASSETS && typeof env.ASSETS.fetch === 'function') {
-        return env.ASSETS.fetch(request);
+        const assetRes = await env.ASSETS.fetch(request);
+        const contentType = (assetRes.headers.get('content-type') || '').toLowerCase();
+        const isHtml = contentType.includes('text/html');
+        return withSecurityHeaders(assetRes, { isHtml });
       }
       return jsonRes({ code: 'NOT_FOUND', error: 'Route not found' }, 404);
+      } catch (err) {
+        if (path.startsWith('/api/') || path.startsWith('/webhooks/')) {
+          return jsonRes({ code: 'INTERNAL_ERROR', error: 'Unexpected server error. Please try again.' }, 500);
+        }
+        return new Response('Unexpected server error', { status: 500, headers: { 'Content-Type': 'text/plain; charset=utf-8' } });
+      }
     },
 
     async scheduled(event, env, ctx) {
@@ -960,13 +1159,32 @@ export function createWebsiteWorker({ rawFetch = fetch } = {}) {
       for (const message of batch.messages || []) {
         try {
           const job = message.body || {};
+          let handled = false;
           if (job.jobType === 'PMS_RESYNC' && job.hotelId) {
             const snap = await fetchPmsSnapshot(env, job.hotelId, rawFetch);
             if (snap.ok && snap.data?.rooms) {
               await reconcileSnapshotToD1(env.DB, snap.data, 'synced_queue');
-              message.ack();
-              continue;
+              handled = true;
             }
+          } else if (job.jobType === 'STAFF_EMAIL_RETRY' && job.hotelId) {
+            const hotel = await env.DB.prepare('SELECT * FROM hotels WHERE id = ?').bind(job.hotelId).first();
+            const emailRes = await sendStaffBookingEmail(
+              env,
+              env.DB,
+              job.payload?.booking || {},
+              hotel,
+              job.payload?.eventKind || 'NEW_BOOKING',
+              rawFetch
+            );
+            handled = emailRes?.status !== 'failed' && !String(emailRes?.status || '').startsWith('http_');
+          }
+          if (handled) {
+            if (job.jobId && env.DB) {
+              await env.DB.prepare("UPDATE sync_retry_queue SET status = 'completed', updated_at = ? WHERE id = ?")
+                .bind(new Date().toISOString(), String(job.jobId)).run().catch(() => {});
+            }
+            message.ack();
+            continue;
           }
           message.retry();
         } catch {

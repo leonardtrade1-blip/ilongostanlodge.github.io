@@ -3,28 +3,34 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta name="description" content="ILONGOSTAN LODGE Guest Hub — Access your Digital QR Check-In Pass without an account, look up reservations, or use the optional Gmail Returning-Guest Hub.">
+  <meta name="description" content="ILONGOSTAN LODGE Guest Hub — Access your Digital QR Check-In Pass without an account, look up reservations, or use the optional Zero-DB Gmail Returning-Guest Hub.">
   <meta name="theme-color" content="#07070d">
+  <link rel="canonical" href="https://ilongostan-lodge-web.ilongostanlodge.workers.dev/portal">
+  <meta property="og:title" content="My Bookings, QR Passes &amp; Guest Hub — ILONGOSTAN LODGE">
+  <meta property="og:description" content="Retrieve your QR Check-In Pass without an account or sign in via Gmail / Google to sync your profile and saved passes privately in your own Google account.">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://ilongostan-lodge-web.ilongostanlodge.workers.dev/portal">
+  <meta property="og:image" content="https://ilongostan-lodge-web.ilongostanlodge.workers.dev/media/tour/IMG-20260330-WA0016.webp">
   <title>My Bookings, QR Passes &amp; Guest Hub — ILONGOSTAN LODGE</title>
-  <link rel="stylesheet" href="/assets/css/style.css?v=4.2">
-  <link rel="stylesheet" href="/assets/css/booking.css?v=4.2">
+  <link rel="stylesheet" href="/assets/css/style.css?v=4.3">
+  <link rel="stylesheet" href="/assets/css/booking.css?v=4.3">
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🏨</text></svg>">
 </head>
 <body>
   <div class="nav-overlay"></div>
   <nav class="navbar scrolled" id="navbar">
     <div class="nav-container">
-      <a href="/index.html" class="nav-brand">
+      <a href="/" class="nav-brand">
         <div class="nav-logo-icon">IL</div>
         <span class="nav-logo">Ilongostan Lodge</span>
       </a>
       <div class="nav-links" id="navLinks">
-        <a href="/index.html" class="nav-link">Home</a>
-        <a href="/dodoma.html" class="nav-link">Dodoma</a>
-        <a href="/mbeya.html" class="nav-link">Mbeya</a>
-        <a href="/dar.html" class="nav-link">Dar es Salaam</a>
-        <a href="/portal.html" class="nav-link active">My Bookings</a>
-        <a href="/index.html#branches" class="nav-cta">New Booking</a>
+        <a href="/" class="nav-link">Home</a>
+        <a href="/dodoma" class="nav-link">Dodoma</a>
+        <a href="/mbeya" class="nav-link">Mbeya</a>
+        <a href="/dar" class="nav-link">Dar es Salaam</a>
+        <a href="/portal" class="nav-link active">My Bookings</a>
+        <a href="/#branches" class="nav-cta">New Booking</a>
       </div>
       <div class="nav-toggle" id="navToggle"><span></span><span></span><span></span></div>
     </div>
@@ -34,8 +40,8 @@
     <div class="container">
       <div class="section-tag">Guest Hub &amp; Express Check-In</div>
       <h1 class="section-title" style="text-align:left;margin-bottom:10px;">Digital Passes &amp; <span class="highlight">Reservations</span></h1>
-      <p style="color:var(--white-muted);max-width:760px;">
-        <strong>No account is required to book or check in</strong> — retrieve your QR Check-In Pass below anytime. Returning guests can also use the <strong>Optional Gmail / Email Hub</strong> so this device remembers your stays for 30 days.
+      <p style="color:var(--white-muted);max-width:780px;">
+        <strong>No account is required to book or check in</strong> — retrieve your QR Check-In Pass below anytime. Returning guests can sign in with <strong>Gmail / Google</strong> so your name, phone, branch preference &amp; saved passes live privately inside your own Google account (zero server profile storage) and pull back automatically whenever you log in.
       </p>
     </div>
   </section>
@@ -83,19 +89,21 @@
       <div class="footer-bottom">
         <div class="footer-copyright">&copy; 2026 ILONGOSTAN LODGE.</div>
         <div style="display:flex;gap:18px;font-size:0.85rem;">
-          <a href="/index.html">Home</a>
-          <a href="/dodoma.html">Dodoma</a>
-          <a href="/mbeya.html">Mbeya</a>
-          <a href="/dar.html">Dar es Salaam</a>
+          <a href="/">Home</a>
+          <a href="/dodoma">Dodoma</a>
+          <a href="/mbeya">Mbeya</a>
+          <a href="/dar">Dar es Salaam</a>
         </div>
       </div>
     </div>
   </footer>
 
-  <script src="/assets/js/firebase-guest-config.js"></script>
-  <script src="/assets/js/qrcode.min.js?v=4.2"></script>
-  <script src="/assets/js/qr-pass.js?v=4.2"></script>
-  <script src="/assets/js/booking-engine.js?v=4.2"></script>
-  <script src="/assets/js/site.js?v=4.2"></script>
+  <button class="back-to-top" id="backToTop" aria-label="Back to top">&uarr;</button>
+  <script src="/assets/js/firebase-guest-config.js?v=4.3"></script>
+  <script src="/assets/js/qrcode.min.js?v=4.3"></script>
+  <script src="/assets/js/qr-pass.js?v=4.3"></script>
+  <script src="/assets/js/google-vault.js?v=4.3"></script>
+  <script src="/assets/js/booking-engine.js?v=4.3"></script>
+  <script src="/assets/js/site.js?v=4.3"></script>
 </body>
 </html>

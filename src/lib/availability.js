@@ -1,5 +1,14 @@
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
+export function safeJsonParse(raw, fallback = []) {
+  try {
+    const parsed = JSON.parse(raw || '');
+    return parsed ?? fallback;
+  } catch {
+    return fallback;
+  }
+}
+
 export function todayUtcIso() {
   return new Date().toISOString().slice(0, 10);
 }
@@ -77,14 +86,15 @@ export async function queryHotelAvailability(db, hotelSlugOrId, checkInDate, che
       "SELECT DISTINCT room_id FROM availability_calendar WHERE hotel_id = ? AND date >= ? AND date < ? AND status != 'available'"
     ).bind(hotel.id, checkInDate, checkOutDate).all(),
     db.prepare(
-      "SELECT date, COUNT(DISTINCT room_id) AS booked_count FROM availability_calendar WHERE hotel_id = ? AND date >= ? AND date < ? AND status != 'available' GROUP BY date ORDER BY date ASC"
+      "SELECT DISTINCT date, room_id FROM availability_calendar WHERE hotel_id = ? AND date >= ? AND date < ? AND status != 'available' ORDER BY date ASC"
     ).bind(hotel.id, todayUtcIso(), addDaysIso(todayUtcIso(), 30)).all(),
     db.prepare('SELECT pms_epoch, pms_seq, business_day, last_synced_at, last_status FROM sync_state WHERE hotel_id = ?').bind(hotel.id).first(),
   ]);
 
   const busyIds = new Set((busyRows.results || []).map(r => String(r.room_id)));
   const activeRooms = (roomRows.results || []);
-  const totalBookableRooms = activeRooms.filter(r => !r.is_ooo).length;
+  const bookableRoomIds = new Set(activeRooms.filter(r => !r.is_ooo).map(r => String(r.id)));
+  const totalBookableRooms = bookableRoomIds.size;
 
   const tiers = (tierRows.results || []).map(tier => {
     const tierRooms = activeRooms.filter(r => r.room_type_id === tier.id);
@@ -115,8 +125,8 @@ export async function queryHotelAvailability(db, hotelSlugOrId, checkInDate, che
       totalNightsTzs: Number(tier.price_tzs) * nights,
       maxGuests: Number(tier.max_guests || 2),
       youtubeId: tier.youtube_id || '',
-      features: JSON.parse(tier.features_json || '[]'),
-      photos: JSON.parse(tier.photos_json || '[]'),
+      features: safeJsonParse(tier.features_json, []),
+      photos: safeJsonParse(tier.photos_json, []),
       totalRooms: tierRooms.length,
       availableCount: availableRooms.length,
       availableRooms,
@@ -124,10 +134,18 @@ export async function queryHotelAvailability(db, hotelSlugOrId, checkInDate, che
     };
   });
 
-  const heatmap = (heatmapRows.results || []).map(row => ({
-    date: row.date,
-    bookedCount: Number(row.booked_count || 0),
-    availableCount: Math.max(0, totalBookableRooms - Number(row.booked_count || 0)),
+  const bookedCountByDate = new Map();
+  for (const row of heatmapRows.results || []) {
+    const rid = String(row.room_id || '');
+    if (!bookableRoomIds.has(rid)) continue;
+    const d = String(row.date || '');
+    bookedCountByDate.set(d, (bookedCountByDate.get(d) || 0) + 1);
+  }
+
+  const heatmap = Array.from(bookedCountByDate.entries()).map(([date, bookedCount]) => ({
+    date,
+    bookedCount,
+    availableCount: Math.max(0, totalBookableRooms - bookedCount),
   }));
 
   return {
@@ -152,6 +170,7 @@ export async function queryHotelAvailability(db, hotelSlugOrId, checkInDate, che
     checkInDate,
     checkOutDate,
     nights,
+    totalBookableRooms,
     totalAvailableCount: tiers.reduce((acc, t) => acc + t.availableCount, 0),
     tiers,
     heatmap,

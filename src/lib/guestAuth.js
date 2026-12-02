@@ -13,7 +13,11 @@ function b64urlDecode(str) {
 }
 
 function getSessionSecret(env) {
-  return String(env?.GUEST_SESSION_SECRET || env?.WEBSITE_BRIDGE_SECRET || '').trim();
+  const dedicated = String(env?.GUEST_SESSION_SECRET || '').trim();
+  if (dedicated) return dedicated;
+  const bridge = String(env?.WEBSITE_BRIDGE_SECRET || '').trim();
+  if (!bridge) return '';
+  return crypto.createHmac('sha256', bridge).update('ilongostan-guest-session-v1', 'utf8').digest('hex');
 }
 
 export function normalizeContactEmail(email) {
@@ -25,6 +29,17 @@ export function normalizeContactPhone(phone) {
   if (digits.startsWith('+255')) return '0' + digits.slice(4);
   if (digits.startsWith('255') && digits.length >= 12) return '0' + digits.slice(3);
   return digits.replace(/^\+/, '');
+}
+
+export function phonesMatch(phoneA, phoneB) {
+  const a = normalizeContactPhone(phoneA);
+  const b = normalizeContactPhone(phoneB);
+  if (!a || !b) return false;
+  if (a === b) return true;
+  if (a.length >= 9 && b.length >= 9) {
+    return a.slice(-9) === b.slice(-9);
+  }
+  return false;
 }
 
 export function hashPasswordPbkdf2(password, saltHex = crypto.randomBytes(16).toString('hex')) {
@@ -75,8 +90,9 @@ export function verifyGuestSessionToken(token, env, nowSec = Math.floor(Date.now
   }
 }
 
-export function buildGuestCookieHeader(token, maxAge = SESSION_TTL_SEC) {
-  return `${COOKIE_NAME}=${encodeURIComponent(token)}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${maxAge}`;
+export function buildGuestCookieHeader(token, maxAge = SESSION_TTL_SEC, { secure = true } = {}) {
+  const secureAttr = secure ? ' Secure;' : '';
+  return `${COOKIE_NAME}=${encodeURIComponent(token)}; Path=/; HttpOnly;${secureAttr} SameSite=Lax; Max-Age=${maxAge}`;
 }
 
 export function readGuestSessionFromRequest(request, env) {
@@ -96,7 +112,7 @@ export function readGuestSessionFromRequest(request, env) {
 async function getGoogleCertKey(kid, fetcher = fetch) {
   const now = Date.now();
   const cached = jwksCache.get('firebase');
-  if (!cached || cached.expiresAt <= now || (!cached.keys.has(kid) && now - cached.fetchedAt > 60_000)) {
+  if (!cached || cached.expiresAt <= now || (!cached.keys.has(kid) && now - cached.fetchedAt > 10_000)) {
     const res = await fetcher('https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com');
     if (!res.ok) throw Object.assign(new Error('Firebase JWKS unavailable'), { status: 503, code: 'AUTH_PROVIDER_UNAVAILABLE' });
     const data = await res.json();
@@ -133,6 +149,8 @@ export async function verifyFirebaseGuestIdToken(idToken, env, fetcher = fetch) 
   }
   const nowSec = Math.floor(Date.now() / 1000);
   const issuer = `https://securetoken.google.com/${projectId}`;
+  const iatValid = Number.isSafeInteger(payload.iat) && payload.iat <= nowSec + 300;
+  const authTimeValid = payload.auth_time === undefined || (Number.isSafeInteger(payload.auth_time) && payload.auth_time <= nowSec + 300);
   if (
     header.alg !== 'RS256' ||
     !header.kid ||
@@ -140,6 +158,9 @@ export async function verifyFirebaseGuestIdToken(idToken, env, fetcher = fetch) 
     payload.iss !== issuer ||
     typeof payload.sub !== 'string' ||
     !payload.sub ||
+    payload.sub.length > 128 ||
+    !iatValid ||
+    !authTimeValid ||
     !Number.isSafeInteger(payload.exp) ||
     payload.exp <= nowSec
   ) {
@@ -160,6 +181,7 @@ export async function verifyFirebaseGuestIdToken(idToken, env, fetcher = fetch) 
     uid: `fb:${payload.sub}`,
     rawSub: payload.sub,
     email: normalizeContactEmail(payload.email || ''),
+    emailVerified: Boolean(payload.email_verified),
     displayName: String(payload.name || payload.email || 'Ilongostan Guest').slice(0, 80),
     phone: normalizeContactPhone(payload.phone_number || ''),
     authProvider: 'firebase',

@@ -1,12 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import vm from 'node:vm';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 
 import { createWebsiteWorker } from '../src/worker.js';
 import { signBridgeHeaders } from '../src/lib/pmsBridge.js';
+import { todayUtcIso, addDaysIso } from '../src/lib/availability.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -298,8 +301,10 @@ test('Cloudflare .com readiness: www canonical 301 redirect and dynamic host-awa
   const sitemapRes = await worker.fetch(new Request('https://ilongostanlodge.com/sitemap.xml'), domainEnv, ctx);
   assert.equal(sitemapRes.status, 200);
   const sitemapText = await sitemapRes.text();
-  assert.match(sitemapText, /<loc>https:\/\/ilongostanlodge\.com\/dodoma\.html<\/loc>/);
-  assert.match(sitemapText, /<loc>https:\/\/ilongostanlodge\.com\/portal\.html<\/loc>/);
+  assert.match(sitemapText, /<loc>https:\/\/ilongostanlodge\.com\/dodoma<\/loc>/);
+  assert.match(sitemapText, /<loc>https:\/\/ilongostanlodge\.com\/mbeya<\/loc>/);
+  assert.match(sitemapText, /<loc>https:\/\/ilongostanlodge\.com\/dar<\/loc>/);
+  assert.match(sitemapText, /<loc>https:\/\/ilongostanlodge\.com\/portal<\/loc>/);
 });
 
 test('Guest receipts include address, WhatsApp, tier name, ETA updates, pass linking, and Mbeya/Dar explorer metadata', async t => {
@@ -415,4 +420,445 @@ test('Guest receipts include address, WhatsApp, tier name, ETA updates, pass lin
   const darJson = await darRes.json();
   assert.equal(darJson.tiers.length, 3);
   assert.ok(darJson.tiers[2].youtubeId);
+});
+
+function signRs256Jwt(payload, privateKey, kid = 'test-kid-1') {
+  const header = Buffer.from(JSON.stringify({ alg: 'RS256', typ: 'JWT', kid })).toString('base64url');
+  const body = Buffer.from(JSON.stringify(payload)).toString('base64url');
+  const sig = crypto.sign('RSA-SHA256', Buffer.from(`${header}.${body}`, 'utf8'), privateKey).toString('base64url');
+  return `${header}.${body}.${sig}`;
+}
+
+test('Stateless Zero-DB-Strain Firebase Google Sign-In works with zero guest_accounts writes and safe verified-email continuity', async t => {
+  const { publicKey, privateKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
+  const jwk = publicKey.export({ format: 'jwk' });
+  const kid = `test-kid-${crypto.randomUUID()}`;
+  const projectId = 'ilongostan-lodge-guests-tz';
+
+  const { worker, env, ctx, sqlite } = makeTestEnv(t, {
+    pmsHandler: async (url) => {
+      if (String(url).includes('jwk/securetoken@system.gserviceaccount.com')) {
+        return Response.json({ keys: [{ ...jwk, kty: 'RSA', alg: 'RS256', use: 'sig', kid }] });
+      }
+      return Response.json({ ok: true });
+    },
+  });
+  const fbEnv = { ...env, FIREBASE_GUEST_PROJECT_ID: projectId };
+  const nowSec = Math.floor(Date.now() / 1000);
+
+  // 1. Google Sign-In inserts ZERO rows into D1 guest_accounts
+  const token1 = signRs256Jwt({
+    aud: projectId,
+    iss: `https://securetoken.google.com/${projectId}`,
+    sub: 'google-sub-1001',
+    email: 'guest.zero@gmail.com',
+    email_verified: true,
+    name: 'Amani Safari',
+    iat: nowSec - 10,
+    auth_time: nowSec - 10,
+    exp: nowSec + 3600,
+  }, privateKey, kid);
+
+  const authRes = await worker.fetch(new Request('https://web.test/api/guest/auth/firebase', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '10.1.1.1' },
+    body: JSON.stringify({ idToken: token1 }),
+  }), fbEnv, ctx);
+  assert.equal(authRes.status, 200);
+  const authJson = await authRes.json();
+  assert.equal(authJson.ok, true);
+  assert.equal(authJson.storageMode, 'google_appdata_stateless');
+  assert.equal(authJson.guest.uid, 'fb:google-sub-1001');
+  assert.equal(sqlite.prepare('SELECT COUNT(*) AS c FROM guest_accounts').get().c, 0);
+
+  const cookieHdr = (authRes.headers.get('set-cookie') || '').split(';')[0];
+  assert.match(authRes.headers.get('set-cookie') || '', /Max-Age=2592000/);
+
+  const meRes = await worker.fetch(new Request('https://web.test/api/guest/me', { headers: { Cookie: cookieHdr } }), fbEnv, ctx);
+  assert.equal(meRes.status, 200);
+  const meJson = await meRes.json();
+  assert.equal(meJson.authenticated, true);
+  assert.equal(meJson.storageMode, 'google_appdata_stateless');
+  assert.equal(meJson.guest.provider, 'firebase');
+
+  // 2. Existing legacy edge_password account stays linked on verified Google login without UNIQUE collision
+  const regRes = await worker.fetch(new Request('https://web.test/api/guest/auth/register', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '10.1.1.2' },
+    body: JSON.stringify({
+      email: 'legacy@gmail.com',
+      phone: '0744555666',
+      displayName: 'Legacy User',
+      password: 'Password123!',
+    }),
+  }), fbEnv, ctx);
+  assert.equal(regRes.status, 201);
+  const legacyUid = (await regRes.json()).guest.uid;
+
+  const verifiedMergeToken = signRs256Jwt({
+    aud: projectId,
+    iss: `https://securetoken.google.com/${projectId}`,
+    sub: 'google-sub-legacy',
+    email: 'legacy@gmail.com',
+    email_verified: true,
+    name: 'Legacy Google',
+    iat: nowSec - 5,
+    auth_time: nowSec - 5,
+    exp: nowSec + 3600,
+  }, privateKey, kid);
+  const mergeRes = await worker.fetch(new Request('https://web.test/api/guest/auth/firebase', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '10.1.1.3' },
+    body: JSON.stringify({ idToken: verifiedMergeToken }),
+  }), fbEnv, ctx);
+  assert.equal(mergeRes.status, 200);
+  const mergeJson = await mergeRes.json();
+  assert.equal(mergeJson.guest.uid, legacyUid);
+  assert.equal(sqlite.prepare('SELECT COUNT(*) AS c FROM guest_accounts').get().c, 1);
+
+  // 3. Unverified Google JWT must NOT hijack existing legacy edge_password uid
+  const unverifiedToken = signRs256Jwt({
+    aud: projectId,
+    iss: `https://securetoken.google.com/${projectId}`,
+    sub: 'attacker-sub',
+    email: 'legacy@gmail.com',
+    email_verified: false,
+    name: 'Attacker',
+    iat: nowSec - 5,
+    exp: nowSec + 3600,
+  }, privateKey, kid);
+  const unverifiedRes = await worker.fetch(new Request('https://web.test/api/guest/auth/firebase', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '10.1.1.4' },
+    body: JSON.stringify({ idToken: unverifiedToken }),
+  }), fbEnv, ctx);
+  assert.equal(unverifiedRes.status, 200);
+  const unverifiedJson = await unverifiedRes.json();
+  assert.equal(unverifiedJson.guest.uid, 'fb:attacker-sub');
+
+  // 4. Expired or forged JWT rejected 401
+  const expiredToken = signRs256Jwt({
+    aud: projectId,
+    iss: `https://securetoken.google.com/${projectId}`,
+    sub: 'google-sub-expired',
+    iat: nowSec - 7200,
+    exp: nowSec - 60,
+  }, privateKey, kid);
+  const expRes = await worker.fetch(new Request('https://web.test/api/guest/auth/firebase', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '10.1.1.5' },
+    body: JSON.stringify({ idToken: expiredToken }),
+  }), fbEnv, ctx);
+  assert.equal(expRes.status, 401);
+
+  // 5. Password login against Google-only stored row returns 409 GOOGLE_ACCOUNT_ONLY
+  sqlite.prepare(
+    "INSERT INTO guest_accounts(uid, auth_provider, email, display_name, created_at, last_login_at) VALUES('fb:old', 'firebase', 'googleonly@gmail.com', 'Google Guest', '2026-01-01', '2026-01-01')"
+  ).run();
+  const gOnlyLogin = await worker.fetch(new Request('https://web.test/api/guest/auth/login', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '10.1.1.6' },
+    body: JSON.stringify({ email: 'googleonly@gmail.com', password: 'SomePassword' }),
+  }), fbEnv, ctx);
+  assert.equal(gOnlyLogin.status, 409);
+  assert.equal((await gOnlyLogin.json()).code, 'GOOGLE_ACCOUNT_ONLY');
+});
+
+test('Google Drive appDataFolder client (google-vault.js) handles multipart create, media PATCH, deterministic merge, and 401 expiry', async () => {
+  const code = fs.readFileSync(path.join(ROOT, 'public/assets/js/google-vault.js'), 'utf8');
+  const sessionMap = new Map();
+  let storedPrefill = null;
+  let storedPasses = [];
+
+  const sandbox = {
+    Date,
+    Math,
+    JSON,
+    Number,
+    String,
+    Boolean,
+    Array,
+    Map,
+    Set,
+    CustomEvent: class CustomEvent { constructor(type, init = {}) { this.type = type; this.detail = init.detail; } },
+    dispatchEvent: () => {},
+    sessionStorage: {
+      getItem: k => sessionMap.get(k) ?? null,
+      setItem: (k, v) => sessionMap.set(k, String(v)),
+      removeItem: k => sessionMap.delete(k),
+    },
+    IlongostanPass: {
+      getGuestPrefill: () => storedPrefill,
+      saveGuestPrefill: v => { storedPrefill = v; },
+      getDevicePasses: () => storedPasses,
+      replaceDevicePasses: list => { storedPasses = list; },
+    },
+  };
+  sandbox.window = sandbox;
+  sandbox.globalThis = sandbox;
+  vm.createContext(sandbox);
+  vm.runInContext(code, sandbox);
+
+  const vaultApi = sandbox.IlongostanGoogleVault;
+  assert.ok(vaultApi);
+
+  const calls = [];
+  const emptyListFetch = async (url, init = {}) => {
+    calls.push({ url, method: init.method || 'GET', body: init.body });
+    if (String(url).includes('/drive/v3/files?spaces=appDataFolder')) {
+      return Response.json({ files: [] });
+    }
+    if (String(url).includes('/upload/drive/v3/files?uploadType=multipart')) {
+      return Response.json({ id: 'drive_file_1', modifiedTime: '2026-12-02T01:00:00Z' });
+    }
+    if (String(url).includes('/upload/drive/v3/files/drive_file_1?uploadType=media')) {
+      return Response.json({ id: 'drive_file_1', modifiedTime: '2026-12-02T01:05:00Z' });
+    }
+    return Response.json({});
+  };
+
+  const emptyLoad = await vaultApi.loadVault('tok_abc', emptyListFetch);
+  assert.deepEqual(JSON.parse(JSON.stringify(emptyLoad)), { ok: true, exists: false, fileId: null, vault: null });
+
+  const createSave = await vaultApi.saveVault('tok_abc', {
+    profile: { name: 'Amina', phone: '0744306626', email: 'amina@gmail.com', preferredBranch: 'dodoma', defaultGuests: 2 },
+    passes: [{ bookingRef: 'ILO-DOD-1' }],
+  }, null, emptyListFetch);
+  assert.equal(createSave.ok, true);
+  assert.equal(createSave.fileId, 'drive_file_1');
+  const postCall = calls.find(c => c.url.includes('uploadType=multipart'));
+  assert.equal(postCall.method, 'POST');
+  assert.match(postCall.body, /"parents":\["appDataFolder"\]/);
+  assert.match(postCall.body, /"name":"ilongostan-guest-vault\.json"/);
+
+  const patchSave = await vaultApi.saveVault('tok_abc', { profile: { name: 'Amina K' }, passes: [] }, 'drive_file_1', emptyListFetch);
+  assert.equal(patchSave.ok, true);
+  const patchCall = calls.find(c => c.url.includes('/upload/drive/v3/files/drive_file_1'));
+  assert.equal(patchCall.method, 'PATCH');
+
+  const merged = vaultApi.mergeVaultData(
+    {
+      updatedAt: '2026-12-02T01:00:00Z',
+      profile: { name: 'Remote Guest', phone: '0767000111', preferredBranch: 'mbeya', defaultGuests: 3 },
+      passes: [{ bookingRef: 'ILO-MBY-1', status: 'cancelled', savedAt: '2026-12-02T01:00:00Z' }],
+    },
+    null,
+    [{ bookingRef: 'ILO-MBY-1', status: 'confirmed_unpaid', savedAt: '2026-12-02T02:00:00Z' }]
+  );
+  assert.equal(merged.profile.name, 'Remote Guest');
+  assert.equal(merged.profile.preferredBranch, 'mbeya');
+  assert.equal(merged.passes.length, 1);
+  assert.equal(merged.passes[0].status, 'cancelled');
+
+  vaultApi.saveAccessToken('tok_expired', 'a@gmail.com', 3000);
+  assert.equal(vaultApi.getAccessToken(), 'tok_expired');
+  const expiredRes = await vaultApi.loadVault('tok_expired', async () => new Response('Unauthorized', { status: 401 }));
+  assert.deepEqual(JSON.parse(JSON.stringify(expiredRes)), { ok: false, reason: 'token_expired' });
+  assert.equal(vaultApi.getAccessToken(), '');
+});
+
+test('Booking input validation, tier-filtered 409 conflicts, and PMS timeout resilience work cleanly', async t => {
+  let actionMode = 'ok';
+  const { worker, env, ctx } = makeTestEnv(t, {
+    pmsHandler: async (url, init) => {
+      if (url.endsWith('/bookings/lock')) {
+        const body = JSON.parse(init.body);
+        if (body.guestName === 'Conflict Test') {
+          return Response.json({
+            ok: false,
+            code: 'ROOM_UNAVAILABLE',
+            error: 'Busy',
+            availableRoomIds: ['l3r3', 'l3r2'], // l3r3 is standard, l3r2 is executive
+          }, { status: 409 });
+        }
+        return Response.json({
+          ok: true,
+          locked: true,
+          pmsBookingId: `web_${body.websiteBookingRef}`,
+          roomId: body.roomId || 'l3r1',
+          roomName: 'DO-640',
+          pricePerNight: 40000,
+          nights: 1,
+          totalQuotedPrice: 40000,
+        });
+      }
+      if (url.endsWith('/bookings/cancel')) {
+        if (actionMode === 'throw') throw new Error('ECONNRESET');
+        return Response.json({ ok: true, cancelled: true });
+      }
+      return Response.json({ ok: true });
+    },
+  });
+
+  const ciFuture = addDaysIso(todayUtcIso(), 20);
+  const coFuture = addDaysIso(ciFuture, 2);
+
+  // 1. Past check-in rejected
+  const pastRes = await worker.fetch(new Request('https://web.test/api/bookings', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '10.2.0.1' },
+    body: JSON.stringify({
+      hotelSlug: 'dodoma',
+      checkInDate: '2020-01-01',
+      checkOutDate: '2020-01-03',
+      guestName: 'Past Guest',
+      guestPhone: '0744111222',
+    }),
+  }), env, ctx);
+  assert.equal(pastRes.status, 400);
+  assert.equal((await pastRes.json()).code, 'INVALID_DATES');
+
+  // 2. Invalid optional email rejected
+  const badEmailRes = await worker.fetch(new Request('https://web.test/api/bookings', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '10.2.0.2' },
+    body: JSON.stringify({
+      hotelSlug: 'dodoma',
+      checkInDate: ciFuture,
+      checkOutDate: coFuture,
+      guestName: 'Email Test',
+      guestPhone: '0744111222',
+      guestEmail: 'not-an-email',
+    }),
+  }), env, ctx);
+  assert.equal(badEmailRes.status, 400);
+  assert.equal((await badEmailRes.json()).code, 'INVALID_EMAIL');
+
+  // 3. Unknown roomTypeSlug rejected 400
+  const badTierRes = await worker.fetch(new Request('https://web.test/api/bookings', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '10.2.0.3' },
+    body: JSON.stringify({
+      hotelSlug: 'dodoma',
+      roomTypeSlug: 'presidential-penthouse',
+      checkInDate: ciFuture,
+      checkOutDate: coFuture,
+      guestName: 'Tier Test',
+      guestPhone: '0744111222',
+    }),
+  }), env, ctx);
+  assert.equal(badTierRes.status, 400);
+  assert.equal((await badTierRes.json()).code, 'INVALID_ROOM_TYPE');
+
+  // 4. Tier-filtered 409 isolates standard vs executive rooms
+  const conflictRes = await worker.fetch(new Request('https://web.test/api/bookings', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '10.2.0.4' },
+    body: JSON.stringify({
+      hotelSlug: 'dodoma',
+      roomTypeSlug: 'standard',
+      roomId: 'l3r1',
+      checkInDate: ciFuture,
+      checkOutDate: coFuture,
+      guestName: 'Conflict Test',
+      guestPhone: '0744111222',
+    }),
+  }), env, ctx);
+  assert.equal(conflictRes.status, 409);
+  const conflictJson = await conflictRes.json();
+  assert.deepEqual(conflictJson.availableRoomIds, ['l3r3']);
+  assert.equal(conflictJson.otherTierAvailableCount, 1);
+
+  // 5. PMS timeout on cancel returns 503, then succeeds idempotently on second cancel, and blocks arrival after cancel
+  const okBook = await worker.fetch(new Request('https://web.test/api/bookings', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '10.2.0.5' },
+    body: JSON.stringify({
+      hotelSlug: 'dodoma',
+      roomId: 'l3r1',
+      checkInDate: ciFuture,
+      checkOutDate: addDaysIso(ciFuture, 1),
+      guestName: 'Timeout Guest',
+      guestPhone: '0744111333',
+    }),
+  }), env, ctx);
+  const ref = (await okBook.json()).booking.bookingRef;
+
+  actionMode = 'throw';
+  const timeoutCancel = await worker.fetch(new Request(`https://web.test/api/bookings/${ref}/cancel`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '10.2.0.6' },
+    body: JSON.stringify({ contact: '0744111333' }),
+  }), env, ctx);
+  assert.equal(timeoutCancel.status, 503);
+  assert.equal((await timeoutCancel.json()).code, 'PMS_TEMPORARILY_UNAVAILABLE');
+
+  actionMode = 'ok';
+  const c1 = await worker.fetch(new Request(`https://web.test/api/bookings/${ref}/cancel`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '10.2.0.7' },
+    body: JSON.stringify({ contact: '0744111333' }),
+  }), env, ctx);
+  assert.equal(c1.status, 200);
+
+  const c2 = await worker.fetch(new Request(`https://web.test/api/bookings/${ref}/cancel`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '10.2.0.8' },
+    body: JSON.stringify({ contact: '0744111333' }),
+  }), env, ctx);
+  assert.equal(c2.status, 200);
+  assert.equal((await c2.json()).alreadyCancelled, true);
+
+  const postCancelEta = await worker.fetch(new Request(`https://web.test/api/bookings/${ref}/arrival`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '10.2.0.9' },
+    body: JSON.stringify({ contact: '0744111333', expectedArrivalTime: '18:00' }),
+  }), env, ctx);
+  assert.equal(postCancelEta.status, 409);
+});
+
+test('Heatmap & /api/hotels do not double-count OOO rooms against availability_calendar', async t => {
+  const { worker, env, ctx, sqlite } = makeTestEnv(t);
+  const today = todayUtcIso();
+  const tomorrow = addDaysIso(today, 1);
+
+  sqlite.prepare("UPDATE rooms SET is_ooo = 1 WHERE id = 'l3r1'").run();
+  sqlite.prepare(
+    "INSERT OR REPLACE INTO availability_calendar(hotel_id, room_type_id, room_id, date, status, source_kind, updated_at) VALUES('lodge3', 'lodge3-standard', 'l3r1', ?, 'ooo', 'out_of_order', ?)"
+  ).run(today, '2026-12-02T00:00:00Z');
+
+  const availRes = await worker.fetch(
+    new Request(`https://web.test/api/hotels/dodoma/availability?checkIn=${today}&checkOut=${tomorrow}`),
+    env,
+    ctx
+  );
+  assert.equal(availRes.status, 200);
+  const availJson = await availRes.json();
+  assert.equal(availJson.totalBookableRooms, 16);
+  const todayCell = availJson.heatmap.find(h => h.date === today);
+  assert.equal(todayCell ? todayCell.availableCount : availJson.totalBookableRooms, 16);
+
+  const hotelsRes = await worker.fetch(new Request('https://web.test/api/hotels'), env, ctx);
+  const hotelsJson = await hotelsRes.json();
+  const dodoma = hotelsJson.hotels.find(h => h.slug === 'dodoma');
+  assert.equal(dodoma.availableTonight, 16);
+});
+
+test('HTML assets include COOP popup headers + security headers and legacy aliases return 301', async t => {
+  const { worker, env, ctx } = makeTestEnv(t);
+  const assetEnv = {
+    ...env,
+    ASSETS: {
+      async fetch() {
+        return new Response('<!DOCTYPE html><html></html>', {
+          status: 200,
+          headers: { 'Content-Type': 'text/html; charset=utf-8' },
+        });
+      },
+    },
+  };
+
+  const htmlRes = await worker.fetch(new Request('https://web.test/portal'), assetEnv, ctx);
+  assert.equal(htmlRes.status, 200);
+  assert.equal(htmlRes.headers.get('cross-origin-opener-policy'), 'same-origin-allow-popups');
+  assert.equal(htmlRes.headers.get('x-content-type-options'), 'nosniff');
+  assert.equal(htmlRes.headers.get('x-frame-options'), 'SAMEORIGIN');
+
+  const r1 = await worker.fetch(new Request('https://web.test/my-bookings?ref=ILO-1'), assetEnv, ctx);
+  assert.equal(r1.status, 301);
+  assert.equal(r1.headers.get('location'), 'https://web.test/portal?ref=ILO-1');
+
+  const r2 = await worker.fetch(new Request('https://web.test/dar-es-salaam?checkIn=2027-01-01'), assetEnv, ctx);
+  assert.equal(r2.status, 301);
+  assert.equal(r2.headers.get('location'), 'https://web.test/dar?checkIn=2027-01-01');
 });

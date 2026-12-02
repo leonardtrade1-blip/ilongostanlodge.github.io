@@ -4,6 +4,7 @@
 
 document.addEventListener('DOMContentLoaded', () => {
   initNavbar();
+  initBackToTop();
   initScrollReveal();
   initParallax();
   initParticles();
@@ -14,7 +15,22 @@ document.addEventListener('DOMContentLoaded', () => {
   initFaqAccordion();
   initWhatsAppConcierge();
   initResponsiveUI();
+  dismissPreloader();
 });
+
+function dismissPreloader() {
+  const preloader = document.getElementById('preloader');
+  if (!preloader || preloader.dataset.dismissed) return;
+  const hideNow = () => {
+    if (preloader.dataset.dismissed) return;
+    preloader.dataset.dismissed = '1';
+    preloader.style.opacity = '0';
+    setTimeout(() => { preloader.style.display = 'none'; }, 380);
+  };
+  setTimeout(hideNow, 180);
+  window.addEventListener('load', hideNow, { once: true });
+  setTimeout(hideNow, 1500);
+}
 
 function playYoutube(containerId, videoId) {
   const container = document.getElementById(containerId);
@@ -22,8 +38,11 @@ function playYoutube(containerId, videoId) {
   const poster = container.querySelector('.video-overlay');
   const playerArea = container.querySelector('.yt-player-container');
   if (playerArea) {
+    const safeId = encodeURIComponent(String(videoId || '').trim());
     playerArea.innerHTML = `
-      <iframe src="https://www.youtube.com/embed/${videoId}?autoplay=1&rel=0&modestbranding=1"
+      <iframe title="Ilongostan Lodge Video Tour"
+        referrerpolicy="strict-origin-when-cross-origin"
+        src="https://www.youtube.com/embed/${safeId}?autoplay=1&rel=0&modestbranding=1"
         allow="autoplay; fullscreen"
         allowfullscreen></iframe>
     `;
@@ -37,6 +56,13 @@ function initMediaExperience() {
   const lightbox = document.getElementById('lightbox');
   if (!lightbox) return;
   const lightboxImg = lightbox.querySelector('.lightbox-img');
+
+  function closeLightbox() {
+    if (!lightbox.classList.contains('active')) return;
+    lightbox.classList.remove('active');
+    document.body.style.overflow = '';
+    setTimeout(() => { lightboxImg.src = ''; }, 320);
+  }
 
   document.addEventListener('click', (e) => {
     const trigger = e.target.closest('[data-full-view], [data-lightbox]');
@@ -52,10 +78,12 @@ function initMediaExperience() {
 
   lightbox.addEventListener('click', (e) => {
     if (e.target === lightbox || e.target.classList.contains('lightbox-close')) {
-      lightbox.classList.remove('active');
-      document.body.style.overflow = '';
-      setTimeout(() => { lightboxImg.src = ''; }, 400);
+      closeLightbox();
     }
+  });
+
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') closeLightbox();
   });
 }
 
@@ -156,7 +184,7 @@ function initRoomExplorer() {
         ],
       },
       prince: {
-        title: 'Royal Prince Room',
+        title: 'Royal Prince Suite',
         category: 'ROYAL · PRINCE · TZS 70,000 / NIGHT',
         priceTzs: 70000,
         desc: 'Discover elegant spacing and luxurious views. Every corner is crafted with sophisticated furniture and premium finishes. A room that embodies princely comfort and modern luxury.',
@@ -329,14 +357,27 @@ function initRoomExplorer() {
 
   const roomData = roomDataSets[branchSlug] || roomDataSets.dodoma;
 
+  let navToken = 0;
   function navigateTo(index) {
     if (!currentImages.length) return;
     currentIndex = ((index % currentImages.length) + currentImages.length) % currentImages.length;
+    const token = ++navToken;
+    const targetSrc = currentImages[currentIndex];
     heroImage.style.opacity = '0';
     setTimeout(() => {
-      heroImage.src = currentImages[currentIndex];
-      heroImage.onload = () => { heroImage.style.opacity = '1'; };
-    }, 180);
+      if (token !== navToken) return;
+      const show = () => {
+        if (token === navToken) heroImage.style.opacity = '1';
+      };
+      heroImage.onload = show;
+      heroImage.onerror = show;
+      heroImage.src = targetSrc;
+      if (heroImage.complete && heroImage.naturalWidth > 0) {
+        show();
+      } else {
+        setTimeout(show, 650);
+      }
+    }, 150);
     heroCounter.textContent = `${currentIndex + 1} / ${currentImages.length}`;
     thumbStrip.querySelectorAll('.thumb-item').forEach((t, i) => t.classList.toggle('active', i === currentIndex));
     const activeThumb = thumbStrip.querySelector('.thumb-item.active');
@@ -461,6 +502,8 @@ function initRoomExplorer() {
       const data = roomData[activeKey];
       const ci = document.getElementById('availCheckIn')?.value || window.IlongostanBooking.todayIso();
       const co = document.getElementById('availCheckOut')?.value || window.IlongostanBooking.addDaysIso(ci, 1);
+      const msDiff = Date.parse(`${co}T12:00:00Z`) - Date.parse(`${ci}T12:00:00Z`);
+      const nights = Number.isFinite(msDiff) && msDiff > 0 ? Math.max(1, Math.round(msDiff / 86400000)) : 1;
 
       window.IlongostanBooking.openBookingModal({
         hotelSlug: branchSlug,
@@ -474,13 +517,17 @@ function initRoomExplorer() {
         roomName: chosenRoom?.name || '',
         checkInDate: ci,
         checkOutDate: co,
-        nights: liveAvail?.nights || 1,
+        nights,
         pricePerNightTzs: chosenRoom?.priceTzs || data?.priceTzs || 40000,
       });
     });
   }
 
   document.addEventListener('keydown', (e) => {
+    const tag = document.activeElement?.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+    if (document.getElementById('iloBookingModalBackdrop')?.classList.contains('open')) return;
+    if (document.getElementById('lightbox')?.classList.contains('active')) return;
     const rect = explorerContainer.getBoundingClientRect();
     if (rect.top < window.innerHeight && rect.bottom > 0) {
       if (e.key === 'ArrowLeft') navigateTo(currentIndex - 1);
@@ -572,20 +619,54 @@ function initNavbar() {
   const navbar = document.querySelector('.navbar');
   const navToggle = document.querySelector('.nav-toggle');
   const navLinks = document.querySelector('.nav-links');
+  const navOverlay = document.querySelector('.nav-overlay');
 
   if (navbar) {
     window.addEventListener('scroll', () => {
       navbar.classList.toggle('scrolled', window.pageYOffset > 50);
-    });
+    }, { passive: true });
+  }
+
+  function closeMobileMenu() {
+    navToggle?.classList.remove('active');
+    navLinks?.classList.remove('open');
+    navOverlay?.classList.remove('active');
+    navToggle?.setAttribute('aria-expanded', 'false');
+    document.body.style.overflow = '';
   }
 
   if (navToggle && navLinks) {
+    navToggle.setAttribute('aria-expanded', 'false');
     navToggle.addEventListener('click', () => {
-      navToggle.classList.toggle('active');
-      navLinks.classList.toggle('open');
-      document.body.style.overflow = navLinks.classList.contains('open') ? 'hidden' : '';
+      const opening = !navLinks.classList.contains('open');
+      navToggle.classList.toggle('active', opening);
+      navLinks.classList.toggle('open', opening);
+      navOverlay?.classList.toggle('active', opening);
+      navToggle.setAttribute('aria-expanded', opening ? 'true' : 'false');
+      document.body.style.overflow = opening ? 'hidden' : '';
+    });
+
+    navOverlay?.addEventListener('click', closeMobileMenu);
+    navLinks.querySelectorAll('a').forEach(link => {
+      link.addEventListener('click', closeMobileMenu);
+    });
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && navLinks.classList.contains('open')) closeMobileMenu();
     });
   }
+}
+
+function initBackToTop() {
+  const btn = document.getElementById('backToTop');
+  if (!btn) return;
+  const syncVisibility = () => {
+    btn.classList.toggle('visible', window.scrollY > 400);
+  };
+  window.addEventListener('scroll', syncVisibility, { passive: true });
+  syncVisibility();
+  btn.addEventListener('click', () => {
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  });
 }
 
 function initScrollReveal() {
@@ -631,13 +712,7 @@ function initParticles() {
   container.appendChild(fragment);
 }
 
-window.addEventListener('load', () => {
-  const preloader = document.getElementById('preloader');
-  if (preloader) {
-    preloader.style.opacity = '0';
-    setTimeout(() => preloader.style.display = 'none', 500);
-  }
-});
+// Preloader dismissal is handled non-blockingly by dismissPreloader().
 
 function initSmoothScroll() {
   document.querySelectorAll('a[href^="#"]').forEach(anchor => {

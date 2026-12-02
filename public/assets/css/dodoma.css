@@ -917,26 +917,6 @@
   border: 1px solid var(--glass-border);
 }
 
-/* The Stealth Crop Hack - Physically hides the YouTube Header/Channel info */
-.yt-responsive-wrap iframe {
-  position: absolute;
-  top: -75px; /* Offset to hide the YouTube Title/Channel Bar */
-  left: 0;
-  width: 100%;
-  height: calc(100% + 150px); /* Height increase to compensate for top/bottom crop */
-  border: 0;
-  opacity: 0;
-  transition: opacity 0.8s var(--ease-out-expo);
-  clip-path: inset(75px 0 75px 0); /* Extra layer of cropping security */
-  pointer-events: none;
-}
-
-/* Show video once loaded/played */
-.yt-responsive-wrap.playing iframe {
-  opacity: 1;
-  pointer-events: auto;
-}
-
 /* Custom Overlays for "Original" Look */
 .video-overlay {
   position: absolute;
@@ -1046,6 +1026,8 @@
     height: 38px;
     bottom: 14px;
     right: 10px;
-    opacity: 0.78;
+  }
+  .back-to-top.visible {
+    opacity: 0.9;
   }
 }
