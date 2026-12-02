@@ -211,28 +211,8 @@ async function drainRetryQueue(env, rawFetch = fetch) {
   return processed;
 }
 
-async function listGuestBookings(db, { uid = '', email = '', phone = '' }) {
-  const emailNorm = normalizeContactEmail(email);
-  const phoneNorm = normalizeContactPhone(phone);
-  const rows = await db.prepare(
-    `SELECT b.*, h.name AS hotel_name, h.city AS hotel_city, h.phone AS hotel_phone, h.whatsapp AS hotel_whatsapp,
-            h.slug AS hotel_slug, h.address AS hotel_address, h.map_embed_url AS hotel_map_embed_url,
-            rt.name AS room_type_name
-     FROM bookings b
-     JOIN hotels h ON h.id = b.hotel_id
-     LEFT JOIN room_types rt ON rt.id = b.room_type_id
-     WHERE (b.guest_uid = ? AND ? != '')
-        OR (LOWER(COALESCE(b.guest_email, '')) = ? AND ? != '')
-        OR (REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(COALESCE(b.guest_phone, ''), '+', ''), ' ', ''), '-', ''), '(', ''), ')', '') LIKE ? AND ? != '')
-     ORDER BY b.created_at DESC
-     LIMIT 50`
-  ).bind(
-    uid, uid,
-    emailNorm, emailNorm,
-    phoneNorm.length >= 6 ? `%${phoneNorm.slice(-9)}` : '__no_match__', phoneNorm.length >= 6 ? phoneNorm : ''
-  ).all();
-
-  return (rows.results || []).map(r => ({
+function formatBookingRecord(r) {
+  return {
     bookingRef: r.booking_ref,
     pmsBookingId: r.pms_booking_id,
     hotelId: r.hotel_id,
@@ -245,6 +225,7 @@ async function listGuestBookings(db, { uid = '', email = '', phone = '' }) {
     hotelMapEmbedUrl: r.hotel_map_embed_url || '',
     roomId: r.room_id,
     roomName: r.room_name,
+    roomFloor: r.room_floor || '',
     roomTypeName: r.room_type_name || '',
     guestName: r.guest_name,
     guestPhone: r.guest_phone,
@@ -260,8 +241,34 @@ async function listGuestBookings(db, { uid = '', email = '', phone = '' }) {
     status: r.status,
     pmsSyncStatus: r.pms_sync_status,
     createdAt: r.created_at,
-    cancelledAt: r.cancelled_at,
-  }));
+    updatedAt: r.updated_at || r.created_at,
+    cancelledAt: r.cancelled_at || null,
+  };
+}
+
+async function listGuestBookings(db, { uid = '', email = '', phone = '' }) {
+  const emailNorm = normalizeContactEmail(email);
+  const phoneNorm = normalizeContactPhone(phone);
+  const rows = await db.prepare(
+    `SELECT b.*, h.name AS hotel_name, h.city AS hotel_city, h.phone AS hotel_phone, h.whatsapp AS hotel_whatsapp,
+            h.slug AS hotel_slug, h.address AS hotel_address, h.map_embed_url AS hotel_map_embed_url,
+            rt.name AS room_type_name, r.floor AS room_floor
+     FROM bookings b
+     JOIN hotels h ON h.id = b.hotel_id
+     LEFT JOIN room_types rt ON rt.id = b.room_type_id
+     LEFT JOIN rooms r ON r.id = b.room_id
+     WHERE (b.guest_uid = ? AND ? != '')
+        OR (LOWER(COALESCE(b.guest_email, '')) = ? AND ? != '')
+        OR (REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(COALESCE(b.guest_phone, ''), '+', ''), ' ', ''), '-', ''), '(', ''), ')', '') LIKE ? AND ? != '')
+     ORDER BY b.created_at DESC
+     LIMIT 50`
+  ).bind(
+    uid, uid,
+    emailNorm, emailNorm,
+    phoneNorm.length >= 6 ? `%${phoneNorm.slice(-9)}` : '__no_match__', phoneNorm.length >= 6 ? phoneNorm : ''
+  ).all();
+
+  return (rows.results || []).map(formatBookingRecord);
 }
 
 async function handleMediaRequest(request, env, url) {
@@ -523,43 +530,21 @@ export function createWebsiteWorker({ rawFetch = fetch } = {}) {
         }
 
         const idempotencyKey = clip(body?.idempotencyKey || '', 120) || crypto.randomUUID();
-        const existingIdemp = await env.DB.prepare('SELECT * FROM bookings WHERE idempotency_key = ? LIMIT 1').bind(idempotencyKey).first();
+        const existingIdemp = await env.DB.prepare(
+          `SELECT b.*, h.name AS hotel_name, h.city AS hotel_city, h.phone AS hotel_phone, h.whatsapp AS hotel_whatsapp,
+                  h.slug AS hotel_slug, h.address AS hotel_address, h.map_embed_url AS hotel_map_embed_url,
+                  rt.name AS room_type_name, r.floor AS room_floor
+           FROM bookings b
+           JOIN hotels h ON h.id = b.hotel_id
+           LEFT JOIN room_types rt ON rt.id = b.room_type_id
+           LEFT JOIN rooms r ON r.id = b.room_id
+           WHERE b.idempotency_key = ? LIMIT 1`
+        ).bind(idempotencyKey).first();
         if (existingIdemp) {
-          const existingTierRow = existingIdemp.room_type_id
-            ? await env.DB.prepare('SELECT name FROM room_types WHERE id = ? LIMIT 1').bind(existingIdemp.room_type_id).first()
-            : null;
           return jsonRes({
             ok: true,
             idempotent: true,
-            booking: {
-              bookingRef: existingIdemp.booking_ref,
-              pmsBookingId: existingIdemp.pms_booking_id,
-              hotelId: existingIdemp.hotel_id,
-              hotelSlug: hotel.slug,
-              hotelName: hotel.name,
-              hotelCity: hotel.city,
-              hotelAddress: hotel.address,
-              hotelPhone: hotel.phone,
-              hotelWhatsapp: hotel.whatsapp || '',
-              hotelMapEmbedUrl: hotel.map_embed_url || '',
-              roomId: existingIdemp.room_id,
-              roomName: existingIdemp.room_name,
-              roomTypeName: existingTierRow?.name || '',
-              guestName: existingIdemp.guest_name,
-              guestPhone: existingIdemp.guest_phone,
-              guestEmail: existingIdemp.guest_email,
-              guestsCount: existingIdemp.guests_count,
-              checkInDate: existingIdemp.check_in_date,
-              checkOutDate: existingIdemp.check_out_date,
-              nights: existingIdemp.nights,
-              pricePerNightTzs: existingIdemp.price_per_night_tzs,
-              totalTzs: existingIdemp.total_tzs,
-              expectedArrivalTime: existingIdemp.expected_arrival_time,
-              specialRequests: existingIdemp.special_requests,
-              status: existingIdemp.status,
-              pmsSyncStatus: existingIdemp.pms_sync_status,
-              createdAt: existingIdemp.created_at,
-            },
+            booking: formatBookingRecord(existingIdemp),
           }, 200);
         }
 
@@ -649,8 +634,9 @@ export function createWebsiteWorker({ rawFetch = fetch } = {}) {
         const pricePerNightTzs = Number(lockRes.data.pricePerNight || 0);
         const nights = stayDates.length;
         const totalTzs = Number(lockRes.data.totalQuotedPrice || nights * pricePerNightTzs);
-        const roomDbRow = await env.DB.prepare('SELECT room_type_id FROM rooms WHERE id = ?').bind(lockedRoomId).first();
+        const roomDbRow = await env.DB.prepare('SELECT room_type_id, floor FROM rooms WHERE id = ?').bind(lockedRoomId).first();
         const finalTierId = roomDbRow?.room_type_id || resolvedTierId || `${hotel.id}-standard`;
+        const finalRoomFloor = roomDbRow?.floor || '';
         const finalTierRow = await env.DB.prepare('SELECT name FROM room_types WHERE id = ? LIMIT 1').bind(finalTierId).first();
         const finalTierName = finalTierRow?.name || '';
         const nowIso = new Date().toISOString();
@@ -726,6 +712,7 @@ export function createWebsiteWorker({ rawFetch = fetch } = {}) {
             hotelMapEmbedUrl: hotel.map_embed_url || '',
             roomId: lockedRoomId,
             roomName: lockedRoomName,
+            roomFloor: finalRoomFloor,
             roomTypeName: finalTierName,
             guestName,
             guestPhone,
@@ -741,6 +728,7 @@ export function createWebsiteWorker({ rawFetch = fetch } = {}) {
             status: 'confirmed_unpaid',
             pmsSyncStatus: 'LOCKED',
             createdAt: nowIso,
+            updatedAt: nowIso,
           },
         }, 201);
       }
@@ -756,10 +744,11 @@ export function createWebsiteWorker({ rawFetch = fetch } = {}) {
         const row = await env.DB.prepare(
           `SELECT b.*, h.name AS hotel_name, h.city AS hotel_city, h.phone AS hotel_phone, h.whatsapp AS hotel_whatsapp,
                   h.slug AS hotel_slug, h.address AS hotel_address, h.map_embed_url AS hotel_map_embed_url,
-                  rt.name AS room_type_name
+                  rt.name AS room_type_name, r.floor AS room_floor
            FROM bookings b
            JOIN hotels h ON h.id = b.hotel_id
            LEFT JOIN room_types rt ON rt.id = b.room_type_id
+           LEFT JOIN rooms r ON r.id = b.room_id
            WHERE UPPER(b.booking_ref) = ? LIMIT 1`
         ).bind(ref).first();
         if (!row || !contactMatches(row, contact)) {
@@ -767,36 +756,7 @@ export function createWebsiteWorker({ rawFetch = fetch } = {}) {
         }
         return jsonRes({
           ok: true,
-          booking: {
-            bookingRef: row.booking_ref,
-            pmsBookingId: row.pms_booking_id,
-            hotelId: row.hotel_id,
-            hotelSlug: row.hotel_slug,
-            hotelName: row.hotel_name,
-            hotelCity: row.hotel_city,
-            hotelAddress: row.hotel_address,
-            hotelPhone: row.hotel_phone,
-            hotelWhatsapp: row.hotel_whatsapp || '',
-            hotelMapEmbedUrl: row.hotel_map_embed_url || '',
-            roomId: row.room_id,
-            roomName: row.room_name,
-            roomTypeName: row.room_type_name || '',
-            guestName: row.guest_name,
-            guestPhone: row.guest_phone,
-            guestEmail: row.guest_email,
-            guestsCount: row.guests_count,
-            checkInDate: row.check_in_date,
-            checkOutDate: row.check_out_date,
-            nights: row.nights,
-            pricePerNightTzs: row.price_per_night_tzs,
-            totalTzs: row.total_tzs,
-            expectedArrivalTime: row.expected_arrival_time,
-            specialRequests: row.special_requests,
-            status: row.status,
-            pmsSyncStatus: row.pms_sync_status,
-            createdAt: row.created_at,
-            cancelledAt: row.cancelled_at,
-          },
+          booking: formatBookingRecord(row),
         });
       }
 
@@ -840,10 +800,21 @@ export function createWebsiteWorker({ rawFetch = fetch } = {}) {
         }
 
         const mode = actionKind === 'arrival' ? 'update_arrival' : 'cancel';
-        const expectedArrivalTime = clip(parsed.json?.expectedArrivalTime || '', 16);
+        const hasEtaInput = parsed.json?.expectedArrivalTime !== undefined;
+        const rawEtaInput = clip(parsed.json?.expectedArrivalTime || '', 16);
+        const expectedArrivalTime = hasEtaInput ? rawEtaInput : clip(row.expected_arrival_time || '14:00', 16);
         if (mode === 'update_arrival' && !TIME_HHMM_RE.test(expectedArrivalTime)) {
           return jsonRes({ code: 'INVALID_ARRIVAL_TIME', error: 'Expected arrival time must use HH:MM format (e.g. 14:00).' }, 400);
         }
+        const hasSpecialReq = parsed.json?.specialRequests !== undefined;
+        const nextSpecialRequests = hasSpecialReq
+          ? clip(parsed.json?.specialRequests || '', 400)
+          : (row.special_requests || '');
+        const hasGuestsCount = parsed.json?.guestsCount !== undefined;
+        const parsedGuests = Number(parsed.json?.guestsCount);
+        const nextGuestsCount = hasGuestsCount && Number.isFinite(parsedGuests)
+          ? Math.max(1, Math.min(8, Math.round(parsedGuests)))
+          : Number(row.guests_count || 1);
         const reason = clip(parsed.json?.reason || 'Cancelled by guest online', 200);
         let pmsReply;
         try {
@@ -852,6 +823,7 @@ export function createWebsiteWorker({ rawFetch = fetch } = {}) {
             pmsBookingId: row.pms_booking_id,
             mode,
             expectedArrivalTime,
+            ...(mode === 'update_arrival' && hasSpecialReq ? { specialRequests: nextSpecialRequests } : {}),
             reason,
           }, rawFetch);
         } catch {
@@ -871,10 +843,17 @@ export function createWebsiteWorker({ rawFetch = fetch } = {}) {
         const nowIso = new Date().toISOString();
         if (mode === 'update_arrival') {
           await withD1Retry(() =>
-            env.DB.prepare('UPDATE bookings SET expected_arrival_time = ?, updated_at = ? WHERE id = ?')
-              .bind(expectedArrivalTime, nowIso, row.id).run()
+            env.DB.prepare('UPDATE bookings SET expected_arrival_time = ?, special_requests = ?, guests_count = ?, updated_at = ? WHERE id = ?')
+              .bind(expectedArrivalTime, nextSpecialRequests || null, nextGuestsCount, nowIso, row.id).run()
           );
-          return jsonRes({ ok: true, updated: true, expectedArrivalTime });
+          return jsonRes({
+            ok: true,
+            updated: true,
+            expectedArrivalTime,
+            specialRequests: nextSpecialRequests || null,
+            guestsCount: nextGuestsCount,
+            updatedAt: nowIso,
+          });
         }
 
         const stayDates = expandStayDates(row.check_in_date, row.check_out_date, 60);

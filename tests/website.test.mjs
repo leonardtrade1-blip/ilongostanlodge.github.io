@@ -862,3 +862,185 @@ test('HTML assets include COOP popup headers + security headers and legacy alias
   assert.equal(r2.status, 301);
   assert.equal(r2.headers.get('location'), 'https://web.test/dar?checkIn=2027-01-01');
 });
+
+test('Pre-Check-In arrival notes, roomFloor, and Vault v2 / Digital Pass Engine work end-to-end', async t => {
+  const pmsPayloads = [];
+  const { worker, env, ctx } = makeTestEnv(t, {
+    pmsHandler: async (url, init) => {
+      if (url.endsWith('/bookings/lock')) {
+        const body = JSON.parse(init.body);
+        return Response.json({
+          ok: true,
+          locked: true,
+          pmsBookingId: `web_${body.websiteBookingRef}`,
+          roomId: 'l3r6',
+          roomName: 'DO-75',
+          pricePerNight: 60000,
+          nights: 2,
+          totalQuotedPrice: 120000,
+        });
+      }
+      if (url.endsWith('/bookings/cancel')) {
+        pmsPayloads.push(JSON.parse(init.body));
+        return Response.json({ ok: true, updated: true });
+      }
+      return Response.json({ ok: true });
+    },
+  });
+
+  // 1. Register guest & book room l3r6 (First Floor)
+  const regRes = await worker.fetch(new Request('https://web.test/api/guest/auth/register', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '10.3.0.1' },
+    body: JSON.stringify({
+      email: 'vip@example.com',
+      phone: '0744777888',
+      displayName: 'Baraka Juma',
+      password: 'Password123!',
+    }),
+  }), env, ctx);
+  assert.equal(regRes.status, 201);
+  const cookie = regRes.headers.get('set-cookie').split(';')[0];
+
+  const ciFuture = addDaysIso(todayUtcIso(), 15);
+  const coFuture = addDaysIso(ciFuture, 2);
+  const bookRes = await worker.fetch(new Request('https://web.test/api/bookings', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: cookie, 'CF-Connecting-IP': '10.3.0.2' },
+    body: JSON.stringify({
+      idempotencyKey: 'idem-floor-precheckin-1',
+      hotelSlug: 'dodoma',
+      roomId: 'l3r6',
+      checkInDate: ciFuture,
+      checkOutDate: coFuture,
+      guestName: 'Baraka Juma',
+      guestPhone: '0744777888',
+      guestEmail: 'vip@example.com',
+      guestsCount: 2,
+    }),
+  }), env, ctx);
+  assert.equal(bookRes.status, 201);
+  const bookJson = await bookRes.json();
+  assert.equal(bookJson.booking.roomFloor, 'First Floor');
+
+  const ref = bookJson.booking.bookingRef;
+
+  // 2. Express Pre-Check-In updates ETA, specialRequests, and guestsCount in D1 + PMS
+  const prepRes = await worker.fetch(new Request(`https://web.test/api/bookings/${encodeURIComponent(ref)}/arrival`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: cookie },
+    body: JSON.stringify({
+      expectedArrivalTime: '19:30',
+      specialRequests: 'Arrival: Flight | Parking (T 412 DKL) | Quiet Floor',
+      guestsCount: 3,
+    }),
+  }), env, ctx);
+  assert.equal(prepRes.status, 200);
+  const prepJson = await prepRes.json();
+  assert.equal(prepJson.expectedArrivalTime, '19:30');
+  assert.equal(prepJson.guestsCount, 3);
+  assert.match(prepJson.specialRequests, /Parking \(T 412 DKL\)/);
+  assert.equal(pmsPayloads.length, 1);
+  assert.equal(pmsPayloads[0].mode, 'update_arrival');
+  assert.equal(pmsPayloads[0].expectedArrivalTime, '19:30');
+
+  // 3. Invalid ETA rejected 400
+  const badEtaRes = await worker.fetch(new Request(`https://web.test/api/bookings/${encodeURIComponent(ref)}/arrival`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: cookie },
+    body: JSON.stringify({ expectedArrivalTime: '99:99' }),
+  }), env, ctx);
+  assert.equal(badEtaRes.status, 400);
+
+  // 4. /api/guest/me returns roomFloor, updated ETA, and specialRequests
+  const meRes = await worker.fetch(new Request('https://web.test/api/guest/me', { headers: { Cookie: cookie } }), env, ctx);
+  const meJson = await meRes.json();
+  const stay = meJson.bookings.find(b => b.bookingRef === ref);
+  assert.equal(stay.roomFloor, 'First Floor');
+  assert.equal(stay.expectedArrivalTime, '19:30');
+  assert.equal(stay.guestsCount, 3);
+
+  // 5. Google Vault v2 + QR Pass Engine sandbox check
+  const localMap = new Map();
+  const sessionMap = new Map();
+  const passCode = fs.readFileSync(path.join(ROOT, 'public/assets/js/qr-pass.js'), 'utf8');
+  const vaultCode = fs.readFileSync(path.join(ROOT, 'public/assets/js/google-vault.js'), 'utf8');
+  const sandbox = {
+    Date, Math, JSON, Number, String, Boolean, Array, Map, Set, Object,
+    Intl,
+    CustomEvent: class CustomEvent { constructor(type, init = {}) { this.type = type; this.detail = init.detail; } },
+    dispatchEvent: () => {},
+    document: { createElement: () => ({}), body: { appendChild: () => {}, removeChild: () => {} } },
+    localStorage: {
+      getItem: k => localMap.get(k) ?? null,
+      setItem: (k, v) => localMap.set(k, String(v)),
+      removeItem: k => localMap.delete(k),
+    },
+    sessionStorage: {
+      getItem: k => sessionMap.get(k) ?? null,
+      setItem: (k, v) => sessionMap.set(k, String(v)),
+      removeItem: k => sessionMap.delete(k),
+    },
+  };
+  sandbox.window = sandbox;
+  sandbox.globalThis = sandbox;
+  vm.createContext(sandbox);
+  vm.runInContext(passCode, sandbox);
+  vm.runInContext(vaultCode, sandbox);
+
+  const pApi = sandbox.IlongostanPass;
+  const vApi = sandbox.IlongostanGoogleVault;
+  pApi.saveGuestPrefill({
+    name: 'Baraka Juma',
+    phone: '0744777888',
+    nationality: 'Tanzanian',
+    idType: 'National ID (NIDA)',
+    idNumber: '19900101-12345',
+    bedPreference: 'King Bed',
+    floorPreference: 'Upper Floor (Quiet / Skyline)',
+    climatePreference: 'Pre-Cool AC Before Arrival',
+    vehiclePlate: 'T 412 DKL',
+  });
+  const preRec = pApi.savePreCheckin(ref, {
+    eta: '19:30',
+    houseRulesAccepted: true,
+    signatureText: 'Baraka Juma',
+    completedAt: '2026-12-02T10:00:00Z',
+  });
+  const readiness = pApi.computeCheckinReadiness(stay, pApi.getGuestPrefill(), preRec);
+  assert.equal(readiness.pct, 100);
+  assert.equal(readiness.ready, true);
+
+  const notes = pApi.composePreferenceNotes(pApi.getGuestPrefill());
+  assert.match(notes, /Bed: King Bed/);
+  assert.match(notes, /Parking Vehicle: T 412 DKL/);
+
+  pApi.toggleSavedBranch('dodoma');
+  pApi.saveCompanions([{ name: 'Amina Juma', relationship: 'Spouse / Partner' }]);
+
+  const folioHtml = pApi.buildFolioHtml(stay, preRec, pApi.getGuestPrefill());
+  assert.match(folioHtml, /Express Pre-Check-In Complete/);
+  assert.match(folioHtml, /TZS 120,000/);
+
+  const mergedV2 = vApi.mergeVaultData(
+    {
+      version: 1,
+      updatedAt: '2026-12-01T00:00:00Z',
+      profile: { name: 'Remote Old', preferredBranch: 'mbeya' },
+      passes: [],
+    },
+    pApi.getGuestPrefill(),
+    [stay],
+    {
+      localCompanions: pApi.getCompanions(),
+      localSavedBranches: pApi.getSavedBranches(),
+      localCheckins: pApi.getPreCheckinMap(),
+      localActivity: [{ title: 'Test Event', timestamp: '2026-12-02T01:00:00Z' }],
+    }
+  );
+  assert.equal(mergedV2.version, 2);
+  assert.equal(mergedV2.profile.bedPreference, 'King Bed');
+  assert.equal(mergedV2.companions.length, 1);
+  assert.deepEqual(Array.from(mergedV2.savedBranches), ['dodoma']);
+  assert.equal(mergedV2.checkins[ref].signatureText, 'Baraka Juma');
+});

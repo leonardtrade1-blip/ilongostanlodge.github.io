@@ -233,26 +233,40 @@
       checkOutDate: opts.checkOutDate || addDaysIso(todayIso(), 1),
       nights: Number(opts.nights || 1),
       pricePerNightTzs: Number(opts.pricePerNightTzs || 0),
+      replaceBookingRef: opts.replaceBookingRef || '',
+      replaceBookingContact: opts.replaceBookingContact || '',
       idempotencyKey: genIdempotencyKey(),
     };
 
     const totalTzs = activeCheckoutCtx.nights * activeCheckoutCtx.pricePerNightTzs;
-    badgeEl.textContent = `${activeCheckoutCtx.hotelName.toUpperCase()} • LIVE PMS LOCK`;
+    badgeEl.textContent = `${activeCheckoutCtx.hotelName.toUpperCase()} • ${activeCheckoutCtx.replaceBookingRef ? 'SAFE STAY CHANGE' : 'LIVE PMS LOCK'}`;
     titleEl.textContent = activeCheckoutCtx.roomName
       ? `${activeCheckoutCtx.roomTypeName} — Room ${activeCheckoutCtx.roomName}`
       : activeCheckoutCtx.roomTypeName;
 
     const prefill = window.IlongostanPass?.getGuestPrefill?.() || null;
+    const companions = window.IlongostanPass?.getCompanions?.() || [];
     const initialGuests = Math.max(1, Math.min(3, Number(opts.guestsCount || prefill?.defaultGuests || 2) || 2));
     const initialEta = prefill?.defaultEta || '14:00';
-    const initialRequests = prefill?.specialRequests || '';
+    const composedPrefNotes = window.IlongostanPass?.composePreferenceNotes?.(prefill) || '';
+    const initialRequests = opts.specialRequests || composedPrefNotes || prefill?.specialRequests || '';
     const googleVaultActive = prefill?.source === 'google_vault';
+    const prefTags = [
+      prefill?.bedPreference ? `🛏️ ${prefill.bedPreference}` : '',
+      prefill?.floorPreference ? `🏢 ${prefill.floorPreference}` : '',
+      prefill?.pillowPreference ? `☁️ ${prefill.pillowPreference}` : '',
+      prefill?.climatePreference ? `❄️ ${prefill.climatePreference}` : '',
+      prefill?.vehiclePlate ? `🚗 ${prefill.vehiclePlate}` : '',
+    ].filter(Boolean);
 
     bodyEl.innerHTML = `
       <div class="ilo-modal-trust-bar">
-        ✓ NO ACCOUNT REQUIRED • TZS 0 ONLINE DEPOSIT • PAY AT RECEPTION (CASH / M-PESA / YAS MIXX / AIRTEL)
+        ${activeCheckoutCtx.replaceBookingRef
+          ? `✓ SAFE CHANGE: WE LOCK THIS NEW ROOM FIRST, THEN AUTOMATICALLY CANCEL ${escapeHtml(activeCheckoutCtx.replaceBookingRef)}`
+          : '✓ NO ACCOUNT REQUIRED • TZS 0 ONLINE DEPOSIT • PAY AT RECEPTION (CASH / M-PESA / YAS MIXX / AIRTEL)'}
       </div>
       ${googleVaultActive ? `<div class="ilo-vault-autofill-note">✓ Pre-filled from your Google Account Guest Vault (Zero Server Profile Storage)</div>` : ''}
+      ${prefTags.length ? `<div class="ilo-pref-apply-strip"><span>Saved Room Preferences Applied:</span> ${prefTags.map(t => `<span class="tier-feat-pill">${escapeHtml(t)}</span>`).join('')}</div>` : ''}
       <div class="ilo-summary-box">
         <div><span class="ilo-meta-k">CHECK-IN (FROM 14:00)</span><strong>${escapeHtml(activeCheckoutCtx.checkInDate)}</strong></div>
         <div><span class="ilo-meta-k">CHECK-OUT (BY 11:00)</span><strong>${escapeHtml(activeCheckoutCtx.checkOutDate)}</strong> (${activeCheckoutCtx.nights} night${activeCheckoutCtx.nights > 1 ? 's' : ''})</div>
@@ -288,6 +302,14 @@
           <label for="iloRoomChoice">Room Assignment</label>
           <input id="iloRoomChoice" type="text" readonly value="${escapeHtml(activeCheckoutCtx.roomName ? `Room ${activeCheckoutCtx.roomName}` : 'Best Available in Tier')}" />
         </div>
+        ${companions.length ? `
+          <div class="ilo-form-group full">
+            <label>Quick-Add Co-Traveler to Notes (Optional)</label>
+            <div class="ilo-chip-presets">
+              ${companions.map(c => `<button type="button" class="ilo-mini-chip" data-book-comp="${escapeHtml(c.name)}">+ ${escapeHtml(c.name)}</button>`).join('')}
+            </div>
+          </div>
+        ` : ''}
         <div class="ilo-form-group full">
           <label for="iloSpecialRequests">Special Requests (Optional)</label>
           <textarea id="iloSpecialRequests" rows="2" placeholder="Late flight arrival, extra pillows, quiet floor...">${escapeHtml(initialRequests)}</textarea>
@@ -300,7 +322,7 @@
         </div>
         <div class="ilo-form-group full" style="margin-top:4px;">
           <button type="submit" id="iloConfirmBtn" class="btn btn-primary" style="width:100%;justify-content:center;">
-            Confirm &amp; Lock Room Now (${formatTzs(totalTzs)})
+            ${activeCheckoutCtx.replaceBookingRef ? `Confirm Change &amp; Lock Room (${formatTzs(totalTzs)})` : `Confirm &amp; Lock Room Now (${formatTzs(totalTzs)})`}
           </button>
           <p style="font-size:0.75rem;color:var(--white-muted);text-align:center;margin-top:8px;">
             You will receive an instant Digital QR Check-In Pass right on this screen. Free cancellation anytime before arrival.
@@ -309,6 +331,19 @@
       </form>
       <div id="iloFormFeedback"></div>
     `;
+
+    bodyEl.querySelectorAll('[data-book-comp]').forEach(chip => {
+      chip.addEventListener('click', () => {
+        const name = chip.dataset.bookComp || '';
+        const area = document.getElementById('iloSpecialRequests');
+        if (!area || !name) return;
+        const tag = `Co-guest: ${name}`;
+        if (!area.value.includes(tag)) {
+          area.value = area.value ? `${area.value} | ${tag}` : tag;
+          chip.classList.add('active');
+        }
+      });
+    });
 
     backdrop.classList.add('open');
     document.body.style.overflow = 'hidden';
@@ -387,11 +422,38 @@
 
           if (rememberChecked && window.IlongostanPass) {
             window.IlongostanPass.saveDevicePass(b);
+            window.IlongostanPass.appendVaultActivity?.({
+              kind: 'book',
+              bookingRef: b.bookingRef,
+              title: `Reserved Room ${b.roomName} (${b.checkInDate})`,
+              detail: `${b.hotelName} · ${formatTzs(b.totalTzs)}`,
+            });
+          }
+
+          let replacedNote = '';
+          if (activeCheckoutCtx.replaceBookingRef) {
+            try {
+              const cancelRes = await fetch(`/api/bookings/${encodeURIComponent(activeCheckoutCtx.replaceBookingRef)}/cancel`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  contact: activeCheckoutCtx.replaceBookingContact || payload.guestPhone || payload.guestEmail,
+                  reason: `Replaced by ${b.bookingRef}`,
+                }),
+              });
+              if (cancelRes.ok) {
+                window.IlongostanPass?.updateDevicePass?.(activeCheckoutCtx.replaceBookingRef, { status: 'cancelled' });
+                replacedNote = `<div class="ilo-alert success" style="margin-top:0;margin-bottom:12px;">✓ Previous reservation <strong>${escapeHtml(activeCheckoutCtx.replaceBookingRef)}</strong> was automatically released.</div>`;
+              }
+            } catch {}
+          }
+
+          if (rememberChecked) {
             window.IlongostanGoogleVault?.syncLatestLocalChangesInBackground?.();
           }
 
           if (window.IlongostanPass) {
-            bodyEl.innerHTML = window.IlongostanPass.buildPassHtml(b);
+            bodyEl.innerHTML = `${replacedNote}${window.IlongostanPass.buildPassHtml(b)}`;
             window.IlongostanPass.wirePassActions(bodyEl, b);
           } else {
             bodyEl.innerHTML = `<div class="ilo-receipt-ref">${escapeHtml(b.bookingRef)}</div>`;
@@ -440,10 +502,14 @@
   }
 
   window.IlongostanBooking = {
+    ensureBookingModal,
     openBookingModal,
     closeBookingModal,
     openSavedPassModal,
     openTierGalleryModal,
+    getGuestSession,
+    invalidateGuestSession,
+    initNavbarGuestPill,
     formatTzs,
     todayIso,
     addDaysIso,
@@ -451,13 +517,50 @@
   };
 
   /* ========================================
-     PERSISTENT NAVBAR GUEST HUB PILL
+     PERSISTENT NAVBAR GUEST HUB PILL & ACCOUNT POPOVER
      ======================================== */
   async function initNavbarGuestPill(forceSessionRefresh = false) {
     const link = document.querySelector('#navLinks a[href="/portal"], #navLinks a[href="/portal.html"]');
     if (!link) return;
 
+    let wrap = link.closest('.nav-guest-wrap');
+    if (!wrap) {
+      wrap = document.createElement('div');
+      wrap.className = 'nav-guest-wrap';
+      link.parentNode.insertBefore(wrap, link);
+      wrap.appendChild(link);
+    }
+
+    let menuEl = wrap.querySelector('.nav-account-popover');
+    if (!menuEl) {
+      menuEl = document.createElement('div');
+      menuEl.className = 'nav-account-popover';
+      wrap.appendChild(menuEl);
+    }
+
+    function closePopover() {
+      menuEl.classList.remove('open');
+      link.setAttribute('aria-expanded', 'false');
+    }
+
+    if (!window.__iloNavPopoverWired) {
+      window.__iloNavPopoverWired = true;
+      document.addEventListener('click', e => {
+        if (!e.target.closest('.nav-guest-wrap')) {
+          document.querySelectorAll('.nav-account-popover.open').forEach(p => p.classList.remove('open'));
+        }
+      });
+      document.addEventListener('keydown', e => {
+        if (e.key === 'Escape') {
+          document.querySelectorAll('.nav-account-popover.open').forEach(p => p.classList.remove('open'));
+        }
+      });
+    }
+
     function applyAnonymousPill() {
+      link.dataset.authenticated = '0';
+      closePopover();
+      menuEl.innerHTML = '';
       const passes = window.IlongostanPass?.getDevicePasses?.() || [];
       const activePassCount = passes.filter(p => p.status !== 'cancelled').length;
       if (activePassCount > 0) {
@@ -471,20 +574,85 @@
 
     applyAnonymousPill();
 
+    if (!link.dataset.popoverClickBound) {
+      link.dataset.popoverClickBound = '1';
+      link.addEventListener('click', e => {
+        if (link.dataset.authenticated === '1') {
+          e.preventDefault();
+          const opening = !menuEl.classList.contains('open');
+          menuEl.classList.toggle('open', opening);
+          link.setAttribute('aria-expanded', opening ? 'true' : 'false');
+        }
+      });
+    }
+
     try {
       const data = await getGuestSession(forceSessionRefresh);
       if (data?.authenticated && data?.guest) {
+        link.dataset.authenticated = '1';
+        link.setAttribute('aria-haspopup', 'menu');
+        link.setAttribute('aria-expanded', 'false');
+
         const prefill = window.IlongostanPass?.getGuestPrefill?.();
         const bestName = prefill?.name || data.guest.displayName || 'Guest';
         const firstName = String(bestName).trim().split(/\s+/)[0].slice(0, 14);
         const initial = firstName.charAt(0).toUpperCase() || 'G';
         const devicePasses = window.IlongostanPass?.getDevicePasses?.() || [];
-        const activeCount = Math.max(
-          (data.bookings || []).filter(b => b.status !== 'cancelled').length,
-          devicePasses.filter(p => p.status !== 'cancelled').length
-        );
+        const serverActive = (data.bookings || []).filter(b => b.status !== 'cancelled');
+        const activeCount = Math.max(serverActive.length, devicePasses.filter(p => p.status !== 'cancelled').length);
+
         link.classList.add('nav-guest-pill');
-        link.innerHTML = `<span class="nav-guest-avatar">${escapeHtml(initial)}</span><span>${escapeHtml(firstName)}</span>${activeCount > 0 ? `<span class="nav-pass-count">${activeCount}</span>` : ''}`;
+        link.innerHTML = `<span class="nav-guest-avatar">${escapeHtml(initial)}</span><span>${escapeHtml(firstName)}</span>${activeCount > 0 ? `<span class="nav-pass-count">${activeCount}</span>` : ''} <span style="font-size:0.62rem;opacity:0.8;">▾</span>`;
+
+        const today = todayIso();
+        const upcoming = serverActive
+          .filter(b => b.status === 'checked_in' || String(b.checkOutDate || '') > today)
+          .sort((a, b) => String(a.checkInDate || '').localeCompare(String(b.checkInDate || '')));
+        const nextStay = upcoming[0] || null;
+
+        menuEl.innerHTML = `
+          <div class="nav-pop-head">
+            <div style="font-weight:700;color:var(--white);">${escapeHtml(bestName)}</div>
+            <div style="font-size:0.75rem;color:var(--white-muted);">${escapeHtml(data.guest.email || data.guest.phone || '')}</div>
+          </div>
+          ${nextStay ? `
+            <div class="nav-pop-next">
+              <div class="ilo-meta-k">NEXT STAY</div>
+              <div style="font-size:0.82rem;font-weight:600;">${escapeHtml(nextStay.hotelName)} · Room ${escapeHtml(nextStay.roomName)}</div>
+              <div style="font-size:0.74rem;color:var(--white-muted);">${escapeHtml(nextStay.checkInDate)} &rarr; ${escapeHtml(nextStay.checkOutDate)}</div>
+              <button type="button" class="btn btn-primary" id="navPopQuickPass" style="padding:6px 10px;font-size:0.7rem;width:100%;justify-content:center;margin-top:6px;">Open QR Pass</button>
+            </div>
+          ` : ''}
+          <div class="nav-pop-links">
+            <a href="/portal#overview">🏠 Account Overview</a>
+            <a href="/portal#stays">📅 My Stays &amp; Express Check-In</a>
+            <a href="/portal#passes">🎫 QR Passes &amp; Folios</a>
+            <a href="/portal#preferences">⚙️ Profile &amp; Preferences</a>
+            <a href="/portal#book">⚡ Quick Book &amp; Saved Lodges</a>
+          </div>
+          <div class="nav-pop-foot">
+            <button type="button" id="navPopLogoutBtn">Sign Out</button>
+          </div>
+        `;
+
+        menuEl.querySelector('#navPopQuickPass')?.addEventListener('click', () => {
+          closePopover();
+          if (nextStay) openSavedPassModal(nextStay, { hideHubCta: true });
+        });
+        menuEl.querySelectorAll('.nav-pop-links a').forEach(a => {
+          a.addEventListener('click', () => closePopover());
+        });
+        menuEl.querySelector('#navPopLogoutBtn')?.addEventListener('click', async () => {
+          window.IlongostanGoogleVault?.clearAccessToken?.();
+          await fetch('/api/guest/auth/logout', { method: 'POST' });
+          invalidateGuestSession();
+          closePopover();
+          if (window.location.pathname.startsWith('/portal')) {
+            window.location.reload();
+          } else {
+            await initNavbarGuestPill(true);
+          }
+        });
       } else {
         applyAnonymousPill();
       }
@@ -943,727 +1111,12 @@
     load();
   }
 
-  /* ========================================
-     GUEST PORTAL (DEVICE PASSES + LOOKUP + GOOGLE DRIVE APPDATA HUB)
-     ======================================== */
-  async function initGuestPortal() {
-    const portalRoot = document.getElementById('guestPortalApp');
-    if (!portalRoot) return;
-
-    const deviceSection = document.getElementById('portalDevicePassesSection');
-    const lookupForm = document.getElementById('portalLookupForm');
-    const lookupResult = document.getElementById('portalLookupResult');
-    const authBox = document.getElementById('portalAuthBox');
-    const bookingsListEl = document.getElementById('portalBookingsList');
-    const params = new URLSearchParams(window.location.search);
-    const fbCfg = window.ILONGOSTAN_FIREBASE_GUEST_CONFIG;
-
-    let lastLookupQuery = null;
-
-    if (params.get('ref')) {
-      const refInput = document.getElementById('lookupRef');
-      if (refInput) refInput.value = params.get('ref');
-    }
-
-    async function getFirebaseClient() {
-      const { initializeApp, getApps } = await import('https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js');
-      const authMod = await import('https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js');
-      const app = getApps().length ? getApps()[0] : initializeApp(fbCfg);
-      const auth = authMod.getAuth(app);
-      await authMod.setPersistence(auth, authMod.browserLocalPersistence);
-      return { auth, authMod };
-    }
-
-    function buildGoogleProvider(authMod, loginHint = '', includeDriveScope = false) {
-      const provider = new authMod.GoogleAuthProvider();
-      if (includeDriveScope) {
-        provider.addScope('https://www.googleapis.com/auth/drive.appdata');
-      }
-      const custom = { prompt: 'select_account' };
-      if (loginHint) custom.login_hint = loginHint;
-      provider.setCustomParameters(custom);
-      return provider;
-    }
-
-    async function completeFirebaseCredential(cred, authMod, { expectDriveScope = false } = {}) {
-      const idToken = await cred.user.getIdToken();
-      const oauthCred = authMod.GoogleAuthProvider.credentialFromResult(cred);
-      const accessToken = expectDriveScope ? (oauthCred?.accessToken || '') : '';
-      if (accessToken && window.IlongostanGoogleVault) {
-        window.IlongostanGoogleVault.saveAccessToken(accessToken, cred.user.email || '');
-      }
-      const res = await fetch('/api/guest/auth/firebase', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ idToken }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data?.error || 'Firebase sign-in failed');
-      invalidateGuestSession();
-      if (data?.guest && window.IlongostanPass?.saveGuestPrefill) {
-        window.IlongostanPass.saveGuestPrefill({
-          name: data.guest.displayName || undefined,
-          email: data.guest.email || undefined,
-        });
-      }
-      if (accessToken && window.IlongostanGoogleVault) {
-        await window.IlongostanGoogleVault.syncWithGoogleAccount({
-          accessToken,
-          guest: data.guest,
-        });
-      }
-      return data;
-    }
-
-    function renderBookingCard(b, contactHint = '', opts = {}) {
-      const badgeColor = b.status === 'cancelled' ? '#fda4af' : (b.status === 'checked_in' ? '#93c5fd' : '#6ee7b7');
-      const canModify = b.status !== 'cancelled' && b.status !== 'checked_in';
-      const waDigits = String(b.hotelWhatsapp || '').replace(/[^\d]/g, '');
-      const whatsappHref = waDigits
-        ? `https://wa.me/${waDigits}?text=${encodeURIComponent(`Hello ${b.hotelName}, ref ${b.bookingRef} for Room ${b.roomName}.`)}`
-        : '';
-
-      return `
-        <div class="booking-history-card" data-ref="${escapeHtml(b.bookingRef)}">
-          <div style="flex:1;min-width:250px;">
-            <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:6px;">
-              <strong style="font-family:var(--font-brand);color:var(--gold-light);letter-spacing:1.2px;">${escapeHtml(b.bookingRef)}</strong>
-              <span style="padding:3px 10px;border-radius:999px;font-size:0.7rem;font-weight:700;text-transform:uppercase;background:rgba(255,255,255,0.06);color:${badgeColor};border:1px solid ${badgeColor};">
-                ${escapeHtml(String(b.status || 'confirmed').replace(/_/g, ' '))}
-              </span>
-              ${opts.deviceSaved ? `<span style="padding:2px 8px;border-radius:999px;font-size:0.66rem;background:rgba(212,168,83,0.14);color:var(--gold-light);border:1px solid rgba(212,168,83,0.3);">Saved Pass</span>` : ''}
-            </div>
-            <div style="font-size:1.05rem;font-weight:600;">${escapeHtml(b.hotelName)} — Room ${escapeHtml(b.roomName)}</div>
-            <div style="font-size:0.86rem;color:var(--white-muted);margin-top:4px;">
-              ${escapeHtml(b.checkInDate)} &rarr; ${escapeHtml(b.checkOutDate)} (${b.nights} night${b.nights > 1 ? 's' : ''}) &bull; <strong>${formatTzs(b.totalTzs)}</strong>
-            </div>
-            <div style="font-size:0.8rem;color:var(--white-muted);margin-top:3px;">
-              Guest: ${escapeHtml(b.guestName || 'Guest')} (${escapeHtml(b.guestPhone || '')}) ${b.expectedArrivalTime ? `&bull; ETA: <strong>${escapeHtml(b.expectedArrivalTime)}</strong>` : ''}
-            </div>
-            ${canModify ? `
-              <div class="portal-eta-row">
-                <span style="font-size:0.74rem;color:var(--white-muted);">Update Arrival Time:</span>
-                <input type="time" data-eta-input="${escapeHtml(b.bookingRef)}" value="${escapeHtml(b.expectedArrivalTime || '14:00')}" />
-                <button type="button" class="btn btn-outline" style="padding:6px 12px;font-size:0.74rem;" data-eta-save="${escapeHtml(b.bookingRef)}" data-contact="${escapeHtml(contactHint)}">Save ETA</button>
-              </div>
-            ` : ''}
-            <div data-card-feedback="${escapeHtml(b.bookingRef)}"></div>
-          </div>
-          <div class="portal-card-actions" style="display:flex;gap:8px;flex-wrap:wrap;">
-            <button type="button" class="btn btn-primary" style="padding:9px 14px;font-size:0.76rem;" data-open-pass="${escapeHtml(b.bookingRef)}">QR Check-In Pass</button>
-            <button type="button" class="btn btn-outline" style="padding:9px 14px;font-size:0.76rem;" data-ics-ref="${escapeHtml(b.bookingRef)}">Calendar (.ics)</button>
-            ${whatsappHref ? `<a href="${whatsappHref}" target="_blank" rel="noopener" class="btn btn-outline" style="padding:9px 14px;font-size:0.76rem;">WhatsApp</a>` : ''}
-            ${canModify ? `<button type="button" class="btn btn-outline" style="padding:9px 14px;font-size:0.76rem;" data-cancel-ref="${escapeHtml(b.bookingRef)}" data-contact="${escapeHtml(contactHint)}">Cancel</button>` : ''}
-            ${opts.deviceSaved ? `<button type="button" class="btn btn-outline" style="padding:9px 12px;font-size:0.74rem;opacity:0.75;" data-forget-ref="${escapeHtml(b.bookingRef)}" title="Remove from this browser only">Forget</button>` : ''}
-          </div>
-        </div>
-      `;
-    }
-
-    async function runCrossPanelSync(source = 'any') {
-      renderDevicePasses();
-      window.IlongostanGoogleVault?.syncLatestLocalChangesInBackground?.();
-      if (source !== 'lookup' && lastLookupQuery) {
-        try {
-          const res = await fetch(`/api/bookings/lookup?ref=${encodeURIComponent(lastLookupQuery.ref)}&contact=${encodeURIComponent(lastLookupQuery.contact)}`);
-          const d = await res.json();
-          if (res.ok && d?.booking && lookupResult) {
-            lookupResult.innerHTML = `<div style="margin-top:14px;">${renderBookingCard(d.booking, lastLookupQuery.contact)}</div>`;
-            wireCardActions(lookupResult, [d.booking], () => runCrossPanelSync('lookup'));
-          }
-        } catch {}
-      }
-      invalidateGuestSession();
-      if (source !== 'account') {
-        await refreshSession();
-      } else {
-        await initNavbarGuestPill(true);
-      }
-    }
-
-    function wireCardActions(container, bookingsList, onDone) {
-      const byRef = new Map(bookingsList.map(b => [String(b.bookingRef).toUpperCase(), b]));
-
-      function showCardFeedback(ref, msg, isError = true) {
-        const card = container.querySelector(`[data-ref="${CSS.escape(ref)}"]`);
-        const slot = card?.querySelector(`[data-card-feedback="${CSS.escape(ref)}"]`);
-        if (slot) {
-          slot.innerHTML = `<div class="ilo-alert ${isError ? 'error' : 'success'}" style="margin-top:10px;">${escapeHtml(msg)}</div>`;
-        }
-      }
-
-      container.querySelectorAll('[data-open-pass]').forEach(btn => {
-        btn.addEventListener('click', () => {
-          const b = byRef.get(String(btn.dataset.openPass || '').toUpperCase());
-          if (b) openSavedPassModal(b, { hideHubCta: true });
-        });
-      });
-
-      container.querySelectorAll('[data-ics-ref]').forEach(btn => {
-        btn.addEventListener('click', () => {
-          const b = byRef.get(String(btn.dataset.icsRef || '').toUpperCase());
-          if (b && window.IlongostanPass) window.IlongostanPass.downloadCalendarInvite(b);
-        });
-      });
-
-      container.querySelectorAll('[data-eta-save]').forEach(btn => {
-        btn.addEventListener('click', async () => {
-          const ref = btn.dataset.etaSave;
-          const b = byRef.get(String(ref || '').toUpperCase());
-          const contact = btn.dataset.contact || b?.guestPhone || b?.guestEmail || '';
-          const input = container.querySelector(`[data-eta-input="${CSS.escape(ref)}"]`);
-          const expectedArrivalTime = input?.value || '14:00';
-          btn.disabled = true;
-          btn.textContent = 'Saving...';
-          try {
-            const res = await fetch(`/api/bookings/${encodeURIComponent(ref)}/arrival`, {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ contact, expectedArrivalTime }),
-            });
-            const data = await res.json();
-            if (!res.ok) throw new Error(data?.error || 'Could not update ETA');
-            window.IlongostanPass?.updateDevicePass?.(ref, { expectedArrivalTime });
-            btn.textContent = '✓ ETA Saved';
-            setTimeout(() => onDone(), 450);
-          } catch (err) {
-            showCardFeedback(ref, err.message, true);
-            btn.disabled = false;
-            btn.textContent = 'Save ETA';
-          }
-        });
-      });
-
-      container.querySelectorAll('[data-cancel-ref]').forEach(btn => {
-        let resetTimer = null;
-        btn.addEventListener('click', async () => {
-          const ref = btn.dataset.cancelRef;
-          if (btn.dataset.armed !== '1') {
-            btn.dataset.armed = '1';
-            btn.classList.add('btn-danger-confirm');
-            btn.textContent = 'Confirm Cancel?';
-            clearTimeout(resetTimer);
-            resetTimer = setTimeout(() => {
-              if (btn.isConnected && btn.dataset.armed === '1') {
-                btn.dataset.armed = '';
-                btn.classList.remove('btn-danger-confirm');
-                btn.textContent = 'Cancel';
-              }
-            }, 5000);
-            return;
-          }
-
-          clearTimeout(resetTimer);
-          const b = byRef.get(String(ref || '').toUpperCase());
-          const contact = btn.dataset.contact || b?.guestPhone || b?.guestEmail || '';
-          btn.disabled = true;
-          btn.textContent = 'Cancelling...';
-          try {
-            const res = await fetch(`/api/bookings/${encodeURIComponent(ref)}/cancel`, {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ contact, reason: 'Guest requested cancellation in Portal' }),
-            });
-            const data = await res.json();
-            if (!res.ok) throw new Error(data?.error || 'Cancellation failed');
-            window.IlongostanPass?.updateDevicePass?.(ref, { status: 'cancelled' });
-            await onDone();
-          } catch (err) {
-            showCardFeedback(ref, err.message, true);
-            btn.disabled = false;
-            btn.dataset.armed = '';
-            btn.classList.remove('btn-danger-confirm');
-            btn.textContent = 'Cancel';
-          }
-        });
-      });
-
-      container.querySelectorAll('[data-forget-ref]').forEach(btn => {
-        btn.addEventListener('click', () => {
-          window.IlongostanPass?.removeDevicePass?.(btn.dataset.forgetRef);
-          renderDevicePasses();
-          initNavbarGuestPill();
-        });
-      });
-    }
-
-    function renderDevicePasses() {
-      if (!deviceSection) return;
-      const passes = window.IlongostanPass?.getDevicePasses?.() || [];
-      if (!passes.length) {
-        deviceSection.innerHTML = '';
-        deviceSection.style.display = 'none';
-        return;
-      }
-      deviceSection.style.display = 'block';
-      deviceSection.innerHTML = `
-        <div class="portal-card">
-          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;margin-bottom:16px;">
-            <div>
-              <div style="font-size:0.75rem;color:var(--gold);text-transform:uppercase;letter-spacing:1.8px;">Saved on Device &amp; Synced to Google Account</div>
-              <h2 style="font-family:var(--font-heading);font-size:1.45rem;margin-top:4px;">Your Digital Check-In Passes (${passes.length})</h2>
-            </div>
-            <div class="portal-card-actions" style="display:flex;gap:8px;flex-wrap:wrap;">
-              <button type="button" id="refreshDevicePassesBtn" class="btn btn-outline" style="padding:8px 14px;font-size:0.76rem;">Refresh Live Status</button>
-              <button type="button" id="clearDevicePassesBtn" class="btn btn-outline" style="padding:8px 14px;font-size:0.76rem;opacity:0.78;">Forget All on This Device</button>
-            </div>
-          </div>
-          <div id="portalDevicePassesList">
-            ${passes.map(b => renderBookingCard(b, b.guestPhone || b.guestEmail || '', { deviceSaved: true })).join('')}
-          </div>
-        </div>
-      `;
-
-      wireCardActions(document.getElementById('portalDevicePassesList'), passes, () => runCrossPanelSync('device'));
-
-      document.getElementById('clearDevicePassesBtn')?.addEventListener('click', () => {
-        window.IlongostanPass?.clearAllDevicePasses?.();
-        renderDevicePasses();
-        initNavbarGuestPill();
-      });
-
-      document.getElementById('refreshDevicePassesBtn')?.addEventListener('click', async e => {
-        const btn = e.currentTarget;
-        btn.disabled = true;
-        btn.textContent = 'Syncing...';
-        for (const p of passes) {
-          const contact = p.guestPhone || p.guestEmail || '';
-          if (!contact) continue;
-          try {
-            const res = await fetch(`/api/bookings/lookup?ref=${encodeURIComponent(p.bookingRef)}&contact=${encodeURIComponent(contact)}`);
-            const data = await res.json();
-            if (res.ok && data?.booking) {
-              window.IlongostanPass?.saveDevicePass?.(data.booking);
-            }
-          } catch {}
-        }
-        window.IlongostanGoogleVault?.syncLatestLocalChangesInBackground?.();
-        renderDevicePasses();
-      });
-    }
-
-    if (lookupForm) {
-      lookupForm.addEventListener('submit', async e => {
-        e.preventDefault();
-        const ref = document.getElementById('lookupRef').value.trim();
-        const contact = document.getElementById('lookupContact').value.trim();
-        lookupResult.innerHTML = '<p style="color:var(--white-muted);margin-top:12px;">Searching live D1 reservation ledger...</p>';
-        try {
-          const res = await fetch(`/api/bookings/lookup?ref=${encodeURIComponent(ref)}&contact=${encodeURIComponent(contact)}`);
-          const data = await res.json();
-          if (!res.ok || !data?.booking) {
-            lookupResult.innerHTML = `<div class="ilo-alert error">${escapeHtml(data?.error || 'Booking not found')}</div>`;
-            return;
-          }
-          lastLookupQuery = { ref, contact };
-          window.IlongostanPass?.saveDevicePass?.(data.booking);
-          renderDevicePasses();
-          window.IlongostanGoogleVault?.syncLatestLocalChangesInBackground?.();
-          lookupResult.innerHTML = `<div style="margin-top:14px;">${renderBookingCard(data.booking, contact)}</div>`;
-          wireCardActions(lookupResult, [data.booking], () => runCrossPanelSync('any'));
-        } catch {
-          lookupResult.innerHTML = '<div class="ilo-alert error">Lookup failed. Please check your connection.</div>';
-        }
-      });
-    }
-
-    async function refreshSession() {
-      if (!authBox || !bookingsListEl) return;
-      try {
-        const data = await getGuestSession(true);
-        if (data?.authenticated && data?.guest) {
-          const devicePasses = window.IlongostanPass?.getDevicePasses?.() || [];
-          const existingRefs = new Set((data.bookings || []).map(b => b.bookingRef));
-          const unlinked = devicePasses.filter(p => !existingRefs.has(p.bookingRef) && (p.guestPhone || p.guestEmail));
-          const prefill = window.IlongostanPass?.getGuestPrefill?.() || {};
-          const hasDriveTok = Boolean(window.IlongostanGoogleVault?.getAccessToken?.());
-          const syncMeta = window.IlongostanGoogleVault?.getSyncMeta?.() || {};
-          const isGoogleUser = data.guest.provider === 'firebase';
-          const isSynced = hasDriveTok && syncMeta.status === 'synced';
-          const displayName = prefill?.name || data.guest.displayName || 'Guest';
-          const phoneVal = prefill?.phone || data.guest.phone || '';
-          const emailVal = data.guest.email || prefill?.email || '';
-
-          authBox.innerHTML = `
-            <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
-              <div>
-                <div class="hub-device-badge">${isGoogleUser ? '✓ Zero-DB Google Session (30 Days)' : '✓ Device Remembered for 30 Days'}</div>
-                <h3 style="margin-top:2px;">${escapeHtml(displayName)}</h3>
-                <p style="font-size:0.84rem;color:var(--white-muted);">${escapeHtml(emailVal || phoneVal || '')}</p>
-              </div>
-              <button type="button" id="portalLogoutBtn" class="btn btn-outline" style="padding:9px 16px;font-size:0.78rem;">Sign Out of Device</button>
-            </div>
-
-            <div class="google-vault-card">
-              <div class="google-vault-header">
-                <div>
-                  <div class="vault-sync-pill ${isSynced ? 'synced' : (isGoogleUser ? 'reconnect' : 'local')}">
-                    ${isSynced
-                      ? '✓ Stored in Your Google Account (Drive AppData)'
-                      : isGoogleUser
-                        ? 'Google Signed In • Click Connect to Sync Drive Storage'
-                        : '✓ Stored Privately on This Device'}
-                  </div>
-                  <div style="font-size:0.76rem;color:var(--white-muted);margin-top:4px;">
-                    Store your name, WhatsApp phone, preferred branch &amp; passes directly in your own Google Drive AppData folder (zero profile storage strain on our servers).
-                  </div>
-                </div>
-                ${isGoogleUser && fbCfg ? `
-                  <button type="button" id="reconnectGoogleVaultBtn" class="btn ${isSynced ? 'btn-outline' : 'btn-primary'}" style="padding:7px 14px;font-size:0.74rem;white-space:nowrap;">
-                    ${isSynced ? 'Sync Now' : 'Connect Google Drive Sync'}
-                  </button>
-                ` : ''}
-              </div>
-
-              <form id="googleVaultProfileForm" class="ilo-form-grid" style="margin-top:12px;">
-                <div class="ilo-form-group">
-                  <label for="vaultName">Full Name</label>
-                  <input id="vaultName" type="text" maxlength="120" value="${escapeHtml(displayName)}" placeholder="Your full name" />
-                </div>
-                <div class="ilo-form-group">
-                  <label for="vaultPhone">Phone / WhatsApp</label>
-                  <input id="vaultPhone" type="tel" maxlength="40" value="${escapeHtml(phoneVal)}" placeholder="e.g. 0744 306 626" />
-                </div>
-                <div class="ilo-form-group">
-                  <label for="vaultBranch">Preferred Lodge</label>
-                  <select id="vaultBranch">
-                    <option value="" ${!prefill?.preferredBranch ? 'selected' : ''}>Any Branch</option>
-                    <option value="dodoma" ${prefill?.preferredBranch === 'dodoma' ? 'selected' : ''}>Dodoma</option>
-                    <option value="mbeya" ${prefill?.preferredBranch === 'mbeya' ? 'selected' : ''}>Mbeya</option>
-                    <option value="dar" ${prefill?.preferredBranch === 'dar' ? 'selected' : ''}>Dar es Salaam</option>
-                  </select>
-                </div>
-                <div class="ilo-form-group">
-                  <label for="vaultGuests">Default Guests</label>
-                  <select id="vaultGuests">
-                    <option value="1" ${Number(prefill?.defaultGuests) === 1 ? 'selected' : ''}>1 Guest</option>
-                    <option value="2" ${(!prefill?.defaultGuests || Number(prefill?.defaultGuests) === 2) ? 'selected' : ''}>2 Guests</option>
-                    <option value="3" ${Number(prefill?.defaultGuests) === 3 ? 'selected' : ''}>3 Guests</option>
-                  </select>
-                </div>
-                <div class="ilo-form-group">
-                  <label for="vaultEta">Default Arrival</label>
-                  <input id="vaultEta" type="time" value="${escapeHtml(prefill?.defaultEta || '14:00')}" />
-                </div>
-                <div class="ilo-form-group">
-                  <label for="vaultRequests">Default Room Note</label>
-                  <input id="vaultRequests" type="text" maxlength="200" value="${escapeHtml(prefill?.specialRequests || '')}" placeholder="e.g. Quiet floor" />
-                </div>
-                <div class="ilo-form-group full" style="display:flex;flex-direction:row;gap:10px;align-items:center;flex-wrap:wrap;">
-                  <button type="submit" id="saveGoogleVaultProfileBtn" class="btn btn-primary" style="padding:9px 16px;font-size:0.78rem;">
-                    ${isGoogleUser ? 'Save Details to My Google Account' : 'Save Details on This Device'}
-                  </button>
-                  <span id="vaultProfileStatus" style="font-size:0.76rem;color:var(--white-muted);"></span>
-                </div>
-              </form>
-            </div>
-
-            ${unlinked.length ? `
-              <div class="ilo-alert success" style="margin-top:14px;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
-                <span>Found <strong>${unlinked.length}</strong> reservation pass(es) saved on this device not yet linked to your Guest Hub.</span>
-                <button type="button" id="linkDevicePassesBtn" class="btn btn-primary" style="padding:7px 14px;font-size:0.75rem;">Link to My Account</button>
-              </div>
-            ` : ''}
-          `;
-
-          document.getElementById('portalLogoutBtn').addEventListener('click', async () => {
-            window.IlongostanGoogleVault?.clearAccessToken?.();
-            if (fbCfg) {
-              try {
-                const { auth, authMod } = await getFirebaseClient();
-                await authMod.signOut(auth);
-              } catch {}
-            }
-            await fetch('/api/guest/auth/logout', { method: 'POST' });
-            invalidateGuestSession();
-            await refreshSession();
-            await initNavbarGuestPill(true);
-          });
-
-          async function triggerGoogleDriveReconnect(profileOverride = null) {
-            if (!fbCfg) return { ok: false, reason: 'no_firebase' };
-            const { auth, authMod } = await getFirebaseClient();
-            const provider = buildGoogleProvider(authMod, emailVal, true);
-            const cred = await authMod.signInWithPopup(auth, provider);
-            const oauthCred = authMod.GoogleAuthProvider.credentialFromResult(cred);
-            const accessToken = oauthCred?.accessToken || '';
-            if (!accessToken) return { ok: false, reason: 'scope_denied' };
-            window.IlongostanGoogleVault?.saveAccessToken?.(accessToken, cred.user.email || '');
-            return window.IlongostanGoogleVault.syncWithGoogleAccount({
-              accessToken,
-              guest: data.guest,
-              profileOverride,
-              forcePush: true,
-            });
-          }
-
-          document.getElementById('reconnectGoogleVaultBtn')?.addEventListener('click', async e => {
-            const btn = e.currentTarget;
-            const statusEl = document.getElementById('vaultProfileStatus');
-            btn.disabled = true;
-            btn.textContent = 'Syncing...';
-            try {
-              const syncRes = hasDriveTok
-                ? await window.IlongostanGoogleVault.syncWithGoogleAccount({ accessToken: window.IlongostanGoogleVault.getAccessToken(), guest: data.guest, forcePush: true })
-                : await triggerGoogleDriveReconnect();
-              if (!syncRes?.ok) {
-                throw new Error(syncRes?.reason === 'scope_denied'
-                  ? 'Google Drive AppData permission was not granted or awaits Google Cloud OAuth verification.'
-                  : 'Google Drive sync could not complete.');
-              }
-              renderDevicePasses();
-              await refreshSession();
-            } catch (err) {
-              if (statusEl) statusEl.innerHTML = `<span style="color:#fda4af;">${escapeHtml(err.message || 'Could not sync with Google.')}</span>`;
-              btn.disabled = false;
-              btn.textContent = hasDriveTok ? 'Sync Now' : 'Connect Google Drive Sync';
-            }
-          });
-
-          document.getElementById('googleVaultProfileForm')?.addEventListener('submit', async e => {
-            e.preventDefault();
-            const saveBtn = document.getElementById('saveGoogleVaultProfileBtn');
-            const statusEl = document.getElementById('vaultProfileStatus');
-            const profileOverride = {
-              name: document.getElementById('vaultName')?.value.trim() || displayName,
-              phone: document.getElementById('vaultPhone')?.value.trim() || '',
-              email: emailVal,
-              preferredBranch: document.getElementById('vaultBranch')?.value || '',
-              defaultGuests: Number(document.getElementById('vaultGuests')?.value || 2) || 2,
-              defaultEta: document.getElementById('vaultEta')?.value || '14:00',
-              specialRequests: document.getElementById('vaultRequests')?.value.trim() || '',
-            };
-            saveBtn.disabled = true;
-            saveBtn.textContent = 'Saving...';
-            window.IlongostanPass?.saveGuestPrefill?.({ ...profileOverride, source: isGoogleUser ? 'google_vault' : 'device' });
-
-            let activeTok = window.IlongostanGoogleVault?.getAccessToken?.() || '';
-            if (isGoogleUser && activeTok && window.IlongostanGoogleVault) {
-              const res = await window.IlongostanGoogleVault.syncWithGoogleAccount({
-                accessToken: activeTok,
-                guest: data.guest,
-                profileOverride,
-                forcePush: true,
-              });
-              if (res?.ok) {
-                if (statusEl) statusEl.innerHTML = '<span style="color:#6ee7b7;">✓ Saved directly in your Google Account (zero DB writes)</span>';
-                saveBtn.disabled = false;
-                saveBtn.textContent = 'Save Details to My Google Account';
-                initNavbarGuestPill();
-                return;
-              }
-            }
-            if (isGoogleUser && fbCfg) {
-              try {
-                const res = await triggerGoogleDriveReconnect(profileOverride);
-                if (res?.ok) {
-                  if (statusEl) statusEl.innerHTML = '<span style="color:#6ee7b7;">✓ Saved directly in your Google Account</span>';
-                  await refreshSession();
-                  return;
-                }
-              } catch {}
-            }
-            if (statusEl) {
-              statusEl.innerHTML = isGoogleUser
-                ? '<span style="color:var(--gold-light);">Saved on device — click "Connect Google Drive Sync" above to push to your Google Account.</span>'
-                : '<span style="color:#6ee7b7;">✓ Saved on this device for instant booking prefill</span>';
-            }
-            saveBtn.disabled = false;
-            saveBtn.textContent = isGoogleUser ? 'Save Details to My Google Account' : 'Save Details on This Device';
-            initNavbarGuestPill();
-          });
-
-          document.getElementById('linkDevicePassesBtn')?.addEventListener('click', async e => {
-            e.currentTarget.disabled = true;
-            e.currentTarget.textContent = 'Linking...';
-            for (const p of unlinked) {
-              await fetch('/api/guest/link-pass', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ bookingRef: p.bookingRef, contact: p.guestPhone || p.guestEmail }),
-              }).catch(() => {});
-            }
-            invalidateGuestSession();
-            refreshSession();
-          });
-
-          if (!data.bookings?.length) {
-            bookingsListEl.innerHTML = `<p style="color:var(--white-muted);">No reservations linked to this session yet. Any booking you make across Dodoma, Mbeya, or Dar es Salaam while signed in — or with matching Gmail/phone — appears here automatically (and your saved passes roam via your Google Account).</p>`;
-          } else {
-            bookingsListEl.innerHTML = data.bookings.map(b => renderBookingCard(b)).join('');
-            wireCardActions(bookingsListEl, data.bookings, () => runCrossPanelSync('account').then(refreshSession));
-          }
-          initNavbarGuestPill();
-        } else {
-          renderAuthForms();
-          bookingsListEl.innerHTML = `<p style="color:var(--white-muted);">Sign in above with Gmail / Google to store your profile &amp; preferences directly inside your own Google account (zero database strain) and auto-fill bookings anywhere — or use Quick Booking Lookup / Device Passes above without any account.</p>`;
-          initNavbarGuestPill();
-        }
-      } catch {
-        renderAuthForms();
-      }
-    }
-
-    function renderAuthForms() {
-      authBox.innerHTML = `
-        <div class="hub-device-badge">✓ Optional • Zero-DB Profile Storage in Your Google Account</div>
-        ${fbCfg ? `
-          <button type="button" id="firebaseGoogleSignInBtn" class="btn-google-signin">
-            <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true">
-              <path fill="#4285F4" d="M23.745 12.27c0-.79-.07-1.54-.19-2.27H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-8.97z"/>
-              <path fill="#34A853" d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24z"/>
-              <path fill="#FBBC05" d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14z"/>
-              <path fill="#EA4335" d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96z"/>
-            </svg>
-            <span id="googleBtnLabel">Continue with Gmail / Google</span>
-          </button>
-          <p style="font-size:0.74rem;color:var(--white-muted);text-align:center;margin:2px 0 10px;">
-            Saves your contact details &amp; passes privately in your Google account so our servers store zero personal profile data.
-          </p>
-          <div class="hub-divider">or sign in with email</div>
-        ` : ''}
-        <div style="display:flex;gap:10px;margin-bottom:14px;">
-          <button type="button" id="tabLogin" class="room-chip selected" style="padding:7px 14px;font-size:0.8rem;">Sign In</button>
-          <button type="button" id="tabRegister" class="room-chip" style="padding:7px 14px;font-size:0.8rem;">Create Account</button>
-        </div>
-        <form id="portalAuthForm" class="ilo-form-grid">
-          <div class="ilo-form-group full" id="regNameGroup" style="display:none;">
-            <label for="authName">Full Name</label>
-            <input id="authName" type="text" placeholder="Your full name" />
-          </div>
-          <div class="ilo-form-group" id="regPhoneGroup" style="display:none;">
-            <label for="authPhone">Phone</label>
-            <input id="authPhone" type="tel" placeholder="0744 306 626" />
-          </div>
-          <div class="ilo-form-group full" id="authEmailGroup">
-            <label for="authEmail">Gmail or Email Address</label>
-            <input id="authEmail" type="email" required placeholder="yourname@gmail.com" />
-          </div>
-          <div class="ilo-form-group full">
-            <label for="authPassword">Password</label>
-            <input id="authPassword" type="password" required minlength="6" placeholder="Minimum 6 characters" />
-          </div>
-          <div class="ilo-form-group full">
-            <button type="submit" id="authSubmitBtn" class="btn btn-primary" style="width:100%;justify-content:center;">Sign In &amp; Remember Device</button>
-          </div>
-        </form>
-        <div id="portalAuthError"></div>
-      `;
-
-      let mode = 'login';
-      const tabLogin = document.getElementById('tabLogin');
-      const tabReg = document.getElementById('tabRegister');
-      const nameGrp = document.getElementById('regNameGroup');
-      const phoneGrp = document.getElementById('regPhoneGroup');
-      const emailGrp = document.getElementById('authEmailGroup');
-      const submitBtn = document.getElementById('authSubmitBtn');
-
-      tabLogin.addEventListener('click', () => {
-        mode = 'login';
-        tabLogin.classList.add('selected');
-        tabReg.classList.remove('selected');
-        nameGrp.style.display = 'none';
-        phoneGrp.style.display = 'none';
-        emailGrp.className = 'ilo-form-group full';
-        submitBtn.textContent = 'Sign In & Remember Device';
-      });
-      tabReg.addEventListener('click', () => {
-        mode = 'register';
-        tabReg.classList.add('selected');
-        tabLogin.classList.remove('selected');
-        nameGrp.style.display = 'flex';
-        phoneGrp.style.display = 'flex';
-        emailGrp.className = 'ilo-form-group';
-        submitBtn.textContent = 'Create Free Guest Hub Account';
-      });
-
-      document.getElementById('portalAuthForm').addEventListener('submit', async e => {
-        e.preventDefault();
-        const errEl = document.getElementById('portalAuthError');
-        errEl.innerHTML = '';
-        const endpoint = mode === 'register' ? '/api/guest/auth/register' : '/api/guest/auth/login';
-        const body = {
-          email: document.getElementById('authEmail').value.trim(),
-          password: document.getElementById('authPassword').value,
-          ...(mode === 'register' ? {
-            displayName: document.getElementById('authName').value.trim(),
-            phone: document.getElementById('authPhone').value.trim(),
-          } : {}),
-        };
-        try {
-          const res = await fetch(endpoint, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(body),
-          });
-          const data = await res.json();
-          if (!res.ok) throw new Error(data?.error || 'Authentication failed');
-          invalidateGuestSession();
-          refreshSession();
-        } catch (err) {
-          errEl.innerHTML = `<div class="ilo-alert error">${escapeHtml(err.message)}</div>`;
-        }
-      });
-
-      const googleBtn = document.getElementById('firebaseGoogleSignInBtn');
-      const googleBtnLabel = document.getElementById('googleBtnLabel');
-      if (googleBtn && fbCfg) {
-        googleBtn.addEventListener('click', async () => {
-          const errEl = document.getElementById('portalAuthError');
-          errEl.innerHTML = '';
-          googleBtn.disabled = true;
-          if (googleBtnLabel) googleBtnLabel.textContent = 'Connecting to Google...';
-          try {
-            const { auth, authMod } = await getFirebaseClient();
-            const provider = buildGoogleProvider(authMod, '', false);
-            const cred = await authMod.signInWithPopup(auth, provider);
-            await completeFirebaseCredential(cred, authMod, { expectDriveScope: false });
-            renderDevicePasses();
-            await refreshSession();
-          } catch (err) {
-            const msg = String(err?.code || err?.message || '');
-            if (msg.includes('popup-blocked')) {
-              try {
-                const { auth, authMod } = await getFirebaseClient();
-                if (googleBtnLabel) googleBtnLabel.textContent = 'Redirecting to Google...';
-                await authMod.signInWithRedirect(auth, buildGoogleProvider(authMod, '', false));
-                return;
-              } catch {}
-            }
-            const isProviderPending = msg.includes('operation-not-allowed') || msg.includes('configuration-not-found') || msg.includes('admin-restricted-operation');
-            const friendly = msg.includes('popup-closed-by-user')
-              ? 'Google sign-in popup was closed before completing.'
-              : isProviderPending
-                ? 'One-click Google popup is awaiting provider activation in Firebase Console. Sign in or create a free Hub account below.'
-                : (err?.message || 'Google sign-in unavailable.');
-            errEl.innerHTML = `<div class="ilo-alert ${isProviderPending ? 'success' : 'error'}" style="color:${isProviderPending ? 'var(--gold-light)' : '#fecdd3'};">${escapeHtml(friendly)}</div>`;
-            googleBtn.disabled = false;
-            if (googleBtnLabel) googleBtnLabel.textContent = 'Continue with Gmail / Google';
-          }
-        });
-      }
-    }
-
-    if (fbCfg) {
-      try {
-        const { auth, authMod } = await getFirebaseClient();
-        const redirCred = await authMod.getRedirectResult(auth);
-        if (redirCred?.user) {
-          await completeFirebaseCredential(redirCred, authMod);
-        }
-      } catch {}
-    }
-
-    renderDevicePasses();
-    refreshSession();
-  }
-
   document.addEventListener('DOMContentLoaded', () => {
     initNavbarGuestPill();
     window.addEventListener('ilongostan:passes-changed', () => initNavbarGuestPill(false));
     window.addEventListener('ilongostan:vault-synced', () => initNavbarGuestPill(false));
+    window.addEventListener('ilongostan:profile-changed', () => initNavbarGuestPill(false));
     initHomeAvailability();
     initBranchAvailabilityWidget();
-    initGuestPortal();
   });
 })();

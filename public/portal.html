@@ -3,17 +3,17 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta name="description" content="ILONGOSTAN LODGE Guest Hub — Access your Digital QR Check-In Pass without an account, look up reservations, or use the optional Zero-DB Gmail Returning-Guest Hub.">
+  <meta name="description" content="ILONGOSTAN LODGE Guest Account &amp; Express Check-In Hub — Manage bookings, complete pre-arrival check-in, access Digital QR Passes &amp; Folios, save stay preferences, and book faster across Dodoma, Mbeya, and Dar es Salaam.">
   <meta name="theme-color" content="#07070d">
   <link rel="canonical" href="https://ilongostan-lodge-web.ilongostanlodge.workers.dev/portal">
-  <meta property="og:title" content="My Bookings, QR Passes &amp; Guest Hub — ILONGOSTAN LODGE">
-  <meta property="og:description" content="Retrieve your QR Check-In Pass without an account or sign in via Gmail / Google to sync your profile and saved passes privately in your own Google account.">
+  <meta property="og:title" content="Guest Account, Express Check-In &amp; QR Passes — ILONGOSTAN LODGE">
+  <meta property="og:description" content="Manage your reservations, complete Express Pre-Check-In, print folios &amp; QR passes, or look up any booking without an account.">
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://ilongostan-lodge-web.ilongostanlodge.workers.dev/portal">
   <meta property="og:image" content="https://ilongostan-lodge-web.ilongostanlodge.workers.dev/media/tour/IMG-20260330-WA0016.webp">
-  <title>My Bookings, QR Passes &amp; Guest Hub — ILONGOSTAN LODGE</title>
-  <link rel="stylesheet" href="/assets/css/style.css?v=4.3">
-  <link rel="stylesheet" href="/assets/css/booking.css?v=4.3">
+  <title>Guest Account, Express Check-In &amp; QR Passes — ILONGOSTAN LODGE</title>
+  <link rel="stylesheet" href="/assets/css/style.css?v=5.0">
+  <link rel="stylesheet" href="/assets/css/booking.css?v=5.0">
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🏨</text></svg>">
 </head>
 <body>
@@ -36,50 +36,49 @@
     </div>
   </nav>
 
-  <section class="portal-hero">
+  <section class="portal-hero" id="portalHeroSection">
     <div class="container">
-      <div class="section-tag">Guest Hub &amp; Express Check-In</div>
-      <h1 class="section-title" style="text-align:left;margin-bottom:10px;">Digital Passes &amp; <span class="highlight">Reservations</span></h1>
+      <div class="section-tag">Guest Account &amp; Express Check-In</div>
+      <h1 class="section-title" style="text-align:left;margin-bottom:10px;">Your Stay <span class="highlight">Command Center</span></h1>
       <p style="color:var(--white-muted);max-width:780px;">
-        <strong>No account is required to book or check in</strong> — retrieve your QR Check-In Pass below anytime. Returning guests can sign in with <strong>Gmail / Google</strong> so your name, phone, branch preference &amp; saved passes live privately inside your own Google account (zero server profile storage) and pull back automatically whenever you log in.
+        <strong>No account is required to book or check in</strong> — retrieve your QR Check-In Pass below anytime. Sign in with <strong>Gmail / Google</strong> to unlock your personal hotel account: Express Pre-Check-In, Digital Registration Cards, saved room preferences, 1-click rebooking, and private Zero-DB Google Drive sync.
       </p>
     </div>
   </section>
 
-  <section class="section" id="guestPortalApp" style="padding-top:20px;">
+  <section class="section" id="guestPortalApp" style="padding-top:24px;">
     <div class="container">
-      <div id="portalDevicePassesSection" style="display:none;"></div>
+      <div id="portalDashboardView" class="portal-dashboard-wrap" style="display:none;"></div>
 
-      <div class="portal-grid">
-        <div class="portal-card" style="margin-bottom:0;">
-          <div style="font-size:0.75rem;color:var(--gold);text-transform:uppercase;letter-spacing:1.8px;margin-bottom:6px;">No Account Needed • Instant QR Pass</div>
-          <h2 style="font-family:var(--font-heading);font-size:1.5rem;margin-bottom:16px;">Quick Booking Lookup</h2>
-          <form id="portalLookupForm" class="ilo-form-grid">
-            <div class="ilo-form-group full">
-              <label for="lookupRef">Booking Reference *</label>
-              <input id="lookupRef" type="text" required placeholder="e.g. ILO-DOD-20261201-A1B2C3">
-            </div>
-            <div class="ilo-form-group full">
-              <label for="lookupContact">Phone or Email Used When Booking *</label>
-              <input id="lookupContact" type="text" required placeholder="e.g. 0744306626 or guest@gmail.com">
-            </div>
-            <div class="ilo-form-group full">
-              <button type="submit" class="btn btn-primary" style="width:100%;justify-content:center;">Find Reservation &amp; QR Pass &rarr;</button>
-            </div>
-          </form>
-          <div id="portalLookupResult"></div>
+      <div id="portalSignedOutView">
+        <div id="portalDevicePassesSection" style="display:none;"></div>
+
+        <div class="portal-grid">
+          <div class="portal-card" style="margin-bottom:0;">
+            <div style="font-size:0.75rem;color:var(--gold);text-transform:uppercase;letter-spacing:1.8px;margin-bottom:6px;">No Account Needed • Instant QR Pass</div>
+            <h2 style="font-family:var(--font-heading);font-size:1.5rem;margin-bottom:16px;">Quick Booking Lookup</h2>
+            <form id="portalLookupForm" class="ilo-form-grid">
+              <div class="ilo-form-group full">
+                <label for="lookupRef">Booking Reference *</label>
+                <input id="lookupRef" type="text" required placeholder="e.g. ILO-DOD-20261201-A1B2C3">
+              </div>
+              <div class="ilo-form-group full">
+                <label for="lookupContact">Phone or Email Used When Booking *</label>
+                <input id="lookupContact" type="text" required placeholder="e.g. 0744306626 or guest@gmail.com">
+              </div>
+              <div class="ilo-form-group full">
+                <button type="submit" class="btn btn-primary" style="width:100%;justify-content:center;">Find Reservation &amp; QR Pass &rarr;</button>
+              </div>
+            </form>
+            <div id="portalLookupResult"></div>
+          </div>
+
+          <div class="portal-card" id="guest-hub" style="margin-bottom:0;">
+            <div style="font-size:0.75rem;color:var(--gold);text-transform:uppercase;letter-spacing:1.8px;margin-bottom:6px;">Returning Guest Account</div>
+            <h2 style="font-family:var(--font-heading);font-size:1.5rem;margin-bottom:12px;">Sign In Via Gmail or Email</h2>
+            <div id="portalAuthBox"></div>
+          </div>
         </div>
-
-        <div class="portal-card" id="guest-hub" style="margin-bottom:0;">
-          <div style="font-size:0.75rem;color:var(--gold);text-transform:uppercase;letter-spacing:1.8px;margin-bottom:6px;">Optional Returning Guest Hub</div>
-          <h2 style="font-family:var(--font-heading);font-size:1.5rem;margin-bottom:12px;">Sign In Via Gmail or Email</h2>
-          <div id="portalAuthBox"></div>
-        </div>
-      </div>
-
-      <div class="portal-card">
-        <h3 style="font-family:var(--font-heading);font-size:1.4rem;margin-bottom:16px;">Your Stays Across Dodoma, Mbeya &amp; Dar es Salaam</h3>
-        <div id="portalBookingsList"></div>
       </div>
     </div>
   </section>
@@ -99,11 +98,12 @@
   </footer>
 
   <button class="back-to-top" id="backToTop" aria-label="Back to top">&uarr;</button>
-  <script src="/assets/js/firebase-guest-config.js?v=4.3"></script>
-  <script src="/assets/js/qrcode.min.js?v=4.3"></script>
-  <script src="/assets/js/qr-pass.js?v=4.3"></script>
-  <script src="/assets/js/google-vault.js?v=4.3"></script>
-  <script src="/assets/js/booking-engine.js?v=4.3"></script>
-  <script src="/assets/js/site.js?v=4.3"></script>
+  <script src="/assets/js/firebase-guest-config.js?v=5.0"></script>
+  <script src="/assets/js/qrcode.min.js?v=5.0"></script>
+  <script src="/assets/js/qr-pass.js?v=5.0"></script>
+  <script src="/assets/js/google-vault.js?v=5.0"></script>
+  <script src="/assets/js/booking-engine.js?v=5.0"></script>
+  <script src="/assets/js/guest-portal.js?v=5.0"></script>
+  <script src="/assets/js/site.js?v=5.0"></script>
 </body>
 </html>
