@@ -10,6 +10,7 @@ import {
   todayEatIso,
   hotelBusinessDayEatIso,
   getHotelBusinessDayInfo,
+  getBookingLateNightInfo,
   STANDARD_CHECK_IN_TIME,
   addDaysIso,
   expandStayDates,
@@ -451,6 +452,11 @@ function formatBookingRecord(r) {
     createdAt: r.created_at,
     updatedAt: r.updated_at || r.created_at,
     cancelledAt: r.cancelled_at || null,
+    lateNightNotice: getBookingLateNightInfo({
+      createdAt: r.created_at,
+      checkInDate: r.check_in_date,
+      checkOutDate: r.check_out_date,
+    }),
   };
 }
 
@@ -791,12 +797,24 @@ export function createWebsiteWorker({ rawFetch = fetch, nowFn = () => Date.now()
         const slug = availMatch[1].toLowerCase();
         const nowMs = nowFn();
         const businessDayInfo = getHotelBusinessDayInfo(nowMs);
-        const checkIn = url.searchParams.get('checkIn') || businessDayInfo.businessDay;
-        const checkOut = url.searchParams.get('checkOut') || addDaysIso(checkIn, 1);
+        const minCheckIn = businessDayInfo.businessDay;
+        const rawCheckIn = clip(url.searchParams.get('checkIn') || '', 20);
+        const rawCheckOut = clip(url.searchParams.get('checkOut') || '', 20);
+        let checkIn = rawCheckIn || minCheckIn;
+        let checkOut = rawCheckOut;
+        let clampedFromPastDate = false;
+        if (rawCheckIn && rawCheckIn < minCheckIn) {
+          const requestedNights = Math.max(1, expandStayDates(rawCheckIn, rawCheckOut, 60).length || 1);
+          checkIn = minCheckIn;
+          checkOut = addDaysIso(minCheckIn, requestedNights);
+          clampedFromPastDate = true;
+        } else if (!checkOut || checkOut <= checkIn) {
+          checkOut = addDaysIso(checkIn, 1);
+        }
         try {
           const data = await withD1Retry(() => queryHotelAvailability(env.DB, SLUG_TO_LODGE[slug] || slug, checkIn, checkOut, nowMs));
           if (!data) return jsonRes({ code: 'HOTEL_NOT_FOUND', error: 'Hotel branch not found' }, 404);
-          return jsonRes({ ok: true, ...data });
+          return jsonRes({ ok: true, clampedFromPastDate, ...data });
         } catch (err) {
           return jsonRes(
             { code: err?.code || 'SERVICE_UNAVAILABLE', error: err?.message || 'Temporary availability lookup error' },
@@ -1015,7 +1033,7 @@ export function createWebsiteWorker({ rawFetch = fetch, nowFn = () => Date.now()
           ? fallbackTierRow
           : await withD1Retry(() => env.DB.prepare('SELECT name FROM room_types WHERE id = ? LIMIT 1').bind(finalTierId).first());
         const finalTierName = finalTierRow?.name || '';
-        const nowIso = new Date().toISOString();
+        const nowIso = new Date(nowMs).toISOString();
         const bookingId = `wb_${crypto.randomUUID()}`;
 
         const stmts = [
@@ -1166,6 +1184,11 @@ export function createWebsiteWorker({ rawFetch = fetch, nowFn = () => Date.now()
           pmsSyncStatus: 'LOCKED',
           createdAt: nowIso,
           updatedAt: nowIso,
+          lateNightNotice: getBookingLateNightInfo({
+            createdAt: nowIso,
+            checkInDate,
+            checkOutDate,
+          }),
         };
 
         const publicOrigin = getSafePublicOrigin(url, env);

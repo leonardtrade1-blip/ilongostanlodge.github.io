@@ -30,9 +30,13 @@ jobs:
           test -f public/_headers
           test -f public/favicon.ico
           test -f public/favicon.svg
+          test -f public/favicon-16x16.png
+          test -f public/favicon-32x32.png
           test -f public/favicon-48x48.png
           test -f public/favicon-96x96.png
+          test -f public/favicon-144x144.png
           test -f public/favicon-192x192.png
+          test -f public/favicon-512x512.png
           test -f public/apple-touch-icon.png
           test -f public/logo.png
           test -f public/site.webmanifest

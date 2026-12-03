@@ -58,6 +58,52 @@ export function getHotelBusinessDayInfo(nowMs = Date.now()) {
   };
 }
 
+/**
+ * Returns situational late-night booking info strictly for bookings created past midnight
+ * (00:00-05:59 EAT before the 06:00 EAT hotel business-day rollover). Returns null otherwise.
+ */
+export function getBookingLateNightInfo(booking) {
+  if (!booking || typeof booking !== 'object') return null;
+  const rawCreated = booking.createdAt ?? booking.created_at ?? '';
+  const createdMs = typeof rawCreated === 'number' ? rawCreated : Date.parse(String(rawCreated || '').trim());
+  if (!Number.isFinite(createdMs)) return null;
+
+  const createdInfo = getHotelBusinessDayInfo(createdMs);
+  if (!createdInfo.isLateNightWindow) return null;
+
+  const checkInDate = String(booking.checkInDate ?? booking.check_in_date ?? '').trim() || createdInfo.businessDay;
+  const checkOutDate = String(booking.checkOutDate ?? booking.check_out_date ?? '').trim() || addDaysIso(checkInDate, 1);
+  const isSameDayImmediate = Boolean(checkInDate && checkInDate === createdInfo.businessDay);
+
+  if (isSameDayImmediate) {
+    return {
+      isLateNightBooking: true,
+      isSameDayImmediate: true,
+      bookedTimeEat: createdInfo.eatTime,
+      businessDay: createdInfo.businessDay,
+      calendarDateEat: createdInfo.calendarDateEat,
+      checkInDate,
+      checkOutDate,
+      title: 'Late-Night Same-Day Booking (until 06:00 EAT)',
+      message: `Bookings made before 06:00 EAT (${createdInfo.eatTime} EAT) count for the ${checkInDate} hotel day with immediate room entry. Check-out stays ${checkOutDate} at 10:00 EAT.`,
+      shortPdfNote: `Booked at ${createdInfo.eatTime} EAT (before 06:00 EAT) for the ${checkInDate} hotel day with immediate room entry. Check-out stays ${checkOutDate} at 10:00 EAT.`,
+    };
+  }
+
+  return {
+    isLateNightBooking: true,
+    isSameDayImmediate: false,
+    bookedTimeEat: createdInfo.eatTime,
+    businessDay: createdInfo.businessDay,
+    calendarDateEat: createdInfo.calendarDateEat,
+    checkInDate,
+    checkOutDate,
+    title: 'Late-Night Booking Info (Booked Past Midnight)',
+    message: `Booked past midnight at ${createdInfo.eatTime} EAT. Standard check-in for ${checkInDate} opens at 13:00 EAT and check-out stays ${checkOutDate} at 10:00 EAT (immediate room entry before 06:00 EAT applies to the ${createdInfo.businessDay} hotel day).`,
+    shortPdfNote: `Booked at ${createdInfo.eatTime} EAT (past midnight). Check-in for ${checkInDate} opens at 13:00 EAT; check-out stays ${checkOutDate} at 10:00 EAT.`,
+  };
+}
+
 async function runBatchWithRetry(db, stmts, attempts = 3) {
   let lastErr;
   for (let i = 0; i < attempts; i++) {

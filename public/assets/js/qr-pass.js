@@ -84,6 +84,55 @@
     return `TZS ${String(safe).replace(/\B(?=(\d{3})+(?!\d))/g, ',')}`;
   }
 
+  function resolveLateNightInfo(booking) {
+    if (!booking || typeof booking !== 'object') return null;
+    if (booking.lateNightNotice !== undefined) {
+      return booking.lateNightNotice || null;
+    }
+    if (typeof window !== 'undefined' && typeof window.IlongostanBooking?.getBookingLateNightInfo === 'function') {
+      return window.IlongostanBooking.getBookingLateNightInfo(booking);
+    }
+    const rawCreated = booking.createdAt ?? booking.created_at ?? '';
+    const createdMs = typeof rawCreated === 'number' ? rawCreated : Date.parse(String(rawCreated || '').trim());
+    if (!Number.isFinite(createdMs)) return null;
+    const eatDate = new Date(createdMs + 3 * 3600_000);
+    const eatHour = eatDate.getUTCHours();
+    if (eatHour >= 6) return null;
+    const eatMinute = eatDate.getUTCMinutes();
+    const eatTime = `${String(eatHour).padStart(2, '0')}:${String(eatMinute).padStart(2, '0')}`;
+    const bDay = new Date(createdMs + (3 - 6) * 3600_000).toISOString().slice(0, 10);
+    const checkInDate = String(booking.checkInDate ?? booking.check_in_date ?? '').trim() || bDay;
+    const nextDt = new Date(`${checkInDate}T12:00:00Z`);
+    nextDt.setUTCDate(nextDt.getUTCDate() + 1);
+    const checkOutDate = String(booking.checkOutDate ?? booking.check_out_date ?? '').trim() || nextDt.toISOString().slice(0, 10);
+    const isSameDayImmediate = Boolean(checkInDate && checkInDate === bDay);
+    return {
+      isLateNightBooking: true,
+      isSameDayImmediate,
+      bookedTimeEat: eatTime,
+      businessDay: bDay,
+      checkInDate,
+      checkOutDate,
+      title: isSameDayImmediate
+        ? 'Late-Night Same-Day Booking (until 06:00 EAT)'
+        : 'Late-Night Booking Info (Booked Past Midnight)',
+      message: isSameDayImmediate
+        ? `Bookings made before 06:00 EAT (${eatTime} EAT) count for the ${checkInDate} hotel day with immediate room entry. Check-out stays ${checkOutDate} at 10:00 EAT.`
+        : `Booked past midnight at ${eatTime} EAT. Standard check-in for ${checkInDate} opens at 13:00 EAT and check-out stays ${checkOutDate} at 10:00 EAT (immediate room entry before 06:00 EAT applies to the ${bDay} hotel day).`,
+    };
+  }
+
+  function buildLateNightConfirmationHtml(booking) {
+    const lateInfo = resolveLateNightInfo(booking);
+    if (!lateInfo || !lateInfo.isLateNightBooking) return '';
+    return `
+      <div class="ilo-late-night-confirm-note" role="note">
+        <strong>${esc(lateInfo.title)}</strong>
+        <span>${esc(lateInfo.message)}</span>
+      </div>
+    `;
+  }
+
   function resolveBranchMeta(b) {
     const slugRaw = String(b?.hotelSlug || b?.slug || '').toLowerCase();
     const idRaw = String(b?.hotelId || b?.id || '').toLowerCase();
@@ -524,12 +573,16 @@
 
     const nowUtc = new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z');
     const dirUrl = getDirectionsUrl(booking);
+    const lateInfo = resolveLateNightInfo(booking);
     const desc = [
       `Booking Reference: ${booking.bookingRef}`,
       `Room: Room ${booking.roomName}${booking.roomFloor ? ` (${booking.roomFloor})` : ''}${booking.roomTypeName ? ` — ${booking.roomTypeName}` : ''}`,
       `Guest: ${booking.guestName || 'Guest'} (${booking.guestPhone || ''})`,
       `Rate Total: ${formatTzs(booking.totalTzs)} (Pay at reception on arrival via Cash / M-Pesa / Yas Mixx / Airtel Money)`,
-      `Check-In From: 13:00 EAT (same-day late entry until 06:00 EAT) | Check-Out By: 10:00 EAT`,
+      lateInfo?.isSameDayImmediate
+        ? `Check-In: Immediate entry before 06:00 EAT (booked at ${lateInfo.bookedTimeEat} EAT) | Check-Out By: 10:00 EAT`
+        : `Check-In From: 13:00 EAT | Check-Out By: 10:00 EAT`,
+      lateInfo ? `Late-Night Notice: ${lateInfo.message}` : '',
       booking.expectedArrivalTime ? `Reported ETA: ${booking.expectedArrivalTime}` : '',
       `Reception 24/7: ${phone}`,
       `Google Maps Directions: ${dirUrl}`,
@@ -656,6 +709,7 @@
       : '';
     const regSigned = Boolean(pre?.houseRulesAccepted && (pre?.signatureText || safeSignatureUrl(pre?.signatureDataUrl)));
     const safeSigImg = safeSignatureUrl(pre?.signatureDataUrl);
+    const lateInfo = resolveLateNightInfo(booking);
     const companyLine = prof?.companyName
       ? `${prof.companyName}${prof.companyTin ? ` (TIN: ${prof.companyTin})` : ''}`
       : '';
@@ -684,8 +738,9 @@
             <table class="ilo-print-table">
               <tr><th>Branch &amp; Address</th><td><strong>${esc(hotelName)}</strong><br>${esc(address)}</td></tr>
               <tr><th>Room Assigned</th><td><strong>Room ${esc(booking.roomName)}</strong>${booking.roomFloor ? ` (${esc(booking.roomFloor)})` : ''}${booking.roomTypeName ? ` — ${esc(booking.roomTypeName)}` : ''}</td></tr>
-              <tr><th>Check-In</th><td>${esc(booking.checkInDate)} (from 13:00 EAT; late entry until 06:00 EAT)</td></tr>
+              <tr><th>Check-In</th><td>${esc(booking.checkInDate)} (${lateInfo?.isSameDayImmediate ? 'immediate entry before 06:00 EAT' : 'from 13:00 EAT'})</td></tr>
               <tr><th>Check-Out</th><td>${esc(booking.checkOutDate)} (by 10:00 EAT) • ${nights} night${nights > 1 ? 's' : ''}</td></tr>
+              ${lateInfo ? `<tr><th>Late-Night Note</th><td>${esc(lateInfo.message)}</td></tr>` : ''}
               <tr><th>Primary Guest</th><td>${esc(booking.guestName || 'Registered Guest')} • ${esc(booking.guestPhone || '')}${booking.guestEmail ? ` • ${esc(booking.guestEmail)}` : ''}</td></tr>
               ${companyLine ? `<tr><th>Corporate / Business</th><td>${esc(companyLine)}</td></tr>` : ''}
               ${nationality || idNumber ? `<tr><th>Identity (Guest Profile)</th><td>${esc([nationality, idType ? `${idType}: ${idNumber}` : idNumber].filter(Boolean).join(' · '))}</td></tr>` : ''}
@@ -901,6 +956,8 @@
     const qrSvg = renderQrSvg(booking, 148);
     const etaDisplay = pre?.eta || booking.expectedArrivalTime || '';
     const notesDisplay = pre?.specialRequests || booking.specialRequests || '';
+    const lateInfo = resolveLateNightInfo(booking);
+    const passCheckInLabel = lateInfo?.isSameDayImmediate ? 'CHECK-IN (IMMEDIATE · BEFORE 06:00 EAT)' : 'CHECK-IN (FROM 13:00 EAT)';
 
     return `
       <div class="ilo-pass-card ${isCancelled ? 'cancelled' : ''}">
@@ -927,7 +984,7 @@
         </div>
 
         <div class="ilo-summary-box" style="margin-bottom:14px;">
-          <div><span class="ilo-meta-k">CHECK-IN (FROM 13:00 EAT)</span><strong>${esc(booking.checkInDate)}</strong></div>
+          <div><span class="ilo-meta-k">${passCheckInLabel}</span><strong>${esc(booking.checkInDate)}</strong></div>
           <div><span class="ilo-meta-k">CHECK-OUT (BY 10:00 EAT)</span><strong>${esc(booking.checkOutDate)}</strong> (${nights} night${nights > 1 ? 's' : ''})</div>
           <div><span class="ilo-meta-k">GUEST DETAILS</span><strong>${esc(booking.guestName || 'Guest')}</strong><br><small style="color:var(--white-muted);">${esc(booking.guestPhone || '')}</small></div>
           <div><span class="ilo-meta-k">ITEMIZED TOTAL</span><strong style="color:var(--gold-light);font-size:1.06rem;">${formatTzs(booking.totalTzs)}</strong><br><small style="color:var(--white-muted);">${nights} &times; ${formatTzs(nightly)} / night</small></div>
@@ -935,6 +992,7 @@
           <div><span class="ilo-meta-k">SETTLEMENT AT ARRIVAL</span><strong style="color:#6ee7b7;">TZS 0 Deposit Online</strong><br><small style="color:var(--white-muted);">Pay Cash / M-Pesa / Yas Mixx / Airtel</small></div>
         </div>
 
+        ${buildLateNightConfirmationHtml(booking)}
         ${notesDisplay ? `<div class="ilo-pass-notes"><strong>Preferences &amp; Notes:</strong> ${esc(notesDisplay)}</div>` : ''}
 
         <div class="ilo-pass-actions">
@@ -1004,6 +1062,8 @@
     const safeFileRef = ref.replace(/[^A-Za-z0-9_-]/g, '') || 'pass';
     const filename = `Ilongostan-${safeFileRef}.pdf`;
     const directUrl = getBookingPdfDownloadUrl(booking);
+    const lateInfo = resolveLateNightInfo(booking);
+    const guestCheckInLabel = lateInfo?.isSameDayImmediate ? 'CHECK-IN (IMMEDIATE · BEFORE 06:00 EAT)' : 'CHECK-IN (FROM 13:00 EAT)';
 
     return `
       <div class="ilo-guest-confirm-card">
@@ -1038,11 +1098,13 @@
         <div class="ilo-summary-box" style="margin-bottom:14px;">
           <div><span class="ilo-meta-k">PROPERTY &amp; ROOM</span><strong>${esc(hotelName)}</strong><br><small style="color:var(--white-muted);">Room ${esc(booking.roomName)}${booking.roomTypeName ? ` · ${esc(booking.roomTypeName)}` : ''}</small></div>
           <div><span class="ilo-meta-k">GUEST</span><strong>${esc(booking.guestName || '')}</strong><br><small style="color:var(--white-muted);">${esc(booking.guestPhone || '')}</small></div>
-          <div><span class="ilo-meta-k">CHECK-IN (FROM 13:00 EAT)</span><strong>${esc(booking.checkInDate)}</strong></div>
+          <div><span class="ilo-meta-k">${guestCheckInLabel}</span><strong>${esc(booking.checkInDate)}</strong></div>
           <div><span class="ilo-meta-k">CHECK-OUT (BY 10:00 EAT)</span><strong>${esc(booking.checkOutDate)}</strong> (${nights} night${nights > 1 ? 's' : ''})</div>
           ${booking.expectedArrivalTime ? `<div><span class="ilo-meta-k">EXPECTED ARRIVAL</span><strong>${esc(booking.expectedArrivalTime)} EAT</strong></div>` : ''}
           <div><span class="ilo-meta-k">TOTAL DUE AT RECEPTION</span><strong style="color:var(--gold-light);font-size:1.05rem;">${formatTzs(booking.totalTzs)}</strong><br><small style="color:var(--white-muted);">${nights} &times; ${formatTzs(nightly)} · TZS 0 online</small></div>
         </div>
+
+        ${buildLateNightConfirmationHtml(booking)}
 
         <div class="ilo-guest-confirm-foot">
           <button type="button" class="btn btn-outline" data-guest-done style="width:100%;justify-content:center;">Done</button>
@@ -1112,6 +1174,8 @@
     BRANCH_META,
     esc,
     formatTzs,
+    resolveLateNightInfo,
+    buildLateNightConfirmationHtml,
     safeSignatureUrl,
     resolveBranchMeta,
     getDirectionsUrl,

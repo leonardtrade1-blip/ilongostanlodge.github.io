@@ -466,10 +466,14 @@ async function dispatchWithFailover(env, providers, messageOpts, rawFetch = fetc
 
 export function buildGuestBookingEmailText(booking, hotel = null, publicOrigin = 'https://ilongostan.com') {
   const b = normalizePdfBooking(booking, hotel);
+  const lateInfo = b.lateNightNotice && b.lateNightNotice.isLateNightBooking ? b.lateNightNotice : null;
   const origin = String(publicOrigin || 'https://ilongostan.com').replace(/\/+$/, '');
   const mapsUrl = `https://www.google.com/maps/dir/?api=1&destination=${b.lat},${b.lng}`;
   const portalUrl = `${origin}/portal?ref=${encodeURIComponent(b.bookingRef)}`;
   const totalStr = `TZS ${Math.round(b.totalTzs).toLocaleString('en-US')}`;
+  const checkInDesc = lateInfo?.isSameDayImmediate
+    ? `${b.checkInDate} (immediate entry before 06:00 EAT; booked at ${lateInfo.bookedTimeEat} EAT)`
+    : `${b.checkInDate} (from 13:00 EAT)`;
 
   return [
     `ILONGOSTAN LODGE - OFFICIAL BOOKING CONFIRMATION, QR PASS & RECEIPT`,
@@ -484,10 +488,11 @@ export function buildGuestBookingEmailText(booking, hotel = null, publicOrigin =
     `Reservation ID    : ${b.pmsBookingId}`,
     `Branch            : ${b.hotelName} (${b.hotelAddress})`,
     `Assigned Room     : Room ${b.roomName}${b.roomFloor ? ` (${b.roomFloor})` : ''}${b.roomTypeName ? ` - ${b.roomTypeName}` : ''}`,
-    `Check-In          : ${b.checkInDate} (from 13:00 EAT; same-day late entry until 06:00 EAT next morning)`,
+    `Check-In          : ${checkInDesc}`,
     `Check-Out         : ${b.checkOutDate} (by 10:00 EAT) - ${b.nights} night(s)`,
     b.expectedArrivalTime ? `Expected Arrival  : ${b.expectedArrivalTime} EAT` : '',
     `Total Due Arrival : ${totalStr} (TZS 0 Paid Online - Pay Cash / M-Pesa / Yas Mixx / Airtel Money at Reception)`,
+    lateInfo ? `Late-Night Notice : ${lateInfo.message}` : '',
     ``,
     `QUICK LINKS`,
     `-----------`,
@@ -501,12 +506,16 @@ export function buildGuestBookingEmailText(booking, hotel = null, publicOrigin =
 
 export function buildGuestBookingEmailHtml(booking, hotel = null, publicOrigin = 'https://ilongostan.com') {
   const b = normalizePdfBooking(booking, hotel);
+  const lateInfo = b.lateNightNotice && b.lateNightNotice.isLateNightBooking ? b.lateNightNotice : null;
   const origin = String(publicOrigin || 'https://ilongostan.com').replace(/\/+$/, '');
   const mapsUrl = `https://www.google.com/maps/dir/?api=1&destination=${b.lat},${b.lng}`;
   const portalUrl = `${origin}/portal?ref=${encodeURIComponent(b.bookingRef)}`;
   const totalStr = `TZS ${Math.round(b.totalTzs).toLocaleString('en-US')}`;
   const nightlyStr = `TZS ${Math.round(b.pricePerNightTzs).toLocaleString('en-US')}`;
   const isCancelled = b.status === 'cancelled';
+  const checkInPolicyHtml = lateInfo?.isSameDayImmediate
+    ? `<span style="color:#8a6a28;">(immediate entry before 06:00 EAT)</span>`
+    : `<span style="color:#64748b;">(from 13:00 EAT)</span>`;
 
   return `<!DOCTYPE html>
 <html lang="en">
@@ -568,7 +577,7 @@ export function buildGuestBookingEmailHtml(booking, hotel = null, publicOrigin =
                       </tr>
                       <tr>
                         <td class="ilo-kv-label" style="width:98px;white-space:nowrap;color:#64748b;font-size:12px;font-weight:600;padding:8px 12px 8px 0;vertical-align:top;border-bottom:1px solid #f1e8d4;">Check-In</td>
-                        <td class="ilo-kv-val" style="padding:8px 0;line-height:1.45;text-align:left;vertical-align:top;border-bottom:1px solid #f1e8d4;"><strong>${htmlEsc(b.checkInDate)}</strong> <span style="color:#64748b;">(from 13:00 EAT &middot; late entry until 06:00 EAT)</span></td>
+                        <td class="ilo-kv-val" style="padding:8px 0;line-height:1.45;text-align:left;vertical-align:top;border-bottom:1px solid #f1e8d4;"><strong>${htmlEsc(b.checkInDate)}</strong> ${checkInPolicyHtml}</td>
                       </tr>
                       <tr>
                         <td class="ilo-kv-label" style="width:98px;white-space:nowrap;color:#64748b;font-size:12px;font-weight:600;padding:8px 12px 8px 0;vertical-align:top;border-bottom:1px solid #f1e8d4;">Check-Out</td>
@@ -590,6 +599,12 @@ export function buildGuestBookingEmailHtml(booking, hotel = null, publicOrigin =
                   </td>
                 </tr>
               </table>
+
+              ${lateInfo ? `
+              <div style="background:#fffbeb;border:1px solid #e7d9b8;border-radius:10px;padding:12px 14px;margin-bottom:18px;font-size:13px;line-height:1.5;color:#78350f;">
+                <strong>${htmlEsc(lateInfo.title)}:</strong> ${htmlEsc(lateInfo.message)}
+              </div>
+              ` : ''}
 
               <div style="background:#ecfdf5;border:1px solid #a7f3d0;border-radius:10px;padding:12px 14px;margin-bottom:18px;font-size:13px;line-height:1.5;color:#065f46;">
                 <strong>Express Front-Desk Check-In:</strong> Present the attached PDF QR code (or reference <strong>${htmlEsc(b.bookingRef)}</strong>) at our 24/7 reception desk. Settle on arrival via Cash (TZS), M-Pesa, Yas Mixx, or Airtel Money.

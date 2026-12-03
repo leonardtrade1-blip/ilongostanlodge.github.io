@@ -771,8 +771,11 @@ test('PRR Gate 7: Chaos drills — PMS 503 preserves read availability, SQLITE_B
 test('SEO Launch Gate: Favicons, Web Manifest, Schema.org JSON-LD, IndexNow key & Image Sitemap hold', async t => {
   const { worker, env, ctx } = makeEnv(t);
   const pngAssets = [
+    'public/favicon-16x16.png',
+    'public/favicon-32x32.png',
     'public/favicon-48x48.png',
     'public/favicon-96x96.png',
+    'public/favicon-144x144.png',
     'public/favicon-192x192.png',
     'public/favicon-512x512.png',
     'public/apple-touch-icon.png',
@@ -800,6 +803,7 @@ test('SEO Launch Gate: Favicons, Web Manifest, Schema.org JSON-LD, IndexNow key 
 
   const faviconSvg = fs.readFileSync(path.join(ROOT, 'public/favicon.svg'), 'utf8');
   assert.equal(faviconSvg.includes('>IL<'), false, 'public/favicon.svg still contains placeholder IL text');
+  assert.match(faviconSvg, /xlink:href="data:image\/png;base64,/, 'public/favicon.svg missing xlink:href compatibility');
 
   const indexHtml = fs.readFileSync(path.join(ROOT, 'public/index.html'), 'utf8');
   assert.match(indexHtml, /<title>ILONGOSTAN LODGE<\/title>/);
@@ -810,24 +814,35 @@ test('SEO Launch Gate: Favicons, Web Manifest, Schema.org JSON-LD, IndexNow key 
   const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'public/site.webmanifest'), 'utf8'));
   assert.equal(manifest.name, 'ILONGOSTAN LODGE');
   assert.ok(Array.isArray(manifest.icons) && manifest.icons.length >= 2);
+  assert.ok(manifest.icons.some(i => String(i.src || '').includes('?v=2')), 'site.webmanifest missing cache-busted ?v=2 icon paths');
 
   const keyFileText = fs.readFileSync(path.join(ROOT, 'public/c94b146f417b3a9d7533a93d31ec346c.txt'), 'utf8').trim();
   assert.equal(keyFileText, 'c94b146f417b3a9d7533a93d31ec346c');
 
   for (const page of ['index.html', 'dodoma.html', 'mbeya.html', 'dar.html', 'portal.html', 'privacy.html', '404.html']) {
     const html = fs.readFileSync(path.join(ROOT, 'public', page), 'utf8');
-    assert.match(html, /href="\/favicon\.ico"/, `${page} missing favicon.ico link`);
-    assert.match(html, /href="\/favicon-48x48\.png"/, `${page} missing favicon-48x48.png link`);
-    assert.match(html, /href="\/favicon-96x96\.png"/, `${page} missing favicon-96x96.png link`);
-    assert.match(html, /href="\/favicon-192x192\.png"/, `${page} missing favicon-192x192.png link`);
-    assert.match(html, /href="\/apple-touch-icon\.png"/, `${page} missing apple-touch-icon.png link`);
-    assert.match(html, /href="\/favicon\.svg"/, `${page} missing favicon.svg link`);
-    assert.match(html, /href="\/site\.webmanifest"/, `${page} missing site.webmanifest link`);
-    assert.match(html, /<div class="nav-logo-icon"><img src="\/favicon-96x96\.png"/, `${page} missing logo img inside .nav-logo-icon`);
+    assert.match(html, /rel="shortcut icon" href="\/favicon\.ico\?v=2"/, `${page} missing shortcut icon link`);
+    assert.match(html, /href="\/favicon\.ico\?v=2"/, `${page} missing favicon.ico?v=2 link`);
+    assert.match(html, /href="\/favicon-16x16\.png\?v=2"/, `${page} missing favicon-16x16.png?v=2 link`);
+    assert.match(html, /href="\/favicon-32x32\.png\?v=2"/, `${page} missing favicon-32x32.png?v=2 link`);
+    assert.match(html, /href="\/favicon-48x48\.png\?v=2"/, `${page} missing favicon-48x48.png?v=2 link`);
+    assert.match(html, /href="\/favicon-96x96\.png\?v=2"/, `${page} missing favicon-96x96.png?v=2 link`);
+    assert.match(html, /href="\/favicon-144x144\.png\?v=2"/, `${page} missing favicon-144x144.png?v=2 link`);
+    assert.match(html, /href="\/favicon-192x192\.png\?v=2"/, `${page} missing favicon-192x192.png?v=2 link`);
+    assert.match(html, /href="\/apple-touch-icon\.png\?v=2"/, `${page} missing apple-touch-icon.png?v=2 link`);
+    assert.match(html, /href="\/favicon\.svg\?v=2"/, `${page} missing favicon.svg?v=2 link`);
+    assert.match(html, /href="\/site\.webmanifest\?v=2"/, `${page} missing site.webmanifest?v=2 link`);
+    assert.match(html, /<div class="nav-logo-icon"><img src="\/favicon-96x96\.png\?v=2"/, `${page} missing bed logo img inside .nav-logo-icon`);
     const matches = [...html.matchAll(/<script\s+type="application\/ld\+json">([\s\S]*?)<\/script>/gi)];
     for (const m of matches) {
       assert.doesNotThrow(() => JSON.parse(m[1]), `Invalid JSON-LD block in ${page}`);
     }
+  }
+
+  for (const legacyPage of ['index.html', 'dodoma.html']) {
+    const legacyHtml = fs.readFileSync(path.join(ROOT, legacyPage), 'utf8');
+    assert.equal(legacyHtml.includes('<div class="nav-logo-icon">IL</div>'), false, `Root ${legacyPage} still contains IL text badge`);
+    assert.match(legacyHtml, /<div class="nav-logo-icon"><img src="\/favicon-96x96\.png\?v=2"/, `Root ${legacyPage} missing bed logo img`);
   }
 
   const smRes = await worker.fetch(new Request('https://ilongostan.com/sitemap.xml'), { ...env, CANONICAL_DOMAIN: 'ilongostan.com' }, ctx);

@@ -63,10 +63,19 @@
     };
   }
 
+  const cutoffReschedulers = new Set();
+
+  function registerCutoffRescheduler(fn) {
+    if (typeof fn === 'function') cutoffReschedulers.add(fn);
+  }
+
   function syncServerClockFromApi(info) {
     const serverMs = Number(info?.serverNowMs);
     if (Number.isFinite(serverMs) && serverMs > 0) {
       serverClockOffsetMs = serverMs - Date.now();
+      cutoffReschedulers.forEach(fn => {
+        try { fn(); } catch {}
+      });
     }
   }
 
@@ -82,30 +91,47 @@
     return Math.max(1000, nextCutoffEatMs - eatMs);
   }
 
-  function buildLateNightNoticeHtml(dayInfo, selectedCheckIn = '') {
-    if (!dayInfo?.isLateNightWindow) return '';
-    const bDay = dayInfo.businessDay;
-    const nextDay = dayInfo.nextBusinessDay || addDaysIso(bDay, 1);
-    const isFutureFromToday = Boolean(selectedCheckIn && selectedCheckIn > bDay);
-    if (isFutureFromToday) {
-      return `
-        <div class="ilo-late-night-banner" role="status">
-          <div class="ilo-late-night-banner-copy">
-            <strong>Need a room right now (before 06:00 EAT)?</strong>
-            <span>It is ${escapeHtml(dayInfo.eatTime)} EAT. Check-in for <strong>${escapeHtml(selectedCheckIn)}</strong> begins at <strong>13:00 EAT</strong>. Select <strong>${escapeHtml(bDay)}</strong> to book and enter immediately (check-out ${escapeHtml(nextDay)} by 10:00 EAT).</span>
-          </div>
-          <button type="button" class="btn btn-outline ilo-late-night-switch-btn" data-use-business-day="${escapeHtml(bDay)}">Book ${escapeHtml(bDay)} (Enter Now)</button>
-        </div>
-      `;
+  function getBookingLateNightInfo(booking) {
+    if (!booking || typeof booking !== 'object') return null;
+    if (booking.lateNightNotice !== undefined) {
+      return booking.lateNightNotice || null;
     }
-    return `
-      <div class="ilo-late-night-banner" role="status">
-        <div class="ilo-late-night-banner-copy">
-          <strong>Late-Night Same-Day Booking (until 06:00 EAT)</strong>
-          <span>Bookings made before 06:00 EAT (${escapeHtml(dayInfo.eatTime)} EAT now) count for the <strong>${escapeHtml(bDay)}</strong> hotel day with immediate room entry. Check-out stays <strong>${escapeHtml(nextDay)} at 10:00 EAT</strong>.</span>
-        </div>
-      </div>
-    `;
+    const rawCreated = booking.createdAt ?? booking.created_at ?? '';
+    const createdMs = typeof rawCreated === 'number' ? rawCreated : Date.parse(String(rawCreated || '').trim());
+    if (!Number.isFinite(createdMs)) return null;
+
+    const createdInfo = getHotelBusinessDayInfo(createdMs);
+    if (!createdInfo.isLateNightWindow) return null;
+
+    const checkInDate = String(booking.checkInDate ?? booking.check_in_date ?? '').trim() || createdInfo.businessDay;
+    const checkOutDate = String(booking.checkOutDate ?? booking.check_out_date ?? '').trim() || addDaysIso(checkInDate, 1);
+    const isSameDayImmediate = Boolean(checkInDate && checkInDate === createdInfo.businessDay);
+
+    if (isSameDayImmediate) {
+      return {
+        isLateNightBooking: true,
+        isSameDayImmediate: true,
+        bookedTimeEat: createdInfo.eatTime,
+        businessDay: createdInfo.businessDay,
+        calendarDateEat: createdInfo.calendarDateEat,
+        checkInDate,
+        checkOutDate,
+        title: 'Late-Night Same-Day Booking (until 06:00 EAT)',
+        message: `Bookings made before 06:00 EAT (${createdInfo.eatTime} EAT) count for the ${checkInDate} hotel day with immediate room entry. Check-out stays ${checkOutDate} at 10:00 EAT.`,
+      };
+    }
+
+    return {
+      isLateNightBooking: true,
+      isSameDayImmediate: false,
+      bookedTimeEat: createdInfo.eatTime,
+      businessDay: createdInfo.businessDay,
+      calendarDateEat: createdInfo.calendarDateEat,
+      checkInDate,
+      checkOutDate,
+      title: 'Late-Night Booking Info (Booked Past Midnight)',
+      message: `Booked past midnight at ${createdInfo.eatTime} EAT. Standard check-in for ${checkInDate} opens at 13:00 EAT and check-out stays ${checkOutDate} at 10:00 EAT (immediate room entry before 06:00 EAT applies to the ${createdInfo.businessDay} hotel day).`,
+    };
   }
 
   let guestSessionPromise = null;
@@ -432,22 +458,14 @@
 
     const totalTzs = activeCheckoutCtx.nights * activeCheckoutCtx.pricePerNightTzs;
     const hasGoogle = Boolean(window.ILONGOSTAN_FIREBASE_GUEST_CONFIG);
-    const dayInfo = getHotelBusinessDayInfo();
-    const isImmediateLateNight = Boolean(dayInfo.isLateNightWindow && activeCheckoutCtx.checkInDate === dayInfo.businessDay);
-    const checkInHeading = isImmediateLateNight ? 'CHECK-IN (NOW · BEFORE 06:00 EAT)' : 'CHECK-IN (FROM 13:00 EAT)';
 
     bodyEl.innerHTML = `
       <div class="ilo-summary-box" style="margin-bottom:14px;">
-        <div><span class="ilo-meta-k">${checkInHeading}</span><strong>${escapeHtml(activeCheckoutCtx.checkInDate)}</strong></div>
+        <div><span class="ilo-meta-k">CHECK-IN (FROM 13:00 EAT)</span><strong>${escapeHtml(activeCheckoutCtx.checkInDate)}</strong></div>
         <div><span class="ilo-meta-k">CHECK-OUT (BY 10:00 EAT)</span><strong>${escapeHtml(activeCheckoutCtx.checkOutDate)}</strong> (${activeCheckoutCtx.nights} night${activeCheckoutCtx.nights > 1 ? 's' : ''})</div>
         <div><span class="ilo-meta-k">RATE</span><strong>${formatTzs(activeCheckoutCtx.pricePerNightTzs)}</strong> / night</div>
         <div><span class="ilo-meta-k">TOTAL DUE AT CHECK-IN</span><strong style="color:var(--gold-light);font-size:1.05rem;">${formatTzs(totalTzs)}</strong></div>
       </div>
-      ${isImmediateLateNight ? `
-        <div class="ilo-late-night-modal-note">
-          Same-day early-morning entry for the <strong>${escapeHtml(activeCheckoutCtx.checkInDate)}</strong> hotel day (before 06:00 EAT). Standard check-out remains <strong>${escapeHtml(activeCheckoutCtx.checkOutDate)} by 10:00 EAT</strong>.
-        </div>
-      ` : ''}
 
       <div class="ilo-choice-box">
         <div class="ilo-choice-prompt">How would you like to book?</div>
@@ -538,7 +556,6 @@
 
     const dayInfo = getHotelBusinessDayInfo();
     const isImmediateLateNight = Boolean(dayInfo.isLateNightWindow && activeCheckoutCtx.checkInDate === dayInfo.businessDay);
-    const checkInHeading = isImmediateLateNight ? 'CHECK-IN (NOW · BEFORE 06:00 EAT)' : 'CHECK-IN (FROM 13:00 EAT)';
     const prefill = isGuestMode ? null : (window.IlongostanPass?.getGuestPrefill?.() || null);
     const companions = isGuestMode ? [] : (window.IlongostanPass?.getCompanions?.() || []);
     const initialGuests = Math.max(1, Math.min(4, Math.round(Number(opts.guestsCount || prefill?.defaultGuests || 2) || 2)));
@@ -576,16 +593,11 @@
         : (deviceAccountActive ? `<div class="ilo-vault-autofill-note">✓ Pre-filled from your profile on this device</div>` : '')}
       ${prefTags.length ? `<div class="ilo-pref-apply-strip"><span>Saved Room Preferences Applied:</span> ${prefTags.map(t => `<span class="tier-feat-pill">${escapeHtml(t)}</span>`).join('')}</div>` : ''}
       <div class="ilo-summary-box">
-        <div><span class="ilo-meta-k">${checkInHeading}</span><strong>${escapeHtml(activeCheckoutCtx.checkInDate)}</strong></div>
+        <div><span class="ilo-meta-k">CHECK-IN (FROM 13:00 EAT)</span><strong>${escapeHtml(activeCheckoutCtx.checkInDate)}</strong></div>
         <div><span class="ilo-meta-k">CHECK-OUT (BY 10:00 EAT)</span><strong>${escapeHtml(activeCheckoutCtx.checkOutDate)}</strong> (${activeCheckoutCtx.nights} night${activeCheckoutCtx.nights > 1 ? 's' : ''})</div>
         <div><span class="ilo-meta-k">RATE</span><strong>${formatTzs(activeCheckoutCtx.pricePerNightTzs)}</strong> / night</div>
         <div><span class="ilo-meta-k">TOTAL DUE AT CHECK-IN</span><strong style="color:var(--gold-light);font-size:1.05rem;">${formatTzs(totalTzs)}</strong></div>
       </div>
-      ${isImmediateLateNight ? `
-        <div class="ilo-late-night-modal-note">
-          Same-day early-morning entry for the <strong>${escapeHtml(activeCheckoutCtx.checkInDate)}</strong> hotel day (before 06:00 EAT). Standard check-out remains <strong>${escapeHtml(activeCheckoutCtx.checkOutDate)} by 10:00 EAT</strong>.
-        </div>
-      ` : ''}
       <form id="iloBookingForm" class="ilo-form-grid">
         <div class="ilo-form-group">
           <label for="iloGuestName">Full Name *</label>
@@ -912,6 +924,15 @@
     const titleEl = document.getElementById('iloModalTitle');
     const badgeEl = document.getElementById('iloModalBadge');
 
+    const minCi = todayIso();
+    const requestedNights = Math.max(1, Math.min(60, Math.round(Number(opts.nights || 1) || 1)));
+    const safeCheckIn = opts.checkInDate && opts.checkInDate >= minCi ? opts.checkInDate : minCi;
+    const safeCheckOut = opts.checkOutDate && opts.checkOutDate > safeCheckIn
+      ? opts.checkOutDate
+      : addDaysIso(safeCheckIn, requestedNights);
+    const stayMs = Date.parse(`${safeCheckOut}T12:00:00Z`) - Date.parse(`${safeCheckIn}T12:00:00Z`);
+    const safeNights = Number.isFinite(stayMs) ? Math.max(1, Math.min(60, Math.round(stayMs / 86_400_000))) : requestedNights;
+
     activeCheckoutCtx = {
       hotelSlug: opts.hotelSlug,
       hotelName: opts.hotelName || `Ilongostan Lodge ${opts.hotelSlug}`,
@@ -922,9 +943,9 @@
       roomTypeName: opts.roomTypeName || 'Selected Room',
       roomId: opts.roomId || '',
       roomName: opts.roomName || '',
-      checkInDate: opts.checkInDate || todayIso(),
-      checkOutDate: opts.checkOutDate || addDaysIso(todayIso(), 1),
-      nights: Number(opts.nights || 1),
+      checkInDate: safeCheckIn,
+      checkOutDate: safeCheckOut,
+      nights: safeNights,
       pricePerNightTzs: Number(opts.pricePerNightTzs || 0),
       replaceBookingRef: opts.replaceBookingRef || '',
       replaceBookingContact: opts.replaceBookingContact || '',
@@ -984,6 +1005,10 @@
     formatTzs,
     todayIso,
     getHotelBusinessDayInfo,
+    getBookingLateNightInfo,
+    syncServerClockFromApi,
+    msUntilNextCutoffEat,
+    registerCutoffRescheduler,
     STANDARD_CHECK_IN_TIME,
     STANDARD_CHECK_OUT_TIME,
     BUSINESS_DAY_CUTOFF_HOUR_EAT,
@@ -1211,74 +1236,47 @@
       if (nightsLabelEl) nightsLabelEl.textContent = `${n} Night${n > 1 ? 's' : ''}`;
     };
 
-    const getHomeNoticeEl = () => {
-      let el = document.getElementById('homeLateNightNotice');
-      if (!el && searchForm?.parentNode) {
-        el = document.createElement('div');
-        el.id = 'homeLateNightNotice';
-        searchForm.insertAdjacentElement('afterend', el);
-      }
-      return el;
-    };
-
-    const renderHomeLateNightNotice = () => {
-      const el = getHomeNoticeEl();
-      if (!el) return;
-      const dayInfo = getHotelBusinessDayInfo();
-      el.innerHTML = buildLateNightNoticeHtml(dayInfo, checkInEl?.value || '');
-      el.querySelector('[data-use-business-day]')?.addEventListener('click', btnEv => {
-        const picked = btnEv.currentTarget.getAttribute('data-use-business-day');
-        if (!picked || !checkInEl || !checkOutEl) return;
-        checkInEl.min = picked;
-        checkInEl.value = picked;
-        checkOutEl.min = addDaysIso(picked, 1);
-        checkOutEl.value = addDaysIso(picked, 1);
-        syncNightsUI();
-        renderHomeLateNightNotice();
-        loadHomepageRooms();
-      });
-    };
-
     const applyHomeRolloverIfNeeded = () => {
       if (!checkInEl || !checkOutEl) return false;
       const minNow = todayIso();
+      const maxNow = addDaysIso(minNow, 540);
+      const prevMin = checkInEl.min || '';
+      const prevCi = checkInEl.value || '';
+      const prevCo = checkOutEl.value || '';
+      const rawSpan = prevCi && prevCo ? Math.round((Date.parse(`${prevCo}T12:00:00Z`) - Date.parse(`${prevCi}T12:00:00Z`)) / 86_400_000) : 1;
+      const preservedNights = Number.isFinite(rawSpan) && rawSpan >= 1 && rawSpan <= 60 ? rawSpan : 1;
+
+      checkInEl.min = minNow;
+      checkInEl.max = maxNow;
+
       let changed = false;
-      if (checkInEl.min !== minNow) {
-        const prevMin = checkInEl.min;
-        checkInEl.min = minNow;
-        checkInEl.max = addDaysIso(minNow, 540);
-        if (!checkInEl.value || checkInEl.value < minNow || checkInEl.value === prevMin) {
-          checkInEl.value = minNow;
-          changed = true;
-        }
-        checkOutEl.min = addDaysIso(checkInEl.value, 1);
-        checkOutEl.max = addDaysIso(checkInEl.value, 60);
-        if (!checkOutEl.value || checkOutEl.value <= checkInEl.value) {
-          checkOutEl.value = addDaysIso(checkInEl.value, 1);
-          changed = true;
-        }
-        syncNightsUI();
+      if (!checkInEl.value || checkInEl.value < minNow || (prevMin && prevMin !== minNow && checkInEl.value === prevMin)) {
+        checkInEl.value = minNow;
+        changed = true;
+      } else if (checkInEl.value > maxNow) {
+        checkInEl.value = maxNow;
+        changed = true;
       }
-      renderHomeLateNightNotice();
+
+      checkOutEl.min = addDaysIso(checkInEl.value, 1);
+      checkOutEl.max = addDaysIso(checkInEl.value, 60);
+      if (changed || !checkOutEl.value || checkOutEl.value <= checkInEl.value) {
+        checkOutEl.value = addDaysIso(checkInEl.value, preservedNights);
+        changed = true;
+      }
+      if (changed) syncNightsUI();
       return changed;
     };
 
     if (checkInEl && checkOutEl) {
-      const t = todayIso();
-      checkInEl.min = t;
-      checkInEl.max = addDaysIso(t, 540);
-      if (!checkInEl.value || checkInEl.value < t) checkInEl.value = t;
-      checkOutEl.min = addDaysIso(checkInEl.value, 1);
-      checkOutEl.max = addDaysIso(checkInEl.value, 60);
-      if (!checkOutEl.value || checkOutEl.value <= checkInEl.value) {
-        checkOutEl.value = addDaysIso(checkInEl.value, 1);
-      }
+      applyHomeRolloverIfNeeded();
       syncNightsUI();
-      renderHomeLateNightNotice();
 
-      checkInEl.addEventListener('change', () => {
+      const handleHomeCheckInEdit = () => {
         const minNow = todayIso();
         const maxNow = addDaysIso(minNow, 540);
+        checkInEl.min = minNow;
+        checkInEl.max = maxNow;
         if (!checkInEl.value || checkInEl.value < minNow) checkInEl.value = minNow;
         if (checkInEl.value > maxNow) checkInEl.value = maxNow;
         checkOutEl.min = addDaysIso(checkInEl.value, 1);
@@ -1287,7 +1285,11 @@
           checkOutEl.value = addDaysIso(checkInEl.value, 1);
         }
         syncNightsUI();
-        renderHomeLateNightNotice();
+      };
+
+      checkInEl.addEventListener('input', handleHomeCheckInEdit);
+      checkInEl.addEventListener('change', () => {
+        handleHomeCheckInEdit();
         loadHomepageRooms();
       });
       checkOutEl.addEventListener('change', () => {
@@ -1357,6 +1359,18 @@
     function renderHomepageRooms(data) {
       if (!roomsListEl || !data) return;
       latestHomeData = data;
+      if (checkInEl && checkOutEl && data.checkInDate && data.checkOutDate) {
+        const minNow = todayIso();
+        checkInEl.min = minNow;
+        checkInEl.max = addDaysIso(minNow, 540);
+        if (!checkInEl.value || checkInEl.value < data.checkInDate) {
+          checkInEl.value = data.checkInDate;
+          checkOutEl.min = addDaysIso(data.checkInDate, 1);
+          checkOutEl.max = addDaysIso(data.checkInDate, 60);
+          checkOutEl.value = data.checkOutDate;
+          syncNightsUI();
+        }
+      }
       const slug = data.hotel?.slug || branchSel?.value || 'dodoma';
       if (roomsKickerEl) {
         roomsKickerEl.textContent = `SELECTED DATES · ${data.checkInDate} → ${data.checkOutDate} · ${data.nights} NIGHT${data.nights > 1 ? 'S' : ''}`;
@@ -1517,17 +1531,12 @@
       if (!roomsListEl) return;
       const seq = ++loadSeq;
       const slug = branchSel?.value || 'dodoma';
+      applyHomeRolloverIfNeeded();
       const minNow = todayIso();
-      if (checkInEl) {
-        checkInEl.min = minNow;
-        checkInEl.max = addDaysIso(minNow, 540);
-        if (!checkInEl.value || checkInEl.value < minNow) checkInEl.value = minNow;
-      }
       const ci = checkInEl?.value || minNow;
       if (checkOutEl && (!checkOutEl.value || checkOutEl.value <= ci)) checkOutEl.value = addDaysIso(ci, 1);
       const co = checkOutEl?.value || addDaysIso(ci, 1);
       syncNightsUI();
-      renderHomeLateNightNotice();
       const stayMs = Date.parse(`${co}T12:00:00Z`) - Date.parse(`${ci}T12:00:00Z`);
       const nights = Number.isFinite(stayMs) ? Math.round(stayMs / 86_400_000) : 0;
       if (!nights || nights < 1 || nights > 60) {
@@ -1672,21 +1681,31 @@
       window.addEventListener('ilongostan:booking-updated', () => {
         if (!quickBookSection || isQuickBookOpen()) loadHomepageRooms();
       });
+      let homeCutoffTimer = null;
       const scheduleHomeCutoffTimer = () => {
-        const tId = setTimeout(() => {
+        if (homeCutoffTimer) clearTimeout(homeCutoffTimer);
+        homeCutoffTimer = setTimeout(() => {
           if (applyHomeRolloverIfNeeded() && (!quickBookSection || isQuickBookOpen())) {
             loadHomepageRooms();
           }
           scheduleHomeCutoffTimer();
         }, msUntilNextCutoffEat());
-        if (typeof tId?.unref === 'function') tId.unref();
+        if (typeof homeCutoffTimer?.unref === 'function') homeCutoffTimer.unref();
       };
+      registerCutoffRescheduler(scheduleHomeCutoffTimer);
       scheduleHomeCutoffTimer();
-      document.addEventListener('visibilitychange', () => {
-        if (document.visibilityState === 'visible' && applyHomeRolloverIfNeeded() && (!quickBookSection || isQuickBookOpen())) {
+      const checkHomeRolloverNow = () => {
+        if (applyHomeRolloverIfNeeded() && (!quickBookSection || isQuickBookOpen())) {
           loadHomepageRooms();
         }
+      };
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible') checkHomeRolloverNow();
       });
+      window.addEventListener('focus', checkHomeRolloverNow);
+      window.addEventListener('pageshow', checkHomeRolloverNow);
+      const homeGuardInterval = setInterval(checkHomeRolloverNow, 30_000);
+      if (typeof homeGuardInterval?.unref === 'function') homeGuardInterval.unref();
     }
 
     if (!quickBookSection || window.location.hash === '#quick-book' || isQuickBookOpen()) {
@@ -1900,7 +1919,6 @@
             <button type="button" class="live-search-submit" id="availRefreshBtn">Check Dates</button>
           </div>
         </div>
-        <div id="branchLateNightNotice"></div>
         <div id="availTierGrid" class="avail-tier-grid"></div>
         <div id="availHeatmap" class="heatmap-strip"></div>
       </div>
@@ -1909,45 +1927,36 @@
     const ciEl = document.getElementById('availCheckIn');
     const coEl = document.getElementById('availCheckOut');
     const refreshBtn = document.getElementById('availRefreshBtn');
-    const noticeEl = document.getElementById('branchLateNightNotice');
     const selectedRoomByTier = {};
     let lastAvailabilityData = null;
-
-    function renderBranchLateNightNotice() {
-      if (!noticeEl) return;
-      const dayInfo = getHotelBusinessDayInfo();
-      noticeEl.innerHTML = buildLateNightNoticeHtml(dayInfo, ciEl?.value || '');
-      noticeEl.querySelector('[data-use-business-day]')?.addEventListener('click', btnEv => {
-        const picked = btnEv.currentTarget.getAttribute('data-use-business-day');
-        if (!picked || !ciEl || !coEl) return;
-        ciEl.min = picked;
-        ciEl.value = picked;
-        coEl.min = addDaysIso(picked, 1);
-        coEl.value = addDaysIso(picked, 1);
-        load();
-      });
-    }
 
     function applyBranchRolloverIfNeeded() {
       if (!ciEl || !coEl) return false;
       const minNow = todayIso();
+      const maxNow = addDaysIso(minNow, 540);
+      const prevMin = ciEl.min || '';
+      const prevCi = ciEl.value || '';
+      const prevCo = coEl.value || '';
+      const rawSpan = prevCi && prevCo ? Math.round((Date.parse(`${prevCo}T12:00:00Z`) - Date.parse(`${prevCi}T12:00:00Z`)) / 86_400_000) : 1;
+      const preservedNights = Number.isFinite(rawSpan) && rawSpan >= 1 && rawSpan <= 60 ? rawSpan : 1;
+
+      ciEl.min = minNow;
+      ciEl.max = maxNow;
+
       let changed = false;
-      if (ciEl.min !== minNow) {
-        const prevMin = ciEl.min;
-        ciEl.min = minNow;
-        ciEl.max = addDaysIso(minNow, 540);
-        if (!ciEl.value || ciEl.value < minNow || ciEl.value === prevMin) {
-          ciEl.value = minNow;
-          changed = true;
-        }
-        coEl.min = addDaysIso(ciEl.value, 1);
-        coEl.max = addDaysIso(ciEl.value, 60);
-        if (!coEl.value || coEl.value <= ciEl.value) {
-          coEl.value = addDaysIso(ciEl.value, 1);
-          changed = true;
-        }
+      if (!ciEl.value || ciEl.value < minNow || (prevMin && prevMin !== minNow && ciEl.value === prevMin)) {
+        ciEl.value = minNow;
+        changed = true;
+      } else if (ciEl.value > maxNow) {
+        ciEl.value = maxNow;
+        changed = true;
       }
-      renderBranchLateNightNotice();
+      coEl.min = addDaysIso(ciEl.value, 1);
+      coEl.max = addDaysIso(ciEl.value, 60);
+      if (changed || !coEl.value || coEl.value <= ciEl.value) {
+        coEl.value = addDaysIso(ciEl.value, preservedNights);
+        changed = true;
+      }
       return changed;
     }
 
@@ -1976,6 +1985,17 @@
 
     function renderAvailability(data) {
       if (!data) return;
+      if (ciEl && coEl && data.checkInDate && data.checkOutDate) {
+        const minNow = todayIso();
+        ciEl.min = minNow;
+        ciEl.max = addDaysIso(minNow, 540);
+        if (!ciEl.value || ciEl.value < data.checkInDate) {
+          ciEl.value = data.checkInDate;
+          coEl.min = addDaysIso(data.checkInDate, 1);
+          coEl.max = addDaysIso(data.checkInDate, 60);
+          coEl.value = data.checkOutDate;
+        }
+      }
       const grid = document.getElementById('availTierGrid');
       const pill = document.getElementById('branchSyncPill');
       const subtitle = document.getElementById('branchAvailabilitySubtitle');
@@ -2102,16 +2122,13 @@
     }
 
     async function load() {
+      applyBranchRolloverIfNeeded();
       const minCi = todayIso();
-      ciEl.min = minCi;
-      ciEl.max = addDaysIso(minCi, 540);
-      if (!ciEl.value || ciEl.value < minCi) ciEl.value = minCi;
-      const ci = ciEl.value;
+      const ci = ciEl.value || minCi;
       if (!coEl.value || coEl.value <= ci) coEl.value = addDaysIso(ci, 1);
       coEl.min = addDaysIso(ci, 1);
       coEl.max = addDaysIso(ci, 60);
       const co = coEl.value;
-      renderBranchLateNightNotice();
       const grid = document.getElementById('availTierGrid');
       const stayMs = Date.parse(`${co}T12:00:00Z`) - Date.parse(`${ci}T12:00:00Z`);
       const nights = Number.isFinite(stayMs) ? Math.round(stayMs / 86_400_000) : 0;
@@ -2142,20 +2159,31 @@
     }
 
     refreshBtn.addEventListener('click', load);
+    ciEl.addEventListener('input', () => { applyBranchRolloverIfNeeded(); });
     ciEl.addEventListener('change', load);
     coEl.addEventListener('change', load);
     window.addEventListener('ilongostan:booking-updated', load);
+    let branchCutoffTimer = null;
     const scheduleBranchCutoffTimer = () => {
-      const tId = setTimeout(() => {
+      if (branchCutoffTimer) clearTimeout(branchCutoffTimer);
+      branchCutoffTimer = setTimeout(() => {
         if (applyBranchRolloverIfNeeded()) load();
         scheduleBranchCutoffTimer();
       }, msUntilNextCutoffEat());
-      if (typeof tId?.unref === 'function') tId.unref();
+      if (typeof branchCutoffTimer?.unref === 'function') branchCutoffTimer.unref();
     };
+    registerCutoffRescheduler(scheduleBranchCutoffTimer);
     scheduleBranchCutoffTimer();
+    const checkBranchRolloverNow = () => {
+      if (applyBranchRolloverIfNeeded()) load();
+    };
     document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'visible' && applyBranchRolloverIfNeeded()) load();
+      if (document.visibilityState === 'visible') checkBranchRolloverNow();
     });
+    window.addEventListener('focus', checkBranchRolloverNow);
+    window.addEventListener('pageshow', checkBranchRolloverNow);
+    const branchGuardInterval = setInterval(checkBranchRolloverNow, 30_000);
+    if (typeof branchGuardInterval?.unref === 'function') branchGuardInterval.unref();
     load();
   }
 

@@ -3508,56 +3508,23 @@ button.readiness-pill:hover {
   gap: 10px;
 }
 
-.ilo-late-night-banner {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 14px;
-  flex-wrap: wrap;
-  margin-top: 14px;
-  margin-bottom: 14px;
-  padding: 12px 16px;
-  border-radius: 14px;
-  background: linear-gradient(135deg, rgba(212, 168, 83, 0.14), rgba(14, 14, 24, 0.92));
-  border: 1px solid rgba(212, 168, 83, 0.45);
-  font-size: 0.82rem;
-  line-height: 1.5;
-  color: var(--white-muted);
-}
-
-.ilo-late-night-banner-copy {
+.ilo-late-night-confirm-note {
   display: flex;
   flex-direction: column;
-  gap: 3px;
-  flex: 1 1 280px;
-}
-
-.ilo-late-night-banner-copy strong {
-  color: var(--gold-light);
-  font-size: 0.85rem;
-}
-
-.ilo-late-night-switch-btn {
-  padding: 8px 14px;
-  font-size: 0.76rem;
-  border-color: rgba(212, 168, 83, 0.6);
-  color: var(--gold-light);
-  white-space: nowrap;
-}
-
-.ilo-late-night-modal-note {
-  margin: -4px 0 14px;
-  padding: 10px 13px;
-  border-radius: 10px;
-  background: rgba(212, 168, 83, 0.11);
-  border: 1px solid rgba(212, 168, 83, 0.35);
+  gap: 4px;
+  margin-bottom: 14px;
+  padding: 11px 14px;
+  border-radius: 12px;
+  background: linear-gradient(135deg, rgba(212, 168, 83, 0.14), rgba(14, 14, 24, 0.92));
+  border: 1px solid rgba(212, 168, 83, 0.42);
   color: var(--white-muted);
   font-size: 0.79rem;
-  line-height: 1.48;
+  line-height: 1.5;
 }
 
-.ilo-late-night-modal-note strong {
+.ilo-late-night-confirm-note strong {
   color: var(--gold-light);
+  font-size: 0.82rem;
 }
 
 @media (max-width: 960px) {

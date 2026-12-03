@@ -13,6 +13,7 @@ import {
   todayUtcIso,
   hotelBusinessDayEatIso,
   getHotelBusinessDayInfo,
+  getBookingLateNightInfo,
   STANDARD_CHECK_IN_TIME,
   STANDARD_CHECK_OUT_TIME,
   addDaysIso,
@@ -2961,7 +2962,7 @@ test('Hotel 06:00 EAT business-day rollover, 13:00 check-in / 10:00 check-out sc
   assert.equal(availBefore6.checkOutDate, '2026-04-14');
   assert.equal(availBefore6.businessDayInfo.businessDay, '2026-04-13');
 
-  // Booking for 13th at 05:50/05:58 EAT succeeds with ILO-DOD-20260413-* reference
+  // Booking for 13th at 05:50/05:58 EAT succeeds with ILO-DOD-20260413-* reference and situational lateNightNotice
   const book13Res = await worker.fetch(new Request('https://web.test/api/bookings', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '10.90.0.1' },
@@ -2979,8 +2980,11 @@ test('Hotel 06:00 EAT business-day rollover, 13:00 check-in / 10:00 check-out sc
   assert.equal(book13Res.status, 201);
   const book13Json = await book13Res.json();
   assert.match(book13Json.booking.bookingRef, /^ILO-DOD-20260413-/);
+  assert.equal(book13Json.booking.lateNightNotice?.isLateNightBooking, true);
+  assert.equal(book13Json.booking.lateNightNotice?.isSameDayImmediate, true);
+  assert.equal(book13Json.booking.lateNightNotice?.bookedTimeEat, '05:50');
 
-  // Booking for 14th (ahead) is also allowed at 05:50 EAT
+  // Booking for 14th (ahead) is also allowed at 05:50 EAT (booked past midnight -> includes situational lateNightNotice)
   const book14Res = await worker.fetch(new Request('https://web.test/api/bookings', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '10.90.0.2' },
@@ -2995,6 +2999,9 @@ test('Hotel 06:00 EAT business-day rollover, 13:00 check-in / 10:00 check-out sc
     }),
   }), env, ctx);
   assert.equal(book14Res.status, 201);
+  const book14LateJson = await book14Res.json();
+  assert.equal(book14LateJson.booking.lateNightNotice?.isLateNightBooking, true);
+  assert.equal(book14LateJson.booking.lateNightNotice?.isSameDayImmediate, false);
 
   // Booking for 12th is rejected at 05:50 EAT on Apr 14
   const book12Res = await worker.fetch(new Request('https://web.test/api/bookings', {
@@ -3036,7 +3043,15 @@ test('Hotel 06:00 EAT business-day rollover, 13:00 check-in / 10:00 check-out sc
   assert.equal(availAfter6.checkInDate, '2026-04-14');
   assert.equal(availAfter6.checkOutDate, '2026-04-15');
 
-  // At 06:01 EAT on Apr 14, booking the 13th is rejected while booking the 14th succeeds
+  // At 06:01 EAT on Apr 14, stale requests for Apr 13 availability are strictly clamped to Apr 14 (13th completely unseen)
+  const clampedAvailAfter6 = await (
+    await worker.fetch(new Request('https://web.test/api/hotels/dodoma/availability?checkIn=2026-04-13&checkOut=2026-04-15'), env, ctx)
+  ).json();
+  assert.equal(clampedAvailAfter6.clampedFromPastDate, true);
+  assert.equal(clampedAvailAfter6.checkInDate, '2026-04-14');
+  assert.equal(clampedAvailAfter6.checkOutDate, '2026-04-16'); // preserves 2-night duration
+
+  // At 06:01 EAT on Apr 14, booking the 13th is rejected while booking the 14th succeeds (and has lateNightNotice === null)
   const rejected13After6 = await worker.fetch(new Request('https://web.test/api/bookings', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '10.90.0.4' },
@@ -3067,13 +3082,15 @@ test('Hotel 06:00 EAT business-day rollover, 13:00 check-in / 10:00 check-out sc
     }),
   }), env, ctx);
   assert.equal(ok14After6.status, 201);
+  const ok14Json = await ok14After6.json();
+  assert.equal(ok14Json.booking.lateNightNotice, null);
 
   // Pruning after 06:00 EAT cleans Apr 13 while preserving Apr 14 locks
   await pruneUnusedServerData(db, simulatedNowMs);
   assert.equal(sqlite.prepare("SELECT COUNT(*) AS c FROM availability_calendar WHERE date < '2026-04-14'").get().c, 0);
   assert.ok(sqlite.prepare("SELECT COUNT(*) AS c FROM availability_calendar WHERE date = '2026-04-14'").get().c >= 2);
 
-  // 3. Frontend VM verification (05:50 vs 06:01 EAT, late-night guest modal copy, .ics timestamps)
+  // 3. Frontend VM verification (no pre-booking banner, 05:50 vs 06:01 EAT clamping, situational confirmation copy)
   const RealDate = Date;
   let vmNowMs = RealDate.parse('2026-04-14T02:50:00Z'); // 05:50 EAT Apr 14
   class MockDate extends RealDate {
@@ -3086,16 +3103,25 @@ test('Hotel 06:00 EAT business-day rollover, 13:00 check-in / 10:00 check-out sc
   }
   const passCode = fs.readFileSync(path.join(ROOT, 'public/assets/js/qr-pass.js'), 'utf8');
   const engineCode = fs.readFileSync(path.join(ROOT, 'public/assets/js/booking-engine.js'), 'utf8');
+  const portalCode = fs.readFileSync(path.join(ROOT, 'public/assets/js/guest-portal.js'), 'utf8');
+  assert.equal(engineCode.includes('ilo-late-night-banner'), false, 'booking-engine.js must not contain pre-booking ilo-late-night-banner');
+  assert.equal(engineCode.includes('ilo-late-night-modal-note'), false, 'booking-engine.js must not contain pre-booking ilo-late-night-modal-note');
+  assert.equal(portalCode.includes('ilo-late-night-banner'), false, 'guest-portal.js must not contain pre-booking ilo-late-night-banner');
+
   const vmElements = new Map();
   const makeVmEl = (id = '') => ({
     id,
     value: '',
+    min: '',
+    max: '',
     href: '',
     download: '',
+    textContent: '',
     style: {},
     dataset: {},
     classList: { add() {}, remove() {}, toggle() {}, contains: () => false },
     addEventListener() {},
+    insertAdjacentElement() {},
     querySelector: () => null,
     querySelectorAll: () => [],
     setAttribute() {},
@@ -3131,6 +3157,8 @@ test('Hotel 06:00 EAT business-day rollover, 13:00 check-in / 10:00 check-out sc
   vmElements.set('iloBookingModalBackdrop', makeVmEl('iloBookingModalBackdrop'));
 
   let createdBlobParts = null;
+  const domListeners = {};
+  const winListeners = {};
   const vmSandbox = {
     Date: MockDate,
     Math, JSON, Number, String, Boolean, Array, Map, Set, Object, Intl, Promise,
@@ -3141,15 +3169,20 @@ test('Hotel 06:00 EAT business-day rollover, 13:00 check-in / 10:00 check-out sc
     requestAnimationFrame: fn => fn(),
     setTimeout,
     clearTimeout,
+    setInterval,
+    clearInterval,
     dispatchEvent: () => {},
+    addEventListener: (ev, fn) => { (winListeners[ev] ||= []).push(fn); },
     localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+    location: { hash: '', search: '', pathname: '/' },
     fetch: async () => Response.json({ ok: true, authenticated: false, guest: null, bookings: [] }),
     document: {
+      visibilityState: 'visible',
       getElementById: id => vmElements.get(id) || null,
       createElement: tag => makeVmEl(tag),
       querySelector: () => null,
       querySelectorAll: () => [],
-      addEventListener: () => {},
+      addEventListener: (ev, fn) => { (domListeners[ev] ||= []).push(fn); },
       body: { appendChild: () => {}, removeChild: () => {}, style: {}, classList: { toggle: () => {} } },
       documentElement: { style: { setProperty: () => {} } },
     },
@@ -3165,6 +3198,7 @@ test('Hotel 06:00 EAT business-day rollover, 13:00 check-in / 10:00 check-out sc
   assert.equal(vmSandbox.IlongostanBooking.getHotelBusinessDayInfo().isLateNightWindow, true);
   assert.equal(vmSandbox.IlongostanBooking.getHotelBusinessDayInfo().eatTime, '05:50');
 
+  // Pre-booking checkout modal does NOT show any late-night banner or note
   vmSandbox.IlongostanBooking.openBookingModal({
     hotelSlug: 'dodoma',
     hotelName: 'Ilongostan Lodge Dodoma',
@@ -3179,36 +3213,58 @@ test('Hotel 06:00 EAT business-day rollover, 13:00 check-in / 10:00 check-out sc
     skipAccountGate: true,
     choseGuest: true,
   });
-  assert.match(modalBody.innerHTML, /CHECK-IN \(NOW · BEFORE 06:00 EAT\)/);
+  assert.match(modalBody.innerHTML, /CHECK-IN \(FROM 13:00 EAT\)/);
   assert.match(modalBody.innerHTML, /CHECK-OUT \(BY 10:00 EAT\)/);
-  assert.match(modalBody.innerHTML, /Same-day early-morning entry for the/);
+  assert.equal(/Late-Night Same-Day|Same-day early-morning entry/i.test(modalBody.innerHTML), false);
   assert.equal(vmElements.get('iloEta')?.value, '05:50');
   assert.equal(
     /Account|Sign In|Signed in|Booking as Guest|Gmail|Google|1\. Account|2\. Customer|Remember my|Save stay details/i.test(modalBody.innerHTML),
     false
   );
 
-  vmNowMs = RealDate.parse('2026-04-14T03:01:00Z'); // 06:01 EAT Apr 14
+  // Also test Homepage DOM rollover at 05:50 -> 06:01 EAT
+  const homeCiEl = makeVmEl('homeCheckIn');
+  const homeCoEl = makeVmEl('homeCheckOut');
+  const homeRoomsEl = makeVmEl('homeLiveRooms');
+  const homeNightsEl = makeVmEl('homeNightsLabel');
+  vmElements.set('homeCheckIn', homeCiEl);
+  vmElements.set('homeCheckOut', homeCoEl);
+  vmElements.set('homeLiveRooms', homeRoomsEl);
+  vmElements.set('homeNightsLabel', homeNightsEl);
+  for (const fn of domListeners.DOMContentLoaded || []) fn();
+  assert.equal(homeCiEl.min, '2026-04-13');
+  assert.equal(homeCiEl.value, '2026-04-13');
+  assert.equal(homeCoEl.value, '2026-04-14');
+
+  // Advance clock to 06:01 EAT on Apr 14 -> rollover immediately hides Apr 13
+  vmNowMs = RealDate.parse('2026-04-14T03:01:00Z');
   assert.equal(vmSandbox.IlongostanBooking.todayIso(), '2026-04-14');
   assert.equal(vmSandbox.IlongostanBooking.getHotelBusinessDayInfo().isLateNightWindow, false);
+  for (const fn of winListeners.focus || []) fn();
+  assert.equal(homeCiEl.min, '2026-04-14');
+  assert.equal(homeCiEl.value, '2026-04-14');
+  assert.equal(homeCoEl.value, '2026-04-15');
 
-  vmSandbox.IlongostanPass.downloadCalendarInvite({
-    bookingRef: 'ILO-DOD-20260413-ICS001',
+  // openBookingModal after 06:01 clamps stale Apr 13 check-in to Apr 14 automatically
+  vmSandbox.IlongostanBooking.openBookingModal({
     hotelSlug: 'dodoma',
-    roomName: 'DO-640',
+    hotelName: 'Ilongostan Lodge Dodoma',
+    roomTypeSlug: 'standard',
+    roomTypeName: 'Standard Room',
+    roomId: 'l3r6',
+    roomName: 'DO-650',
     checkInDate: '2026-04-13',
     checkOutDate: '2026-04-14',
-    totalTzs: 40000,
+    nights: 1,
+    pricePerNightTzs: 40000,
+    skipAccountGate: true,
+    choseGuest: true,
   });
-  const icsText = String(createdBlobParts?.[0] || '');
-  assert.match(icsText, /DTSTART:20260413T100000Z/);
-  assert.match(icsText, /DTEND:20260414T070000Z/);
-  assert.match(icsText, /13:00 EAT/);
-  assert.match(icsText, /10:00 EAT/);
-  assert.match(icsText, /06:00 EAT/);
+  assert.match(modalBody.innerHTML, /2026-04-14/);
+  assert.equal(modalBody.innerHTML.includes('2026-04-13'), false);
 
-  // 4. PDF, Email & Static HTML / JS parity checks
-  const sampleBooking = {
+  // 4. Situational confirmation HTML, Pass HTML, .ics, PDF, and Email verification
+  const pastMidnightSameDayBooking = {
     bookingRef: 'ILO-DOD-20260413-NIGHT1',
     hotelSlug: 'dodoma',
     roomName: 'DO-640',
@@ -3219,28 +3275,117 @@ test('Hotel 06:00 EAT business-day rollover, 13:00 check-in / 10:00 check-out sc
     nights: 1,
     pricePerNightTzs: 40000,
     totalTzs: 40000,
-    expectedArrivalTime: '05:58',
+    expectedArrivalTime: '02:12',
+    createdAt: '2026-04-13T23:12:00Z', // 02:12 EAT Apr 14 (past midnight)
+    specialRequests: 'Quiet high floor please with early morning coffee and late flight luggage storage ready.',
   };
-  const pdfRaw = Buffer.from(generateBookingConfirmationPdf(sampleBooking).bytes).toString('latin1');
-  assert.match(pdfRaw, /From 13:00 EAT/);
-  assert.match(pdfRaw, /By 10:00 EAT/);
-  assert.match(pdfRaw, /Same-day entry until 06:00 EAT/);
-  assert.equal(pdfRaw.includes('14:00 EAT') || pdfRaw.includes('11:00 EAT'), false);
+  const pastMidnightFutureBooking = {
+    bookingRef: 'ILO-DOD-20260414-NIGHT2',
+    hotelSlug: 'dodoma',
+    roomName: 'DO-650',
+    guestName: 'Amina Bakari',
+    guestPhone: '0744999888',
+    checkInDate: '2026-04-14',
+    checkOutDate: '2026-04-15',
+    nights: 1,
+    pricePerNightTzs: 40000,
+    totalTzs: 40000,
+    createdAt: '2026-04-13T23:12:00Z', // 02:12 EAT Apr 14 (past midnight)
+  };
+  const daytimeBooking = {
+    bookingRef: 'ILO-DOD-20260414-DAY001',
+    hotelSlug: 'dodoma',
+    roomName: 'DO-650',
+    guestName: 'Neema Juma',
+    guestPhone: '0744777888',
+    checkInDate: '2026-04-14',
+    checkOutDate: '2026-04-15',
+    nights: 1,
+    pricePerNightTzs: 40000,
+    totalTzs: 40000,
+    expectedArrivalTime: '15:30',
+    createdAt: '2026-04-14T03:01:00Z', // 06:01 EAT Apr 14 (NOT past midnight)
+    specialRequests: 'Quiet floor',
+  };
 
-  const emailTxt = buildGuestBookingEmailText(sampleBooking);
-  assert.match(emailTxt, /from 13:00 EAT; same-day late entry until 06:00 EAT/);
-  assert.match(emailTxt, /by 10:00 EAT/);
+  assert.equal(getBookingLateNightInfo(daytimeBooking), null);
+  assert.equal(getBookingLateNightInfo(pastMidnightSameDayBooking)?.isSameDayImmediate, true);
+  assert.equal(getBookingLateNightInfo(pastMidnightFutureBooking)?.isSameDayImmediate, false);
 
-  const emailHtml = buildGuestBookingEmailHtml(sampleBooking);
-  assert.match(emailHtml, /from 13:00 EAT/);
-  assert.match(emailHtml, /until 06:00 EAT/);
-  assert.match(emailHtml, /by 10:00 EAT/);
+  // Guest confirmation HTML & Pass HTML: situational note present ONLY for past-midnight bookings
+  const nightGuestHtml = vmSandbox.IlongostanPass.buildGuestConfirmationHtml(pastMidnightSameDayBooking);
+  const nightFutureHtml = vmSandbox.IlongostanPass.buildGuestConfirmationHtml(pastMidnightFutureBooking);
+  const dayGuestHtml = vmSandbox.IlongostanPass.buildGuestConfirmationHtml(daytimeBooking);
+  assert.match(nightGuestHtml, /ilo-late-night-confirm-note/);
+  assert.match(nightGuestHtml, /02:12 EAT/);
+  assert.match(nightGuestHtml, /06:00 EAT/);
+  assert.match(nightFutureHtml, /ilo-late-night-confirm-note/);
+  assert.match(nightFutureHtml, /02:12 EAT/);
+  assert.equal(/ilo-late-night-confirm-note|06:00 EAT|Late-Night/i.test(dayGuestHtml), false);
 
-  for (const page of ['index.html', 'dodoma.html', 'mbeya.html', 'dar.html']) {
+  const nightPassHtml = vmSandbox.IlongostanPass.buildPassHtml(pastMidnightSameDayBooking);
+  const dayPassHtml = vmSandbox.IlongostanPass.buildPassHtml(daytimeBooking);
+  assert.match(nightPassHtml, /ilo-late-night-confirm-note/);
+  assert.equal(/ilo-late-night-confirm-note|06:00 EAT|Late-Night/i.test(dayPassHtml), false);
+
+  // .ics Calendar Invite: situational 06:00 EAT only for past-midnight bookings
+  vmSandbox.IlongostanPass.downloadCalendarInvite(pastMidnightSameDayBooking);
+  const nightIcsText = String(createdBlobParts?.[0] || '');
+  assert.match(nightIcsText, /DTSTART:20260413T100000Z/);
+  assert.match(nightIcsText, /DTEND:20260414T070000Z/);
+  assert.match(nightIcsText, /06:00 EAT/);
+
+  vmSandbox.IlongostanPass.downloadCalendarInvite(daytimeBooking);
+  const dayIcsText = String(createdBlobParts?.[0] || '');
+  assert.match(dayIcsText, /13:00 EAT/);
+  assert.match(dayIcsText, /10:00 EAT/);
+  assert.equal(/06:00 EAT|Late-Night/i.test(dayIcsText), false);
+
+  // PDF & Email: situational late-night info ONLY for past-midnight bookings (+ stress layout check with extras+notes)
+  const nightPdfRes = generateBookingConfirmationPdf(pastMidnightSameDayBooking, null, {
+    companyName: 'Safari Tech Ltd',
+    companyTin: '123-456-789',
+    preCheckedIn: true,
+    signatureText: 'Juma Hassan',
+    companions: ['Asha Hassan'],
+  });
+  const nightPdfRaw = Buffer.from(nightPdfRes.bytes).toString('latin1');
+  assert.ok(nightPdfRes.bytes.length > 2000);
+  assert.match(nightPdfRaw, /LATE-NIGHT SAME-DAY BOOKING/);
+  assert.match(nightPdfRaw, /06:00 EAT/);
+
+  const dayPdfRaw = Buffer.from(generateBookingConfirmationPdf(daytimeBooking).bytes).toString('latin1');
+  assert.match(dayPdfRaw, /From 13:00 EAT/);
+  assert.match(dayPdfRaw, /By 10:00 EAT/);
+  assert.equal(/06:00 EAT|Late-Night/i.test(dayPdfRaw), false);
+  assert.equal(dayPdfRaw.includes('14:00 EAT') || dayPdfRaw.includes('11:00 EAT'), false);
+
+  const nightEmailTxt = buildGuestBookingEmailText(pastMidnightSameDayBooking);
+  assert.match(nightEmailTxt, /06:00 EAT/);
+  assert.match(nightEmailTxt, /Late-Night Notice/);
+  const dayEmailTxt = buildGuestBookingEmailText(daytimeBooking);
+  assert.match(dayEmailTxt, /from 13:00 EAT/);
+  assert.match(dayEmailTxt, /by 10:00 EAT/);
+  assert.equal(/06:00 EAT|Late-Night/i.test(dayEmailTxt), false);
+
+  const nightEmailHtml = buildGuestBookingEmailHtml(pastMidnightSameDayBooking);
+  assert.match(nightEmailHtml, /06:00 EAT/);
+  const dayEmailHtml = buildGuestBookingEmailHtml(daytimeBooking);
+  assert.match(dayEmailHtml, /from 13:00 EAT/);
+  assert.match(dayEmailHtml, /by 10:00 EAT/);
+  assert.equal(/06:00 EAT|Late-Night/i.test(dayEmailHtml), false);
+
+  for (const page of ['index.html', 'dodoma.html', 'mbeya.html', 'dar.html', 'portal.html']) {
     const html = fs.readFileSync(path.join(ROOT, 'public', page), 'utf8');
-    assert.match(html, /"checkinTime":\s*"13:00"/, `${page} JSON-LD checkinTime must be 13:00`);
-    assert.match(html, /"checkoutTime":\s*"10:00"/, `${page} JSON-LD checkoutTime must be 10:00`);
-    assert.match(html, /booking-engine\.js\?v=11\.0/, `${page} missing ?v=11.0 cache bust`);
+    assert.match(html, /booking-engine\.js\?v=11\.1/, `${page} missing booking-engine.js?v=11.1`);
+    assert.match(html, /qr-pass\.js\?v=11\.1/, `${page} missing qr-pass.js?v=11.1`);
+    assert.match(html, /booking\.css\?v=11\.1/, `${page} missing booking.css?v=11.1`);
     assert.equal(/\b(?:14:00|11:00)\b/.test(html), false, `${page} still contains stale 14:00 or 11:00`);
+    if (page !== 'portal.html') {
+      assert.match(html, /"checkinTime":\s*"13:00"/, `${page} JSON-LD checkinTime must be 13:00`);
+      assert.match(html, /"checkoutTime":\s*"10:00"/, `${page} JSON-LD checkoutTime must be 10:00`);
+    } else {
+      assert.match(html, /guest-portal\.js\?v=11\.1/, 'portal.html missing guest-portal.js?v=11.1');
+    }
   }
 });

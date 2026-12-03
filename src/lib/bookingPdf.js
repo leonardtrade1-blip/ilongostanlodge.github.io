@@ -1,4 +1,5 @@
 import QRCode from 'qrcode/lib/core/qrcode.js';
+import { getBookingLateNightInfo } from './availability.js';
 
 const PAGE_W = 595.28; // A4 width in pt
 const PAGE_H = 841.89; // A4 height in pt
@@ -95,6 +96,12 @@ export function normalizePdfBooking(booking = {}, hotel = null, extras = {}) {
   const nights = Math.max(1, Number(booking.nights || 1) || 1);
   const pricePerNightTzs = Number(booking.pricePerNightTzs ?? booking.price_per_night_tzs ?? 0) || 0;
   const totalTzs = Number(booking.totalTzs ?? booking.total_tzs ?? nights * pricePerNightTzs) || 0;
+  const checkInDate = String(booking.checkInDate || booking.check_in_date || '').trim();
+  const checkOutDate = String(booking.checkOutDate || booking.check_out_date || '').trim();
+  const explicitCreatedAt = String(booking.createdAt || booking.created_at || '').trim();
+  const lateNightNotice = booking.lateNightNotice !== undefined
+    ? booking.lateNightNotice
+    : (explicitCreatedAt ? getBookingLateNightInfo({ createdAt: explicitCreatedAt, checkInDate, checkOutDate }) : null);
 
   return {
     bookingRef: String(booking.bookingRef || booking.booking_ref || 'ILONGOSTAN').trim().toUpperCase(),
@@ -116,15 +123,16 @@ export function normalizePdfBooking(booking = {}, hotel = null, extras = {}) {
     guestPhone: String(booking.guestPhone || booking.guest_phone || '').trim(),
     guestEmail: String(booking.guestEmail || booking.guest_email || '').trim(),
     guestsCount: Math.max(1, Number(booking.guestsCount ?? booking.guests_count ?? 1) || 1),
-    checkInDate: String(booking.checkInDate || booking.check_in_date || '').trim(),
-    checkOutDate: String(booking.checkOutDate || booking.check_out_date || '').trim(),
+    checkInDate,
+    checkOutDate,
     nights,
     pricePerNightTzs: pricePerNightTzs || Math.round(totalTzs / nights),
     totalTzs,
     expectedArrivalTime: String(booking.expectedArrivalTime || booking.expected_arrival_time || '').trim(),
     specialRequests: String(booking.specialRequests || booking.special_requests || '').trim(),
     status: String(booking.status || 'confirmed_unpaid').trim().toLowerCase(),
-    createdAt: String(booking.createdAt || booking.created_at || new Date().toISOString()),
+    createdAt: explicitCreatedAt || new Date().toISOString(),
+    lateNightNotice,
     companyName: String(extras?.companyName || '').trim().slice(0, 100),
     companyTin: String(extras?.companyTin || '').trim().slice(0, 40),
     vehiclePlate: String(extras?.vehiclePlate || '').trim().toUpperCase().slice(0, 24),
@@ -557,12 +565,16 @@ export function generateBookingConfirmationPdf(bookingInput, hotel = null, extra
   const hasCompanions = b.companions.length > 0;
   const hasExtras = hasCompany || b.preCheckedIn || hasCompanions;
   const hasSpecialReq = Boolean(b.specialRequests);
+  const lateInfo = b.lateNightNotice && b.lateNightNotice.isLateNightBooking ? b.lateNightNotice : null;
+  const hasLateNotice = Boolean(lateInfo);
+  const compactMode = hasSpecialReq || hasExtras || hasLateNotice;
+  const ultraCompactMode = hasLateNotice && (hasSpecialReq || hasExtras);
 
   const leftCardW = 342;
   const cardGap = 12;
   const qrCardX = MARGIN_X + leftCardW + cardGap;
   const qrCardW = CONTENT_W - leftCardW - cardGap; // 173.28 pt
-  const heroH = hasExtras ? 276 : (hasSpecialReq ? 228 : 242);
+  const heroH = hasExtras ? (hasLateNotice ? 256 : 272) : ((hasSpecialReq || hasLateNotice) ? 220 : 242);
 
   // Left Stay Details Card with subtle shadow
   roundRectFill(MARGIN_X + 1.5, heroTop + 2, leftCardW, heroH, 8, SHADOW_TINT);
@@ -609,7 +621,14 @@ export function generateBookingConfirmationPdf(bookingInput, hotel = null, extra
   const coHuman = formatHumanDate(b.checkOutDate);
   drawText('CHECK-IN', leftPadX + 11, tlTop + 13, 'F2', 6.6, SLATE_500);
   drawText(ciHuman, leftPadX + 11, tlTop + 26.5, 'F2', 9.4, NAVY);
-  drawText('From 13:00 EAT', leftPadX + 11, tlTop + 38.5, 'F1', 7.4, SLATE_700);
+  drawText(
+    lateInfo?.isSameDayImmediate ? 'Immediate (< 06:00 EAT)' : 'From 13:00 EAT',
+    leftPadX + 11,
+    tlTop + 38.5,
+    'F1',
+    7.4,
+    lateInfo?.isSameDayImmediate ? GOLD_INK : SLATE_700
+  );
 
   const nPillTxt = `${b.nights}N`;
   const nPillW = Math.max(34, measureTextWidth(nPillTxt, 'F2', 7.6) + 18);
@@ -638,9 +657,9 @@ export function generateBookingConfirmationPdf(bookingInput, hotel = null, extra
 
   // Conditional Extras Row (only rendered when corporate / pre-check-in / companion data is present)
   if (hasExtras) {
-    const extDivTop = heroTop + 206;
+    const extDivTop = heroTop + (hasLateNotice ? 202 : 206);
     hLine(leftPadX, rightEdgeLeftCard, extDivTop, BORDER, 0.65);
-    const r4Top = extDivTop + 15;
+    const r4Top = extDivTop + 13;
     if (hasCompany) {
       drawField(
         col1X,
@@ -696,7 +715,7 @@ export function generateBookingConfirmationPdf(bookingInput, hotel = null, extra
   const modCount = qrMatrix.modules.size;
   const qrData = qrMatrix.modules.data;
   const quiet = 4;
-  const qrRenderBox = hasExtras ? 138 : 128;
+  const qrRenderBox = hasExtras ? (hasLateNotice ? 128 : 138) : ((hasSpecialReq || hasLateNotice) ? 122 : 128);
   const qrBodyTop = heroTop + 25;
   const qrBodyH = heroH - 25;
   const modSize = qrRenderBox / (modCount + quiet * 2);
@@ -740,22 +759,38 @@ export function generateBookingConfirmationPdf(bookingInput, hotel = null, extra
 
   // 4. CONDITIONAL SECTION: STAY PREFERENCES & SPECIAL REQUESTS (STRICTLY ONLY IF PROVIDED)
   if (hasSpecialReq) {
-    const reqLines = wrapTextToWidth(b.specialRequests, CONTENT_W - 28, 'F1', 8.3, 3);
+    const reqLines = wrapTextToWidth(b.specialRequests, CONTENT_W - 28, 'F1', 8.2, ultraCompactMode ? 2 : 3);
     if (reqLines.length > 0) {
-      cursorY += 12;
-      const reqH = 22 + reqLines.length * 12.2 + 8;
+      cursorY += ultraCompactMode ? 8 : 12;
+      const reqH = 20 + reqLines.length * 11.4 + 6;
       roundRectFillStroke(MARGIN_X, cursorY, CONTENT_W, reqH, 7, CHAMPAGNE, GOLD_BORDER, 0.85);
       rectFill(MARGIN_X, cursorY + 4, 3.5, reqH - 8, GOLD);
-      drawText('STAY PREFERENCES & SPECIAL REQUESTS', MARGIN_X + 12, cursorY + 15.0, 'F2', 7.2, GOLD_INK);
+      drawText('STAY PREFERENCES & SPECIAL REQUESTS', MARGIN_X + 12, cursorY + 14.0, 'F2', 7.2, GOLD_INK);
       reqLines.forEach((line, idx) => {
-        drawText(line, MARGIN_X + 12, cursorY + 27.5 + idx * 12.2, 'F1', 8.3, SLATE_700);
+        drawText(line, MARGIN_X + 12, cursorY + 25.5 + idx * 11.4, 'F1', 8.2, SLATE_700);
       });
       cursorY += reqH;
     }
   }
 
+  // 4B. CONDITIONAL SECTION: LATE-NIGHT BOOKING NOTICE (STRICTLY ONLY WHEN BOOKED PAST MIDNIGHT 00:00-05:59 EAT)
+  if (lateInfo) {
+    const lateNoteLines = wrapTextToWidth(lateInfo.shortPdfNote, CONTENT_W - 28, 'F1', 8.1, 2);
+    if (lateNoteLines.length > 0) {
+      cursorY += ultraCompactMode ? 7 : 10;
+      const lateH = 20 + lateNoteLines.length * 11.4 + 6;
+      roundRectFillStroke(MARGIN_X, cursorY, CONTENT_W, lateH, 7, GOLD_SOFT_BG, GOLD_BORDER, 0.85);
+      rectFill(MARGIN_X, cursorY + 4, 3.5, lateH - 8, GOLD);
+      drawText(sanitizePdfText(lateInfo.title).toUpperCase(), MARGIN_X + 12, cursorY + 14.0, 'F2', 7.2, GOLD_INK);
+      lateNoteLines.forEach((line, idx) => {
+        drawText(line, MARGIN_X + 12, cursorY + 25.5 + idx * 11.4, 'F1', 8.1, INK);
+      });
+      cursorY += lateH;
+    }
+  }
+
   // 5. OFFICIAL ITEMIZED RECEIPT & RESERVATION FOLIO
-  const secGap = hasSpecialReq || hasExtras ? 14 : 22;
+  const secGap = ultraCompactMode ? 10 : (compactMode ? 13 : 22);
   cursorY += secGap;
 
   // Section Title Strip
@@ -765,13 +800,13 @@ export function generateBookingConfirmationPdf(bookingInput, hotel = null, extra
   const rcptBadgeW = measureTextWidth(rcptNumTxt, 'F2', 7.3) + 16;
   roundRectFillStroke(PAGE_W - MARGIN_X - rcptBadgeW, cursorY - 2, rcptBadgeW, 18, 9, CHAMPAGNE, GOLD_BORDER, 0.75);
   drawTextCenter(rcptNumTxt, PAGE_W - MARGIN_X - rcptBadgeW / 2, cursorY + 10.2, 'F2', 7.3, GOLD_INK);
-  cursorY += 22;
+  cursorY += ultraCompactMode ? 19 : 22;
 
-  const subH = 24;
-  const thH = 22;
-  const rowH = (hasSpecialReq || hasExtras) ? 24 : 28;
-  const totalBarH = 34;
-  const payFootH = 24;
+  const subH = ultraCompactMode ? 21 : 24;
+  const thH = ultraCompactMode ? 20 : 22;
+  const rowH = ultraCompactMode ? 21 : (compactMode ? 24 : 28);
+  const totalBarH = ultraCompactMode ? 30 : 34;
+  const payFootH = ultraCompactMode ? 21 : 24;
   const receiptBoxH = subH + thH + rowH * 3 + totalBarH + payFootH;
 
   // Outer card shadow + crisp rounded border
@@ -888,10 +923,10 @@ export function generateBookingConfirmationPdf(bookingInput, hotel = null, extra
   cursorY += receiptBoxH;
 
   // 6. RECEPTION & STAY POLICIES + BILINGUAL TAXI DIRECTIONS
-  cursorY += secGap;
+  cursorY += ultraCompactMode ? 10 : secGap;
   const infoCardGap = 14;
   const infoCardW = (CONTENT_W - infoCardGap) / 2;
-  const infoCardH = 124;
+  const infoCardH = ultraCompactMode ? 116 : 124;
 
   // Left Card: Reception & Stay Policies (NO Support Email)
   roundRectFill(MARGIN_X + 1.5, cursorY + 2, infoCardW, infoCardH, 8, SHADOW_TINT);
@@ -902,15 +937,16 @@ export function generateBookingConfirmationPdf(bookingInput, hotel = null, extra
   drawText('RECEPTION & STAY POLICIES', MARGIN_X + 18, cursorY + 15.5, 'F2', 8.0, NAVY);
 
   const policyRows = [
-    ['Check-In / Out:', 'From 13:00 EAT  |  By 10:00 EAT', null, null],
-    ['Late Arrivals:', 'Same-day entry until 06:00 EAT (24/7 desk)', null, null],
+    ['Check-In / Out:', lateInfo?.isSameDayImmediate ? 'Immediate (<06:00 EAT) | Out 10:00 EAT' : 'From 13:00 EAT  |  By 10:00 EAT', null, null],
+    ['Front Desk:', '24/7 Reception & Guarded Parking', null, null],
     ['Cancellation:', 'Free anytime before arrival', null, null],
     ['Phone:', b.hotelPhone, `tel:${b.hotelPhone}`, LINK_BLUE],
     ['WhatsApp:', `+${b.hotelWhatsapp}`, `https://wa.me/${b.hotelWhatsapp}`, EMERALD_INK],
   ];
   const polValX = MARGIN_X + 82;
+  const polRowStep = ultraCompactMode ? 16.0 : 17.4;
   policyRows.forEach(([label, val, uri, valRgb], idx) => {
-    const rowBaseline = cursorY + 41 + idx * 17.4;
+    const rowBaseline = cursorY + (ultraCompactMode ? 39 : 41) + idx * polRowStep;
     drawText(label, MARGIN_X + 11, rowBaseline, 'F2', 7.6, SLATE_500);
     const displayVal = clipTextToWidth(val, infoCardW - (polValX - MARGIN_X) - 10, uri ? 'F2' : 'F1', 7.8);
     drawText(displayVal, polValX, rowBaseline, uri ? 'F2' : 'F1', 7.8, valRgb || INK);
@@ -931,25 +967,29 @@ export function generateBookingConfirmationPdf(bookingInput, hotel = null, extra
   drawText('TAXI DIRECTIONS (ONYESHA DEREVA)', rightCardX + 18, cursorY + 15.5, 'F2', 7.6, EMERALD_INK);
 
   const dirInnerW = infoCardW - 22;
-  drawText('KISWAHILI:', rightCardX + 11, cursorY + 35, 'F2', 7.0, EMERALD_INK);
+  const dirStep = ultraCompactMode ? 9.0 : 9.5;
+  const swStartTop = cursorY + (ultraCompactMode ? 33.5 : 35);
+  drawText('KISWAHILI:', rightCardX + 11, swStartTop, 'F2', 7.0, EMERALD_INK);
   const swLines = wrapTextToWidth(b.swahiliAddress, dirInnerW, 'F1', 7.6, 2);
   swLines.forEach((line, idx) => {
-    drawText(line, rightCardX + 11, cursorY + 44.5 + idx * 9.5, 'F1', 7.6, INK);
+    drawText(line, rightCardX + 11, swStartTop + 9.5 + idx * dirStep, 'F1', 7.6, INK);
   });
 
-  const enLabelTop = cursorY + 44.5 + Math.max(1, swLines.length) * 9.5 + 8.5;
+  const enLabelTop = swStartTop + 9.5 + Math.max(1, swLines.length) * dirStep + (ultraCompactMode ? 6.5 : 8.5);
   drawText('ENGLISH:', rightCardX + 11, enLabelTop, 'F2', 7.0, EMERALD_INK);
   const enLines = wrapTextToWidth(`${b.hotelName} - ${b.hotelAddress}`, dirInnerW, 'F1', 7.6, 2);
   enLines.forEach((line, idx) => {
-    drawText(line, rightCardX + 11, enLabelTop + 9.5 + idx * 9.5, 'F1', 7.6, INK);
+    drawText(line, rightCardX + 11, enLabelTop + 9.5 + idx * dirStep, 'F1', 7.6, INK);
   });
 
-  hLine(rightCardX + 11, rightCardX + infoCardW - 11, cursorY + 100, BORDER, 0.6);
-  drawText('24/7 RECEPTION:', rightCardX + 11, cursorY + 113.5, 'F2', 7.0, SLATE_500);
+  const dirRuleTop = cursorY + infoCardH - 22;
+  const dirFootBaseline = cursorY + infoCardH - 9.5;
+  hLine(rightCardX + 11, rightCardX + infoCardW - 11, dirRuleTop, BORDER, 0.6);
+  drawText('24/7 RECEPTION:', rightCardX + 11, dirFootBaseline, 'F2', 7.0, SLATE_500);
   drawText(
     clipTextToWidth(`${b.hotelPhone}  |  GPS: ${b.lat.toFixed(4)}, ${b.lng.toFixed(4)}`, dirInnerW - 72, 'F2', 7.4),
     rightCardX + 80,
-    cursorY + 113.5,
+    dirFootBaseline,
     'F2',
     7.4,
     INK

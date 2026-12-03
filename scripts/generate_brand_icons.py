@@ -16,12 +16,13 @@ DEFAULT_SOURCE = Path(
     r"C:\Users\MKT\.gemini\antigravity\brain\4bedb136-014b-4af5-bc48-97409e065b5c\.user_uploaded\media_1796321976266_6794e1c8.jpg"
 )
 PREVIEW_PATH = Path(
-    r"C:\Users\MKT\.gemini\antigravity\brain\4bedb136-014b-4af5-bc48-97409e065b5c\favicon-preview-sheet.png"
+    r"C:\Users\MKT\.gemini\antigravity\brain\1563dcde-2d07-4f34-ae56-610f9ff45775\favicon-preview-sheet.png"
 )
 
 BG_RGB = (24, 24, 24)  # #181818
 MASTER_SIZE = 1024
-EMBLEM_TARGET_WIDTH = 680  # ~66.4% of 1024px -> leaves ~22.8% circular-safe margin
+EMBLEM_TARGET_WIDTH = 680  # ~66.4% of 1024px -> leaves ~22.8% circular-safe margin for Google Search SERP
+TAB_EMBLEM_TARGET_WIDTH = 810  # ~79.1% of 1024px -> bold, legible emblem in 16x16 and 32x32 square browser tabs
 
 
 def luminance_to_rgba(rgb_arr: np.ndarray, low: float = 48.0, high: float = 210.0) -> Image.Image:
@@ -81,7 +82,7 @@ def resize_icon(master: Image.Image, size: int, sharpen_small: bool = True) -> I
 def write_favicon_svg(emblem_rgba: Image.Image, out_path: Path) -> None:
     """Generate compact self-contained 512x512 SVG embedding lossless white/alpha PNG emblem."""
     ew, eh = emblem_rgba.size
-    w512 = round(EMBLEM_TARGET_WIDTH * (512.0 / MASTER_SIZE))
+    w512 = round(TAB_EMBLEM_TARGET_WIDTH * (512.0 / MASTER_SIZE))
     h512 = round(eh * (w512 / ew))
     x512 = (512 - w512) // 2
     y512 = (512 - h512) // 2
@@ -93,11 +94,13 @@ def write_favicon_svg(emblem_rgba: Image.Image, out_path: Path) -> None:
     b64 = base64.b64encode(buf.getvalue()).decode("ascii")
 
     svg = (
-        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" '
-        'role="img" aria-label="ILONGOSTAN LODGE Logo">\n'
+        '<svg xmlns="http://www.w3.org/2000/svg" '
+        'xmlns:xlink="http://www.w3.org/1999/xlink" '
+        'viewBox="0 0 512 512" role="img" aria-label="ILONGOSTAN LODGE Logo">\n'
         '  <rect width="512" height="512" fill="#181818"/>\n'
         f'  <image x="{x512}" y="{y512}" width="{w512}" height="{h512}" '
-        f'href="data:image/png;base64,{b64}"/>\n'
+        f'href="data:image/png;base64,{b64}" '
+        f'xlink:href="data:image/png;base64,{b64}"/>\n'
         '</svg>\n'
     )
     out_path.write_text(svg, encoding="utf-8")
@@ -112,7 +115,8 @@ def build_circle_mask(size: int) -> Image.Image:
 
 
 def generate_preview_sheet(
-    master: Image.Image,
+    serp_master: Image.Image,
+    tab_master: Image.Image,
     icon48: Image.Image,
     icon96: Image.Image,
     icon180: Image.Image,
@@ -154,15 +158,15 @@ def generate_preview_sheet(
 
     # Zoomed circular crop inspector (120px)
     draw.text((620, 70), "Circular Crop Check (120px)", fill=(154, 160, 166), font=font_sm)
-    c120 = master.resize((120, 120), Image.Resampling.LANCZOS).convert("RGBA")
+    c120 = serp_master.resize((120, 120), Image.Resampling.LANCZOS).convert("RGBA")
     c120.putalpha(build_circle_mask(120))
     draw.ellipse((618, 98, 742, 222), outline=(212, 175, 55), width=2)
     sheet.paste(c120, (620, 100), c120)
 
-    # Browser tab strip previews (light and dark tabs at 16px)
-    draw.text((810, 70), "Browser Tab Strips (16px)", fill=(154, 160, 166), font=font_sm)
+    # Browser tab strip previews (light and dark tabs at 16px using tab_master)
+    draw.text((810, 70), "Browser Tab Strips (16px tab_master)", fill=(154, 160, 166), font=font_sm)
     draw.rounded_rectangle((810, 100, 1290, 144), radius=10, fill=(45, 46, 52), outline=(80, 82, 90))
-    i16 = resize_icon(master, 16, sharpen_small=True)
+    i16 = resize_icon(tab_master, 16, sharpen_small=True)
     sheet.paste(i16, (826, 114))
     draw.text((852, 113), "ILONGOSTAN LODGE", fill=(240, 240, 240), font=font_sm)
     draw.rounded_rectangle((810, 164, 1290, 208), radius=10, fill=(242, 244, 247), outline=(210, 214, 220))
@@ -208,23 +212,31 @@ def main() -> None:
     emblem_trimmed = trim_alpha(band1_crop)
     print(f"Trimmed emblem bbox size: {emblem_trimmed.size}")
 
-    # 3. Build 1024x1024 square master & downsampled raster favicons
-    master, _ = build_square_master(emblem_trimmed)
-    icon512 = resize_icon(master, 512, sharpen_small=False)
-    icon192 = resize_icon(master, 192, sharpen_small=False)
-    icon180 = resize_icon(master, 180, sharpen_small=False)
-    icon96 = resize_icon(master, 96, sharpen_small=False)
-    icon48 = resize_icon(master, 48, sharpen_small=True)
-    icon32 = resize_icon(master, 32, sharpen_small=True)
-    icon16 = resize_icon(master, 16, sharpen_small=True)
+    # 3. Build two square masters:
+    #    - serp_master: circular-safe padding (680px emblem) for 48/96/144/192/512/180px icons (Google SERP + touch)
+    #    - tab_master: bold 810px emblem (~10% padding) for crisp 16x16 and 32x32 browser tab icons
+    serp_master, _ = build_square_master(emblem_trimmed, target_width=EMBLEM_TARGET_WIDTH)
+    tab_master, _ = build_square_master(emblem_trimmed, target_width=TAB_EMBLEM_TARGET_WIDTH)
+
+    icon512 = resize_icon(serp_master, 512, sharpen_small=False)
+    icon192 = resize_icon(serp_master, 192, sharpen_small=False)
+    icon180 = resize_icon(serp_master, 180, sharpen_small=False)
+    icon144 = resize_icon(serp_master, 144, sharpen_small=False)
+    icon96 = resize_icon(serp_master, 96, sharpen_small=False)
+    icon48 = resize_icon(serp_master, 48, sharpen_small=True)
+    icon32 = resize_icon(tab_master, 32, sharpen_small=True)
+    icon16 = resize_icon(tab_master, 16, sharpen_small=True)
 
     icon512.save(PUBLIC_DIR / "favicon-512x512.png", format="PNG", optimize=True)
     icon192.save(PUBLIC_DIR / "favicon-192x192.png", format="PNG", optimize=True)
     icon180.save(PUBLIC_DIR / "apple-touch-icon.png", format="PNG", optimize=True)
+    icon144.save(PUBLIC_DIR / "favicon-144x144.png", format="PNG", optimize=True)
     icon96.save(PUBLIC_DIR / "favicon-96x96.png", format="PNG", optimize=True)
     icon48.save(PUBLIC_DIR / "favicon-48x48.png", format="PNG", optimize=True)
+    icon32.save(PUBLIC_DIR / "favicon-32x32.png", format="PNG", optimize=True)
+    icon16.save(PUBLIC_DIR / "favicon-16x16.png", format="PNG", optimize=True)
 
-    # Multi-size ICO with explicitly sharpened 16, 32, and 48px frames
+    # Multi-size ICO: 48px circular-safe + crisp 32px/16px tab icons
     icon48.save(
         PUBLIC_DIR / "favicon.ico",
         format="ICO",
@@ -232,12 +244,13 @@ def main() -> None:
         append_images=[icon32, icon16],
     )
 
-    # 4. Self-contained crisp SVG
+    # 4. Self-contained crisp SVG (tab_master proportions + dual href/xlink:href)
     write_favicon_svg(emblem_trimmed, PUBLIC_DIR / "favicon.svg")
 
     # 5. Visual QA preview contact sheet
     generate_preview_sheet(
-        master=master,
+        serp_master=serp_master,
+        tab_master=tab_master,
         icon48=icon48,
         icon96=icon96,
         icon180=icon180,
@@ -250,8 +263,11 @@ def main() -> None:
         "logo.png",
         "favicon.ico",
         "favicon.svg",
+        "favicon-16x16.png",
+        "favicon-32x32.png",
         "favicon-48x48.png",
         "favicon-96x96.png",
+        "favicon-144x144.png",
         "favicon-192x192.png",
         "favicon-512x512.png",
         "apple-touch-icon.png",

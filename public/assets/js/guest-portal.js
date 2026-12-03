@@ -1921,11 +1921,6 @@
         }).join('')
         : `<p style="color:var(--white-muted);padding:16px 0;">Checking available rooms...</p>`;
 
-      const qbDayInfo = bookingApi.getHotelBusinessDayInfo?.();
-      const qbLateBanner = qbDayInfo?.isLateNightWindow
-        ? `<div class="ilo-late-night-banner" role="status"><div class="ilo-late-night-banner-copy"><strong>Late-Night Same-Day Booking (until 06:00 EAT)</strong><span>Bookings before 06:00 EAT (${esc(qbDayInfo.eatTime)} EAT) still belong to the <strong>${esc(qbDayInfo.businessDay)}</strong> hotel day with immediate entry. Check-out stays <strong>${esc(qbDayInfo.nextBusinessDay)} at 10:00 EAT</strong>.</span></div></div>`
-        : '';
-
       return `
         <div class="portal-card" style="margin-bottom:22px;">
           <div class="ilo-meta-k">SAVED DESTINATIONS &amp; ROOM RESERVATIONS</div>
@@ -1934,7 +1929,6 @@
         </div>
 
         <div class="portal-card">
-          ${qbLateBanner}
           <div class="avail-widget-header" style="margin-bottom:18px;">
             <div>
               <span class="branch-live-pill"><span class="live-dot"></span> ${avail ? ((avail.totalAvailableCount || 0) > 0 ? `Rooms Available in ${esc(avail.hotel.city)}` : 'Sold Out for Selected Dates') : 'Instant Room Availability'}</span>
@@ -1977,9 +1971,30 @@
       `;
     }
 
+    function enforcePortalRolloverDates() {
+      const minIso = todayIso();
+      let changed = false;
+      if (!state.quickBookCi || state.quickBookCi < minIso) {
+        const prevCi = state.quickBookCi;
+        const prevCo = state.quickBookCo;
+        const rawN = prevCi && prevCo ? Math.round((Date.parse(`${prevCo}T12:00:00Z`) - Date.parse(`${prevCi}T12:00:00Z`)) / 86_400_000) : 1;
+        const keepN = Number.isFinite(rawN) && rawN >= 1 && rawN <= 60 ? rawN : 1;
+        state.quickBookCi = minIso;
+        state.quickBookCo = addDaysIso(minIso, keepN);
+        state.quickBookData = null;
+        changed = true;
+      } else if (!state.quickBookCo || state.quickBookCo <= state.quickBookCi) {
+        state.quickBookCo = addDaysIso(state.quickBookCi, 1);
+        state.quickBookData = null;
+        changed = true;
+      }
+      return changed;
+    }
+
     async function loadQuickBookAvailability(slugOverride = null) {
       const slug = slugOverride || state.quickBookBranch || passApi.getGuestPrefill()?.preferredBranch || 'dodoma';
       state.quickBookBranch = slug;
+      enforcePortalRolloverDates();
       const ci = state.quickBookCi || todayIso();
       const co = state.quickBookCo > ci ? state.quickBookCo : addDaysIso(ci, 1);
       state.quickBookCo = co;
@@ -1987,6 +2002,13 @@
         const res = await fetch(`/api/hotels/${encodeURIComponent(slug)}/availability?checkIn=${encodeURIComponent(ci)}&checkOut=${encodeURIComponent(co)}`);
         const data = await res.json();
         if (res.ok && data?.ok) {
+          if (data.businessDayInfo) {
+            bookingApi.syncServerClockFromApi?.(data.businessDayInfo);
+          }
+          if (data.checkInDate && data.checkInDate > state.quickBookCi) {
+            state.quickBookCi = data.checkInDate;
+            state.quickBookCo = data.checkOutDate || addDaysIso(data.checkInDate, 1);
+          }
           state.quickBookData = data;
           if (state.activeTab === 'book') renderDashboard();
         }
@@ -2245,23 +2267,32 @@
       const ovCi = document.getElementById('ovCi');
       const ovCo = document.getElementById('ovCo');
       if (ovCi && ovCo) {
-        const minIso = todayIso();
-        ovCi.addEventListener('change', () => {
-          if (ovCi.value < minIso) ovCi.value = minIso;
+        const syncOvDates = () => {
+          const minIso = todayIso();
+          ovCi.min = minIso;
+          if (!ovCi.value || ovCi.value < minIso) ovCi.value = minIso;
           ovCo.min = addDaysIso(ovCi.value, 1);
           if (ovCo.value <= ovCi.value) ovCo.value = addDaysIso(ovCi.value, 1);
           state.quickBookCi = ovCi.value;
           state.quickBookCo = ovCo.value;
-        });
+        };
+        ovCi.addEventListener('input', syncOvDates);
+        ovCi.addEventListener('change', syncOvDates);
         ovCo.addEventListener('change', () => {
+          const minIso = todayIso();
+          if (ovCi.value < minIso) ovCi.value = minIso;
           if (ovCo.value <= ovCi.value) ovCo.value = addDaysIso(ovCi.value, 1);
+          state.quickBookCi = ovCi.value;
           state.quickBookCo = ovCo.value;
         });
         workspace.querySelectorAll('[data-ov-nights]').forEach(chip => {
           chip.addEventListener('click', () => {
+            const minIso = todayIso();
             const n = Math.max(1, Number(chip.dataset.ovNights || 1));
             const ci = ovCi.value >= minIso ? ovCi.value : minIso;
+            ovCi.min = minIso;
             ovCi.value = ci;
+            ovCo.min = addDaysIso(ci, 1);
             ovCo.value = addDaysIso(ci, n);
             state.quickBookCi = ci;
             state.quickBookCo = ovCo.value;
@@ -2271,9 +2302,12 @@
       }
       document.getElementById('dashQuickSearchForm')?.addEventListener('submit', e => {
         e.preventDefault();
+        const minIso = todayIso();
+        const rawOvCi = document.getElementById('ovCi')?.value || minIso;
         state.quickBookBranch = document.getElementById('ovBranch')?.value || 'dodoma';
-        state.quickBookCi = document.getElementById('ovCi')?.value || todayIso();
-        state.quickBookCo = document.getElementById('ovCo')?.value || addDaysIso(state.quickBookCi, 1);
+        state.quickBookCi = rawOvCi >= minIso ? rawOvCi : minIso;
+        const rawOvCo = document.getElementById('ovCo')?.value || '';
+        state.quickBookCo = rawOvCo > state.quickBookCi ? rawOvCo : addDaysIso(state.quickBookCi, 1);
         state.quickBookData = null;
         state.activeTab = 'book';
         setUrlTabHash('book');
@@ -2496,23 +2530,31 @@
       const qbCi = document.getElementById('qbCi');
       const qbCo = document.getElementById('qbCo');
       if (qbCi && qbCo) {
-        const minIso = todayIso();
-        qbCi.addEventListener('change', () => {
+        const syncQbDates = () => {
+          const minIso = todayIso();
+          qbCi.min = minIso;
           state.quickBookCi = qbCi.value >= minIso ? qbCi.value : minIso;
           qbCi.value = state.quickBookCi;
           qbCo.min = addDaysIso(state.quickBookCi, 1);
           if (qbCo.value <= state.quickBookCi) qbCo.value = addDaysIso(state.quickBookCi, 1);
           state.quickBookCo = qbCo.value;
-        });
+        };
+        qbCi.addEventListener('input', syncQbDates);
+        qbCi.addEventListener('change', syncQbDates);
         qbCo.addEventListener('change', () => {
+          const minIso = todayIso();
+          if (state.quickBookCi < minIso) state.quickBookCi = minIso;
           if (qbCo.value <= state.quickBookCi) qbCo.value = addDaysIso(state.quickBookCi, 1);
           state.quickBookCo = qbCo.value;
         });
         workspace.querySelectorAll('[data-qb-nights]').forEach(chip => {
           chip.addEventListener('click', () => {
+            const minIso = todayIso();
             const n = Math.max(1, Number(chip.dataset.qbNights || 1));
             const ci = qbCi.value >= minIso ? qbCi.value : minIso;
+            qbCi.min = minIso;
             qbCi.value = ci;
+            qbCo.min = addDaysIso(ci, 1);
             qbCo.value = addDaysIso(ci, n);
             state.quickBookCi = ci;
             state.quickBookCo = qbCo.value;
@@ -2667,6 +2709,32 @@
         if (state.activeTab === 'book') loadQuickBookAvailability();
       }
     });
+
+    const checkPortalRolloverNow = () => {
+      if (enforcePortalRolloverDates() && state.session?.authenticated) {
+        if (state.activeTab === 'book') loadQuickBookAvailability();
+        else renderDashboard();
+      }
+    };
+    let portalCutoffTimer = null;
+    const schedulePortalCutoffTimer = () => {
+      if (portalCutoffTimer) clearTimeout(portalCutoffTimer);
+      const waitMs = bookingApi.msUntilNextCutoffEat?.() || 60_000;
+      portalCutoffTimer = setTimeout(() => {
+        checkPortalRolloverNow();
+        schedulePortalCutoffTimer();
+      }, waitMs);
+      if (typeof portalCutoffTimer?.unref === 'function') portalCutoffTimer.unref();
+    };
+    bookingApi.registerCutoffRescheduler?.(schedulePortalCutoffTimer);
+    schedulePortalCutoffTimer();
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') checkPortalRolloverNow();
+    });
+    window.addEventListener('focus', checkPortalRolloverNow);
+    window.addEventListener('pageshow', checkPortalRolloverNow);
+    const portalGuardInterval = setInterval(checkPortalRolloverNow, 30_000);
+    if (typeof portalGuardInterval?.unref === 'function') portalGuardInterval.unref();
 
     loadHotelsSummary().then(() => {
       if (state.session?.authenticated && state.activeTab === 'book') renderDashboard();
