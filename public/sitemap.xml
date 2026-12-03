@@ -1,8 +1,9 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
-  <url><loc>https://ilongostan-lodge-web.ilongostanlodge.workers.dev/</loc><priority>1.0</priority></url>
-  <url><loc>https://ilongostan-lodge-web.ilongostanlodge.workers.dev/dodoma</loc><priority>0.9</priority></url>
-  <url><loc>https://ilongostan-lodge-web.ilongostanlodge.workers.dev/mbeya</loc><priority>0.9</priority></url>
-  <url><loc>https://ilongostan-lodge-web.ilongostanlodge.workers.dev/dar</loc><priority>0.9</priority></url>
-  <url><loc>https://ilongostan-lodge-web.ilongostanlodge.workers.dev/portal</loc><priority>0.7</priority></url>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:image="http://www.google.com/schemas/sitemap-image/1.1">
+  <url><loc>https://ilongostan.com/</loc><lastmod>2026-12-04</lastmod><changefreq>daily</changefreq><priority>1.0</priority><image:image><image:loc>https://ilongostan.com/media/tour/IMG-20260330-WA0016.webp?v=hd2</image:loc><image:title>ILONGOSTAN LODGE</image:title></image:image></url>
+  <url><loc>https://ilongostan.com/dodoma</loc><lastmod>2026-12-04</lastmod><changefreq>daily</changefreq><priority>0.9</priority><image:image><image:loc>https://ilongostan.com/media/tour/IMG-20260330-WA0016.webp?v=hd2</image:loc><image:title>Ilongostan Lodge Dodoma — 17 Luxury Rooms</image:title></image:image></url>
+  <url><loc>https://ilongostan.com/mbeya</loc><lastmod>2026-12-04</lastmod><changefreq>daily</changefreq><priority>0.9</priority><image:image><image:loc>https://ilongostan.com/media/tour/IMG-20260330-WA0018.webp?v=hd2</image:loc><image:title>Ilongostan Lodge Mbeya — Southern Highlands</image:title></image:image></url>
+  <url><loc>https://ilongostan.com/dar</loc><lastmod>2026-12-04</lastmod><changefreq>daily</changefreq><priority>0.9</priority><image:image><image:loc>https://ilongostan.com/media/tour/IMG-20260330-WA0015.webp?v=hd2</image:loc><image:title>Ilongostan Lodge Dar es Salaam — Airport Rd</image:title></image:image></url>
+  <url><loc>https://ilongostan.com/portal</loc><lastmod>2026-12-04</lastmod><changefreq>weekly</changefreq><priority>0.7</priority></url>
+  <url><loc>https://ilongostan.com/privacy</loc><lastmod>2026-12-04</lastmod><changefreq>monthly</changefreq><priority>0.4</priority></url>
 </urlset>

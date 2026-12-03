@@ -1,5 +1,10 @@
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
+export const HOTEL_TIMEZONE_OFFSET_HOURS = 3;
+export const BUSINESS_DAY_CUTOFF_HOUR_EAT = 6;
+export const STANDARD_CHECK_IN_TIME = '13:00';
+export const STANDARD_CHECK_OUT_TIME = '10:00';
+
 export function safeJsonParse(raw, fallback = []) {
   try {
     const parsed = JSON.parse(raw || '');
@@ -9,8 +14,64 @@ export function safeJsonParse(raw, fallback = []) {
   }
 }
 
-export function todayUtcIso() {
-  return new Date().toISOString().slice(0, 10);
+export function todayUtcIso(nowMs = Date.now()) {
+  const ms = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now();
+  return new Date(ms).toISOString().slice(0, 10);
+}
+
+export function todayEatIso(nowMs = Date.now()) {
+  const ms = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now();
+  return new Date(ms + HOTEL_TIMEZONE_OFFSET_HOURS * 3600_000).toISOString().slice(0, 10);
+}
+
+/**
+ * Returns the active hotel business day in East Africa Time (UTC+3),
+ * rolling over at 06:00 EAT (so 00:00–05:59 EAT belongs to yesterday's business day).
+ */
+export function hotelBusinessDayEatIso(nowMs = Date.now()) {
+  const ms = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now();
+  return new Date(ms + (HOTEL_TIMEZONE_OFFSET_HOURS - BUSINESS_DAY_CUTOFF_HOUR_EAT) * 3600_000)
+    .toISOString()
+    .slice(0, 10);
+}
+
+export function getHotelBusinessDayInfo(nowMs = Date.now()) {
+  const ms = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now();
+  const eatDate = new Date(ms + HOTEL_TIMEZONE_OFFSET_HOURS * 3600_000);
+  const calendarDateEat = eatDate.toISOString().slice(0, 10);
+  const eatHour = eatDate.getUTCHours();
+  const eatMinute = eatDate.getUTCMinutes();
+  const eatTime = `${String(eatHour).padStart(2, '0')}:${String(eatMinute).padStart(2, '0')}`;
+  const businessDay = hotelBusinessDayEatIso(ms);
+  return {
+    businessDay,
+    nextBusinessDay: addDaysIso(businessDay, 1),
+    calendarDateEat,
+    eatTime,
+    eatHour,
+    eatMinute,
+    isLateNightWindow: businessDay < calendarDateEat,
+    cutoffTimeEat: '06:00',
+    checkInTimeEat: STANDARD_CHECK_IN_TIME,
+    checkOutTimeEat: STANDARD_CHECK_OUT_TIME,
+    serverNowMs: ms,
+  };
+}
+
+async function runBatchWithRetry(db, stmts, attempts = 3) {
+  let lastErr;
+  for (let i = 0; i < attempts; i++) {
+    try {
+      return await db.batch(stmts);
+    } catch (err) {
+      lastErr = err;
+      const msg = String(err?.message || err || '');
+      const transient = /D1_ERROR|SQLITE_BUSY|SQLITE_LOCKED|database is locked|cannot start a transaction|Network connection lost|internal error|reset|timeout|temporarily/i.test(msg);
+      if (!transient || i === attempts - 1) throw err;
+      await new Promise(r => setTimeout(r, 65 * (i + 1)));
+    }
+  }
+  throw lastErr;
 }
 
 export function addDaysIso(dateStr, days) {
@@ -67,7 +128,7 @@ export function inferRoomTypeId(hotelId, room, existingRoomTypeById = new Map(),
  * Queries indexed availability for a hotel over [checkInDate, checkOutDate).
  * Guardrail #1: Always uses composite indexes idx_avail_hotel_date / idx_avail_hotel_type_date.
  */
-export async function queryHotelAvailability(db, hotelSlugOrId, checkInDate, checkOutDate) {
+export async function queryHotelAvailability(db, hotelSlugOrId, checkInDate, checkOutDate, nowMs = Date.now()) {
   const hotel = await db.prepare(
     'SELECT * FROM hotels WHERE slug = ? OR id = ? LIMIT 1'
   ).bind(hotelSlugOrId, hotelSlugOrId).first();
@@ -78,6 +139,7 @@ export async function queryHotelAvailability(db, hotelSlugOrId, checkInDate, che
     throw Object.assign(new Error('Invalid date range (must be 1 to 60 nights)'), { status: 400, code: 'INVALID_DATE_RANGE' });
   }
   const nights = stayDates.length;
+  const businessDayInfo = getHotelBusinessDayInfo(nowMs);
 
   const [tierRows, roomRows, busyRows, heatmapRows, syncRow] = await Promise.all([
     db.prepare('SELECT * FROM room_types WHERE hotel_id = ? ORDER BY sort_order ASC').bind(hotel.id).all(),
@@ -87,7 +149,7 @@ export async function queryHotelAvailability(db, hotelSlugOrId, checkInDate, che
     ).bind(hotel.id, checkInDate, checkOutDate).all(),
     db.prepare(
       "SELECT DISTINCT date, room_id FROM availability_calendar WHERE hotel_id = ? AND date >= ? AND date < ? AND status != 'available' ORDER BY date ASC"
-    ).bind(hotel.id, todayUtcIso(), addDaysIso(todayUtcIso(), 30)).all(),
+    ).bind(hotel.id, businessDayInfo.businessDay, addDaysIso(businessDayInfo.businessDay, 30)).all(),
     db.prepare('SELECT pms_epoch, pms_seq, business_day, last_synced_at, last_status FROM sync_state WHERE hotel_id = ?').bind(hotel.id).first(),
   ]);
 
@@ -175,23 +237,75 @@ export async function queryHotelAvailability(db, hotelSlugOrId, checkInDate, che
     tiers,
     heatmap,
     sync: syncRow || null,
+    businessDayInfo,
   };
 }
 
 /**
- * Reconciles a PMS snapshot into D1 `rooms`, `hotels`, and 90-day `availability_calendar`.
+ * Reconciles a PMS snapshot into D1 `rooms`, `hotels`, and 90-day `availability_calendar` atomically.
+ * Guards against out-of-order stale snapshots using monotonic `(epoch, seq)` ordering.
  */
-export async function reconcileSnapshotToD1(db, snapshot, statusLabel = 'synced') {
+export async function reconcileSnapshotToD1(db, snapshot, statusLabel = 'synced', options = {}) {
   if (!snapshot || !snapshot.lodgeId) return { ok: false, reason: 'INVALID_SNAPSHOT' };
   const hotelId = String(snapshot.lodgeId);
-  const nowIso = new Date().toISOString();
-  const windowStart = snapshot.currentBusinessDay || todayUtcIso();
+  const nowMs = Number.isFinite(Number(options?.nowMs)) ? Number(options.nowMs) : Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+  const windowStart = ISO_DATE_RE.test(String(snapshot.currentBusinessDay || ''))
+    ? String(snapshot.currentBusinessDay)
+    : hotelBusinessDayEatIso(nowMs);
   const windowEnd = addDaysIso(windowStart, 95);
 
-  const [existingRoomsRes, existingTiersRes] = await Promise.all([
+  const [existingRoomsRes, existingTiersRes, curSync] = await Promise.all([
     db.prepare('SELECT id, room_type_id FROM rooms WHERE hotel_id = ?').bind(hotelId).all(),
     db.prepare('SELECT id, price_tzs FROM room_types WHERE hotel_id = ? ORDER BY sort_order ASC').bind(hotelId).all(),
+    db.prepare('SELECT pms_epoch, pms_seq, business_day, last_status FROM sync_state WHERE hotel_id = ?').bind(hotelId).first(),
   ]);
+
+  const inEpoch = Number(snapshot.epoch || 0);
+  const inSeq = Number(snapshot.seq || 0);
+  const curEpoch = Number(curSync?.pms_epoch || 0);
+  const curSeq = Number(curSync?.pms_seq || 0);
+  if (
+    !options.force &&
+    inEpoch > 0 &&
+    curEpoch > 0 &&
+    (inEpoch < curEpoch || (inEpoch === curEpoch && inSeq > 0 && curSeq > 0 && inSeq < curSeq))
+  ) {
+    return {
+      ok: true,
+      skipped: true,
+      reason: 'stale_snapshot',
+      hotelId,
+      pmsEpoch: curEpoch,
+      pmsSeq: curSeq,
+    };
+  }
+
+  // Cron heartbeat fast-path: skip expensive DELETE+INSERT batch when PMS (epoch, seq, business_day) is unchanged.
+  if (
+    !options.force &&
+    inEpoch > 0 &&
+    inSeq > 0 &&
+    curEpoch === inEpoch &&
+    curSeq === inSeq &&
+    curSync?.business_day === windowStart &&
+    curSync?.last_status &&
+    curSync.last_status !== 'degraded' &&
+    curSync.last_status !== 'seeded'
+  ) {
+    await db.prepare(
+      'UPDATE sync_state SET last_synced_at = ?, last_status = ?, last_error = NULL WHERE hotel_id = ?'
+    ).bind(nowIso, statusLabel, hotelId).run();
+    return {
+      ok: true,
+      unchanged: true,
+      hotelId,
+      roomsSynced: 0,
+      busyCells: 0,
+      pmsEpoch: curEpoch,
+      pmsSeq: curSeq,
+    };
+  }
 
   const existingTierByRoom = new Map((existingRoomsRes.results || []).map(r => [String(r.id), String(r.room_type_id)]));
   const roomTypes = existingTiersRes.results || [];
@@ -241,13 +355,87 @@ export async function reconcileSnapshotToD1(db, snapshot, statusLabel = 'synced'
     );
   }
 
-  // Replace dynamic availability rows inside [windowStart, windowEnd) strictly from authoritative PMS ranges
+  const hasWebsiteBookingStatuses = Array.isArray(snapshot.websiteBookingStatuses);
+  if (hasWebsiteBookingStatuses) {
+    for (const statusEntry of snapshot.websiteBookingStatuses) {
+      if (!statusEntry || typeof statusEntry !== 'object') continue;
+      const bookingRef = String(statusEntry.ref || '').trim().toUpperCase();
+      if (!bookingRef) continue;
+      const pmsStatus = String(statusEntry.status || '').trim().toLowerCase();
+      const nextRoomId = String(statusEntry.roomId || '').trim();
+      const nextRoomName = String(statusEntry.roomName || '').trim();
+
+      if (pmsStatus === 'cancelled') {
+        statements.push(
+          db.prepare(
+            `UPDATE bookings
+             SET status = 'cancelled',
+                 cancelled_at = COALESCE(cancelled_at, ?),
+                 updated_at = ?
+             WHERE hotel_id = ? AND booking_ref = ? AND status != 'cancelled'`
+          ).bind(nowIso, nowIso, hotelId, bookingRef)
+        );
+      } else if (pmsStatus === 'checked_in') {
+        statements.push(
+          db.prepare(
+            `UPDATE bookings
+             SET status = 'checked_in',
+                 room_id = CASE WHEN ? != '' THEN ? ELSE room_id END,
+                 room_name = CASE WHEN ? != '' THEN ? ELSE room_name END,
+                 updated_at = ?
+             WHERE hotel_id = ? AND booking_ref = ? AND status != 'cancelled'`
+          ).bind(nextRoomId, nextRoomId, nextRoomName, nextRoomName, nowIso, hotelId, bookingRef)
+        );
+      } else if (pmsStatus === 'deposit_paid' || pmsStatus === 'guaranteed_deposit') {
+        statements.push(
+          db.prepare(
+            `UPDATE bookings
+             SET status = 'deposit_paid',
+                 room_id = CASE WHEN ? != '' THEN ? ELSE room_id END,
+                 room_name = CASE WHEN ? != '' THEN ? ELSE room_name END,
+                 updated_at = ?
+             WHERE hotel_id = ? AND booking_ref = ? AND status IN ('confirmed_unpaid', 'deposit_paid', 'guaranteed_deposit')`
+          ).bind(nextRoomId, nextRoomId, nextRoomName, nextRoomName, nowIso, hotelId, bookingRef)
+        );
+      } else if (pmsStatus === 'confirmed_unpaid') {
+        statements.push(
+          db.prepare(
+            `UPDATE bookings
+             SET room_id = CASE WHEN ? != '' THEN ? ELSE room_id END,
+                 room_name = CASE WHEN ? != '' THEN ? ELSE room_name END,
+                 updated_at = ?
+             WHERE hotel_id = ? AND booking_ref = ? AND status IN ('confirmed_unpaid', 'deposit_paid', 'guaranteed_deposit')`
+          ).bind(nextRoomId, nextRoomId, nextRoomName, nextRoomName, nowIso, hotelId, bookingRef)
+        );
+      }
+    }
+  }
+
+  const snapshotServerTs = snapshot?.serverTimestamp ? String(snapshot.serverTimestamp) : nowIso;
+
+  // Replace dynamic availability rows inside [windowStart, windowEnd) from PMS ranges,
+  // while preserving website_booking rows for non-cancelled D1 bookings created strictly after snapshot.serverTimestamp.
   statements.push(
-    db.prepare('DELETE FROM availability_calendar WHERE hotel_id = ? AND date >= ? AND date < ?')
-      .bind(hotelId, windowStart, windowEnd)
+    db.prepare(
+      `DELETE FROM availability_calendar
+       WHERE hotel_id = ? AND date >= ? AND date < ?
+         AND NOT (
+           source_kind = 'website_booking'
+           AND EXISTS (
+             SELECT 1 FROM bookings b
+             WHERE b.hotel_id = availability_calendar.hotel_id
+               AND b.room_id = availability_calendar.room_id
+               AND b.status != 'cancelled'
+               AND availability_calendar.date >= b.check_in_date
+               AND availability_calendar.date < b.check_out_date
+               AND b.created_at > ?
+           )
+         )`
+    ).bind(hotelId, windowStart, windowEnd, snapshotServerTs)
   );
 
   const seenCell = new Set();
+  const cells = [];
   for (const range of Array.isArray(snapshot.occupiedRanges) ? snapshot.occupiedRanges : []) {
     const rid = String(range.roomId || '');
     const rTypeId = roomTypeByRoom.get(rid);
@@ -259,13 +447,40 @@ export async function reconcileSnapshotToD1(db, snapshot, statusLabel = 'synced'
       const cellKey = `${rid}:${d}`;
       if (seenCell.has(cellKey)) continue;
       seenCell.add(cellKey);
+      cells.push([
+        hotelId,
+        rTypeId,
+        rid,
+        d,
+        range.kind === 'out_of_order' ? 'ooo' : 'booked',
+        String(range.kind || 'pms_sync'),
+        nowIso,
+      ]);
+    }
+    if (!hasWebsiteBookingStatuses && range.kind === 'in_house_folio' && rid && range.checkInDate && range.checkOutDate) {
       statements.push(
         db.prepare(
-          `INSERT OR REPLACE INTO availability_calendar(hotel_id, room_type_id, room_id, date, status, source_kind, updated_at)
-           VALUES(?, ?, ?, ?, ?, ?, ?)`
-        ).bind(hotelId, rTypeId, rid, d, range.kind === 'out_of_order' ? 'ooo' : 'booked', String(range.kind || 'pms_sync'), nowIso)
+          `UPDATE bookings
+           SET status = 'checked_in', updated_at = ?
+           WHERE hotel_id = ? AND room_id = ? AND status = 'confirmed_unpaid'
+             AND check_in_date < ? AND check_out_date > ?`
+        ).bind(nowIso, hotelId, rid, range.checkOutDate, range.checkInDate)
       );
     }
+  }
+
+  // Pack 10 rows per INSERT OR REPLACE (70 bound params <= D1 100-param limit) inside the same atomic batch
+  const ROWS_PER_STMT = 10;
+  for (let i = 0; i < cells.length; i += ROWS_PER_STMT) {
+    const chunk = cells.slice(i, i + ROWS_PER_STMT);
+    const placeholders = chunk.map(() => '(?, ?, ?, ?, ?, ?, ?)').join(', ');
+    const flatParams = chunk.flat();
+    statements.push(
+      db.prepare(
+        `INSERT OR REPLACE INTO availability_calendar(hotel_id, room_type_id, room_id, date, status, source_kind, updated_at)
+         VALUES ${placeholders}`
+      ).bind(...flatParams)
+    );
   }
 
   statements.push(
@@ -279,13 +494,10 @@ export async function reconcileSnapshotToD1(db, snapshot, statusLabel = 'synced'
          last_synced_at = excluded.last_synced_at,
          last_status = excluded.last_status,
          last_error = NULL`
-    ).bind(hotelId, Number(snapshot.epoch || 0), Number(snapshot.seq || 0), windowStart, nowIso, statusLabel)
+    ).bind(hotelId, inEpoch, inSeq, windowStart, nowIso, statusLabel)
   );
 
-  // Execute in chunks of 80 statements (safe for D1 batch limits)
-  for (let i = 0; i < statements.length; i += 80) {
-    await db.batch(statements.slice(i, i + 80));
-  }
+  await runBatchWithRetry(db, statements);
 
   return { ok: true, hotelId, roomsSynced: pmsRooms.length, busyCells: seenCell.size };
 }

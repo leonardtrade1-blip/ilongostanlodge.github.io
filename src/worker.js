@@ -7,6 +7,10 @@ import {
 } from './lib/pmsBridge.js';
 import {
   todayUtcIso,
+  todayEatIso,
+  hotelBusinessDayEatIso,
+  getHotelBusinessDayInfo,
+  STANDARD_CHECK_IN_TIME,
   addDaysIso,
   expandStayDates,
   queryHotelAvailability,
@@ -17,15 +21,19 @@ import {
   normalizeContactEmail,
   normalizeContactPhone,
   phonesMatch,
-  hashPasswordPbkdf2,
-  verifyPasswordPbkdf2,
   issueGuestSessionToken,
   buildGuestCookieHeader,
   readGuestSessionFromRequest,
   verifyFirebaseGuestIdToken,
   SESSION_TTL_SEC,
 } from './lib/guestAuth.js';
-import { sendStaffBookingEmail, handleInboundEmailMessage } from './lib/emailService.js';
+import {
+  sendStaffBookingEmail,
+  sendGuestBookingPdfEmail,
+  getConfiguredEmailProviders,
+  handleInboundEmailMessage,
+} from './lib/emailService.js';
+import { generateBookingConfirmationPdf, buildBookingPdfFilename } from './lib/bookingPdf.js';
 import { checkRateLimit } from './lib/rateLimit.js';
 
 const LODGE_IDS = ['lodge1', 'lodge2', 'lodge3'];
@@ -40,6 +48,9 @@ const SLUG_TO_LODGE = {
 };
 
 const clip = (val, max = 200) => String(val ?? '').trim().slice(0, max);
+const TRANSIENT_D1_RE = /D1_ERROR|SQLITE_BUSY|SQLITE_LOCKED|database is locked|cannot start a transaction|Network connection lost|internal error|reset|timeout|temporarily/i;
+const SAFE_HOST_RE = /^[a-z0-9.-]+(?::\d{1,5})?$/i;
+const localBridgeNonceCache = new Map();
 
 async function withD1Retry(fn, attempts = 3) {
   let lastErr;
@@ -49,7 +60,7 @@ async function withD1Retry(fn, attempts = 3) {
     } catch (err) {
       lastErr = err;
       const msg = String(err?.message || err || '');
-      const isTransient = err?.status === undefined && /D1_ERROR|Network connection lost|internal error|reset|timeout|temporarily/i.test(msg);
+      const isTransient = err?.status === undefined && TRANSIENT_D1_RE.test(msg);
       if (!isTransient || i === attempts - 1) throw err;
       await new Promise(r => setTimeout(r, 65 * (i + 1)));
     }
@@ -59,15 +70,60 @@ async function withD1Retry(fn, attempts = 3) {
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 const TIME_HHMM_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
+const HTML_CSP_POLICY = [
+  "default-src 'self'",
+  "script-src 'self' https://www.gstatic.com https://apis.google.com https://accounts.google.com https://static.cloudflareinsights.com",
+  "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+  "font-src 'self' https://fonts.gstatic.com data:",
+  "img-src 'self' data: blob: https://*.googleusercontent.com https://www.gstatic.com",
+  "connect-src 'self' https://apis.google.com https://www.googleapis.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://ilongostan-lodge-guests-tz.firebaseapp.com https://accounts.google.com https://cloudflareinsights.com",
+  "frame-src 'self' https://www.youtube.com https://www.youtube-nocookie.com https://maps.google.com https://www.google.com https://ilongostan-lodge-guests-tz.firebaseapp.com https://accounts.google.com",
+  "object-src 'none'",
+  "base-uri 'self'",
+  "form-action 'self'",
+  "frame-ancestors 'self'",
+].join('; ');
 
-function withSecurityHeaders(response, { isHtml = false } = {}) {
+function xmlEsc(val) {
+  return String(val ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+}
+
+function getSafePublicOrigin(url, env) {
+  const canonicalDomain = String(env?.CANONICAL_DOMAIN || '').trim().toLowerCase().replace(/^www\./, '');
+  if (canonicalDomain && SAFE_HOST_RE.test(canonicalDomain)) {
+    return `https://${canonicalDomain}`;
+  }
+  const host = String(url?.host || '').trim().toLowerCase();
+  const isLocalOrTest = url?.hostname === 'localhost' || url?.hostname === '127.0.0.1' || url?.hostname === 'web.test';
+  if (!isLocalOrTest && env?.SITE_ORIGIN) {
+    try {
+      const parsed = new URL(String(env.SITE_ORIGIN).trim());
+      if (parsed.protocol === 'https:' && SAFE_HOST_RE.test(parsed.host)) {
+        return parsed.origin;
+      }
+    } catch {}
+  }
+  const safeHost = SAFE_HOST_RE.test(host) ? host : 'ilongostan.com';
+  return `https://${safeHost}`;
+}
+
+function withSecurityHeaders(response, { isHtml = false, isHttps = true } = {}) {
   const headers = new Headers(response.headers);
   headers.set('X-Content-Type-Options', 'nosniff');
   headers.set('Referrer-Policy', 'strict-origin-when-cross-origin');
   headers.set('X-Frame-Options', 'SAMEORIGIN');
   headers.set('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+  if (isHttps) {
+    headers.set('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+  }
   if (isHtml) {
     headers.set('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
+    headers.set('Content-Security-Policy', HTML_CSP_POLICY);
   }
   const nullBody = response.status === 204 || response.status === 205 || response.status === 304;
   return new Response(nullBody ? null : response.body, {
@@ -86,17 +142,71 @@ function jsonRes(data, status = 200, extraHeaders = {}) {
       'X-Content-Type-Options': 'nosniff',
       'Referrer-Policy': 'strict-origin-when-cross-origin',
       'X-Frame-Options': 'DENY',
+      'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
+      'Strict-Transport-Security': 'max-age=31536000; includeSubDomains',
       ...extraHeaders,
     },
   });
 }
 
-async function readJsonBody(request, maxBytes = 65536) {
+function checkBrowserMutationSafety(request, url, env, { requireJson = true } = {}) {
+  const secFetchSite = String(request.headers.get('Sec-Fetch-Site') || '').trim().toLowerCase();
+  if (secFetchSite === 'cross-site') {
+    return jsonRes({ code: 'CSRF_FORBIDDEN', error: 'Cross-site request blocked.' }, 403);
+  }
+  const originHeader = String(request.headers.get('Origin') || '').trim();
+  if (originHeader) {
+    let originHost = '';
+    try {
+      originHost = new URL(originHeader).host.toLowerCase();
+    } catch {
+      return jsonRes({ code: 'CSRF_FORBIDDEN', error: 'Invalid request origin.' }, 403);
+    }
+    const reqHost = url.host.toLowerCase();
+    const canonicalDomain = String(env?.CANONICAL_DOMAIN || '').trim().toLowerCase().replace(/^www\./, '');
+    let siteOriginHost = '';
+    if (env?.SITE_ORIGIN) {
+      try {
+        siteOriginHost = new URL(String(env.SITE_ORIGIN).trim()).host.toLowerCase();
+      } catch {}
+    }
+    const originAllowed =
+      originHost === reqHost ||
+      (canonicalDomain && (originHost === canonicalDomain || originHost === `www.${canonicalDomain}`)) ||
+      (siteOriginHost && originHost === siteOriginHost);
+    if (!originAllowed) {
+      return jsonRes({ code: 'CSRF_FORBIDDEN', error: 'Origin mismatch.' }, 403);
+    }
+  }
+  if (requireJson) {
+    const contentType = String(request.headers.get('Content-Type') || '').toLowerCase();
+    if (!contentType.includes('application/json')) {
+      return jsonRes({ code: 'UNSUPPORTED_MEDIA_TYPE', error: 'Content-Type must be application/json.' }, 415);
+    }
+  }
+  return null;
+}
+
+async function readRawBytesBounded(request, maxBytes = 65536) {
+  const lenHdr = request.headers.get('Content-Length');
+  if (lenHdr && /^\d+$/.test(lenHdr) && Number(lenHdr) > maxBytes) {
+    throw Object.assign(new Error('Request body too large'), { status: 413, code: 'PAYLOAD_TOO_LARGE' });
+  }
   const bytes = new Uint8Array(await request.arrayBuffer());
   if (bytes.byteLength > maxBytes) {
     throw Object.assign(new Error('Request body too large'), { status: 413, code: 'PAYLOAD_TOO_LARGE' });
   }
-  const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  return bytes;
+}
+
+async function readJsonBody(request, maxBytes = 65536) {
+  const bytes = await readRawBytesBounded(request, maxBytes);
+  let text;
+  try {
+    text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  } catch {
+    throw Object.assign(new Error('Invalid UTF-8 payload'), { status: 400, code: 'INVALID_JSON' });
+  }
   try {
     return { bytes, json: text ? JSON.parse(text) : {} };
   } catch {
@@ -104,9 +214,33 @@ async function readJsonBody(request, maxBytes = 65536) {
   }
 }
 
-function generateBookingRef(hotelSlug) {
+async function claimBridgeNonce(db, nonce, nowMs = Date.now()) {
+  const expiresAt = nowMs + 600_000;
+  try {
+    await db.prepare('INSERT INTO bridge_nonces(nonce, expires_at) VALUES(?, ?)').bind(nonce, expiresAt).run();
+    return true;
+  } catch (err) {
+    const msg = String(err?.message || err || '');
+    if (/UNIQUE|PRIMARY KEY/i.test(msg)) return false;
+    if (/no such table/i.test(msg)) {
+      for (const [k, exp] of localBridgeNonceCache.entries()) {
+        if (exp <= nowMs) localBridgeNonceCache.delete(k);
+      }
+      if (localBridgeNonceCache.has(nonce)) return false;
+      localBridgeNonceCache.set(nonce, expiresAt);
+      return true;
+    }
+    throw err;
+  }
+}
+
+function isVerifiedEmailSession(session) {
+  return Boolean(session && session.provider === 'firebase' && session.emailVerified === true && session.email);
+}
+
+function generateBookingRef(hotelSlug, nowMs = Date.now()) {
   const code = String(hotelSlug || 'ilo').slice(0, 3).toUpperCase();
-  const datePart = todayUtcIso().replace(/-/g, '');
+  const datePart = hotelBusinessDayEatIso(nowMs).replace(/-/g, '');
   const rand = crypto.randomBytes(3).toString('hex').toUpperCase();
   return `ILO-${code}-${datePart}-${rand}`;
 }
@@ -125,13 +259,13 @@ function contactMatches(booking, contactRaw) {
   return false;
 }
 
-async function syncAllHotelsFromPms(env, rawFetch = fetch) {
+async function syncAllHotelsFromPms(env, rawFetch = fetch, { force = false } = {}) {
   const results = [];
   for (const lodgeId of LODGE_IDS) {
     try {
       const res = await fetchPmsSnapshot(env, lodgeId, rawFetch);
       if (res.ok && res.data?.rooms) {
-        const reconciled = await reconcileSnapshotToD1(env.DB, res.data, 'synced');
+        const reconciled = await reconcileSnapshotToD1(env.DB, res.data, 'synced', { force });
         results.push({ lodgeId, ok: true, ...reconciled });
       } else {
         const errMsg = res.data?.error || `HTTP ${res.status}`;
@@ -172,6 +306,12 @@ async function drainRetryQueue(env, rawFetch = fetch) {
 
   let processed = 0;
   for (const job of due.results || []) {
+    const claimIso = new Date().toISOString();
+    const claim = await env.DB.prepare(
+      "UPDATE sync_retry_queue SET status = 'processing', updated_at = ? WHERE id = ? AND status = 'pending'"
+    ).bind(claimIso, job.id).run().catch(() => ({ meta: { changes: 0 } }));
+    if (!claim?.meta?.changes) continue;
+
     processed++;
     let ok = false;
     let errText = '';
@@ -185,11 +325,36 @@ async function drainRetryQueue(env, rawFetch = fetch) {
         } else {
           errText = snap.data?.error || `HTTP ${snap.status}`;
         }
+      } else if (job.job_type === 'PMS_CANCEL_RETRY') {
+        const cancelRes = await cancelOrUpdatePmsBooking(env, job.hotel_id, {
+          websiteBookingRef: payload.websiteBookingRef || '',
+          pmsBookingId: payload.pmsBookingId || '',
+          mode: 'cancel',
+          reason: payload.reason || 'Auto-rollback retry',
+        }, rawFetch);
+        ok = Boolean(cancelRes?.ok || cancelRes?.status === 404);
+        if (!ok) errText = cancelRes?.data?.error || `HTTP ${cancelRes?.status || 503}`;
       } else if (job.job_type === 'STAFF_EMAIL_RETRY') {
         const hotel = await env.DB.prepare('SELECT * FROM hotels WHERE id = ?').bind(job.hotel_id).first();
         const emailRes = await sendStaffBookingEmail(env, env.DB, payload.booking || {}, hotel, payload.eventKind || 'NEW_BOOKING', rawFetch);
         ok = emailRes?.status !== 'failed' && !String(emailRes?.status || '').startsWith('http_');
         if (!ok) errText = emailRes?.status || 'EMAIL_RETRY_FAILED';
+      } else if (job.job_type === 'GUEST_PDF_EMAIL_RETRY') {
+        const hotel = await env.DB.prepare('SELECT * FROM hotels WHERE id = ?').bind(job.hotel_id).first();
+        const emailRes = await sendGuestBookingPdfEmail(
+          env,
+          env.DB,
+          payload.booking || {},
+          hotel,
+          {
+            recipientEmail: payload.recipient || '',
+            extras: payload.extras || {},
+            publicOrigin: payload.publicOrigin || 'https://ilongostan.com',
+            rawFetch,
+          }
+        );
+        ok = Boolean(emailRes?.ok || emailRes?.alreadySent);
+        if (!ok) errText = emailRes?.detail || emailRes?.status || 'GUEST_EMAIL_RETRY_FAILED';
       }
     } catch (err) {
       errText = err?.message || 'RETRY_FAILED';
@@ -209,6 +374,49 @@ async function drainRetryQueue(env, rawFetch = fetch) {
     }
   }
   return processed;
+}
+
+function extractPdfExtras(raw = {}) {
+  if (!raw || typeof raw !== 'object') return {};
+  const src = raw.extras && typeof raw.extras === 'object' ? raw.extras : raw;
+  return {
+    companyName: clip(src.companyName || '', 100),
+    companyTin: clip(src.companyTin || '', 40),
+    vehiclePlate: clip(src.vehiclePlate || '', 24).toUpperCase(),
+    preCheckedIn: Boolean(src.preCheckedIn),
+    signatureText: clip(src.signatureText || '', 80),
+    companions: Array.isArray(src.companions)
+      ? src.companions.map(c => clip(c?.name || c || '', 60)).filter(Boolean).slice(0, 6)
+      : [],
+  };
+}
+
+function isTransientEmailStatus(status) {
+  return Boolean(status === 'failed' || /^http_(408|425|429|5\d\d)$/.test(String(status || '')));
+}
+
+function sessionOwnsBooking(session, row) {
+  return Boolean(
+    session &&
+    row &&
+    (
+      (row.guest_uid && row.guest_uid === session.uid) ||
+      (isVerifiedEmailSession(session) && row.guest_email && normalizeContactEmail(row.guest_email) === session.email)
+    )
+  );
+}
+
+async function fetchJoinedBookingByRef(db, ref) {
+  return db.prepare(
+    `SELECT b.*, h.name AS hotel_name, h.city AS hotel_city, h.phone AS hotel_phone, h.whatsapp AS hotel_whatsapp,
+            h.slug AS hotel_slug, h.address AS hotel_address, h.email AS hotel_email, h.map_embed_url AS hotel_map_embed_url,
+            rt.name AS room_type_name, r.floor AS room_floor
+     FROM bookings b
+     JOIN hotels h ON h.id = b.hotel_id
+     LEFT JOIN room_types rt ON rt.id = b.room_type_id
+     LEFT JOIN rooms r ON r.id = b.room_id
+     WHERE b.booking_ref = ? LIMIT 1`
+  ).bind(ref).first();
 }
 
 function formatBookingRecord(r) {
@@ -246,29 +454,122 @@ function formatBookingRecord(r) {
   };
 }
 
-async function listGuestBookings(db, { uid = '', email = '', phone = '' }) {
-  const emailNorm = normalizeContactEmail(email);
-  const phoneNorm = normalizeContactPhone(phone);
-  const rows = await db.prepare(
-    `SELECT b.*, h.name AS hotel_name, h.city AS hotel_city, h.phone AS hotel_phone, h.whatsapp AS hotel_whatsapp,
+async function listGuestBookings(db, session = {}) {
+  const uid = String(session?.uid || '').trim();
+  const verifiedEmail = isVerifiedEmailSession(session) ? normalizeContactEmail(session.email) : '';
+  if (!uid && !verifiedEmail) return [];
+
+  const baseSelect = `SELECT b.*, h.name AS hotel_name, h.city AS hotel_city, h.phone AS hotel_phone, h.whatsapp AS hotel_whatsapp,
             h.slug AS hotel_slug, h.address AS hotel_address, h.map_embed_url AS hotel_map_embed_url,
             rt.name AS room_type_name, r.floor AS room_floor
      FROM bookings b
      JOIN hotels h ON h.id = b.hotel_id
      LEFT JOIN room_types rt ON rt.id = b.room_type_id
-     LEFT JOIN rooms r ON r.id = b.room_id
-     WHERE (b.guest_uid = ? AND ? != '')
-        OR (LOWER(COALESCE(b.guest_email, '')) = ? AND ? != '')
-        OR (REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(COALESCE(b.guest_phone, ''), '+', ''), ' ', ''), '-', ''), '(', ''), ')', '') LIKE ? AND ? != '')
-     ORDER BY b.created_at DESC
-     LIMIT 50`
-  ).bind(
-    uid, uid,
-    emailNorm, emailNorm,
-    phoneNorm.length >= 6 ? `%${phoneNorm.slice(-9)}` : '__no_match__', phoneNorm.length >= 6 ? phoneNorm : ''
-  ).all();
+     LEFT JOIN rooms r ON r.id = b.room_id`;
 
-  return (rows.results || []).map(formatBookingRecord);
+  const queries = [];
+  if (uid) {
+    queries.push(db.prepare(`${baseSelect} WHERE b.guest_uid = ? ORDER BY b.created_at DESC LIMIT 50`).bind(uid).all());
+  }
+  if (verifiedEmail) {
+    queries.push(db.prepare(`${baseSelect} WHERE b.guest_email = ? ORDER BY b.created_at DESC LIMIT 50`).bind(verifiedEmail).all());
+  }
+
+  const results = await Promise.all(queries);
+  const dedup = new Map();
+  for (const res of results) {
+    for (const row of res?.results || []) {
+      if (row && !dedup.has(row.id)) dedup.set(row.id, row);
+    }
+  }
+  return Array.from(dedup.values())
+    .sort((a, b) => String(b.created_at || '').localeCompare(String(a.created_at || '')))
+    .slice(0, 50)
+    .map(formatBookingRecord);
+}
+
+/**
+ * Automatically prune server-side guest/booking rows once checked in or past check-out,
+ * keeping double-booking availability intact while minimizing D1 storage strain.
+ */
+export async function pruneUnusedServerData(db, nowMs = Date.now()) {
+  if (!db) {
+    return {
+      todayEat: '',
+      businessDayEat: '',
+      prunedCalendar: 0,
+      prunedBookings: 0,
+      prunedEmailLocks: 0,
+      prunedEmailLogs: 0,
+      prunedRetryJobs: 0,
+      prunedRateLimits: 0,
+      prunedNonces: 0,
+    };
+  }
+  const businessDayEat = hotelBusinessDayEatIso(nowMs);
+  const cutoff1hSec = Math.floor(nowMs / 1000) - 3600;
+  const cutoff24hIso = new Date(nowMs - 24 * 3600_000).toISOString();
+  const cutoff7dIso = new Date(nowMs - 7 * 86400_000).toISOString();
+
+  const runDelete = async (sql, ...params) => {
+    try {
+      const res = await db.prepare(sql).bind(...params).run();
+      return Number(res?.meta?.changes || 0);
+    } catch {
+      return 0;
+    }
+  };
+
+  const prunedCalendar = await runDelete('DELETE FROM availability_calendar WHERE date < ?', businessDayEat);
+  const prunedBookings = await runDelete(
+    `DELETE FROM bookings
+     WHERE (
+       status = 'checked_in'
+       OR check_out_date < ?
+       OR (status = 'cancelled' AND updated_at < ?)
+     )
+     AND booking_ref NOT IN (
+       SELECT COALESCE(
+         json_extract(payload_json, '$.booking.bookingRef'),
+         json_extract(payload_json, '$.booking.booking_ref'),
+         json_extract(payload_json, '$.websiteBookingRef')
+       )
+       FROM sync_retry_queue
+       WHERE status IN ('pending', 'processing')
+         AND COALESCE(
+           json_extract(payload_json, '$.booking.bookingRef'),
+           json_extract(payload_json, '$.booking.booking_ref'),
+           json_extract(payload_json, '$.websiteBookingRef')
+         ) IS NOT NULL
+     )`,
+    businessDayEat,
+    cutoff24hIso
+  );
+  const prunedEmailLocks = await runDelete(
+    `DELETE FROM booking_guest_emails
+     WHERE COALESCE(sent_at, claimed_at) < ?
+       AND booking_ref NOT IN (SELECT booking_ref FROM bookings)`,
+    cutoff24hIso
+  );
+  const prunedEmailLogs = await runDelete('DELETE FROM email_alerts_log WHERE created_at < ?', cutoff7dIso);
+  const prunedRetryJobs = await runDelete(
+    `DELETE FROM sync_retry_queue WHERE status IN ('completed', 'failed') AND updated_at < ?`,
+    cutoff24hIso
+  );
+  const prunedRateLimits = await runDelete('DELETE FROM rate_limits WHERE window_start < ?', cutoff1hSec);
+  const prunedNonces = await runDelete('DELETE FROM bridge_nonces WHERE expires_at < ?', nowMs);
+
+  return {
+    todayEat: businessDayEat,
+    businessDayEat,
+    prunedCalendar,
+    prunedBookings,
+    prunedEmailLocks,
+    prunedEmailLogs,
+    prunedRetryJobs,
+    prunedRateLimits,
+    prunedNonces,
+  };
 }
 
 async function handleMediaRequest(request, env, url) {
@@ -276,6 +577,7 @@ async function handleMediaRequest(request, env, url) {
   if (!key.startsWith('media/') || key.includes('..')) {
     return jsonRes({ code: 'MEDIA_NOT_FOUND', error: 'Media asset not found' }, 404);
   }
+  const isHttps = url.protocol === 'https:';
   const ext = key.split('.').pop()?.toLowerCase() || '';
   const contentTypes = {
     avif: 'image/avif',
@@ -293,8 +595,11 @@ async function handleMediaRequest(request, env, url) {
       return new Response(obj.body, {
         status: 200,
         headers: {
-          'Content-Type': obj.httpMetadata?.contentType || contentTypes[ext] || 'application/octet-stream',
+          'Content-Type': contentTypes[ext] || obj.httpMetadata?.contentType || 'application/octet-stream',
           'Cache-Control': cacheControl,
+          'X-Content-Type-Options': 'nosniff',
+          'Referrer-Policy': 'strict-origin-when-cross-origin',
+          ...(isHttps ? { 'Strict-Transport-Security': 'max-age=31536000; includeSubDomains' } : {}),
           'X-Media-Source': 'cloudflare-r2',
         },
       });
@@ -307,6 +612,9 @@ async function handleMediaRequest(request, env, url) {
       const headers = new Headers(assetRes.headers);
       if (contentTypes[ext]) headers.set('Content-Type', contentTypes[ext]);
       headers.set('Cache-Control', cacheControl);
+      headers.set('X-Content-Type-Options', 'nosniff');
+      headers.set('Referrer-Policy', 'strict-origin-when-cross-origin');
+      if (isHttps) headers.set('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
       headers.set('X-Media-Source', 'cloudflare-assets');
       return new Response(assetRes.body, { status: assetRes.status, headers });
     }
@@ -314,58 +622,71 @@ async function handleMediaRequest(request, env, url) {
   return jsonRes({ code: 'MEDIA_NOT_FOUND', error: 'Media asset not found' }, 404);
 }
 
-export function createWebsiteWorker({ rawFetch = fetch } = {}) {
+export function createWebsiteWorker({ rawFetch = fetch, nowFn = () => Date.now() } = {}) {
   return {
     async fetch(request, env, ctx) {
       const url = new URL(request.url);
       const path = url.pathname;
       const method = request.method.toUpperCase();
+      const isHttps = url.protocol === 'https:';
 
       try {
       const canonicalDomain = String(env?.CANONICAL_DOMAIN || '').trim().toLowerCase().replace(/^www\./, '');
-      if (canonicalDomain && (method === 'GET' || method === 'HEAD') && url.hostname.toLowerCase() === `www.${canonicalDomain}`) {
-        return Response.redirect(`https://${canonicalDomain}${url.pathname}${url.search}`, 301);
+      const reqHost = url.hostname.toLowerCase();
+      if (
+        canonicalDomain &&
+        (method === 'GET' || method === 'HEAD') &&
+        !path.startsWith('/api/') &&
+        !path.startsWith('/webhooks/') &&
+        (reqHost === `www.${canonicalDomain}` || reqHost.endsWith('.workers.dev'))
+      ) {
+        return withSecurityHeaders(Response.redirect(`https://${canonicalDomain}${url.pathname}${url.search}`, 301), { isHttps });
       }
 
       if (path === '/robots.txt' && (method === 'GET' || method === 'HEAD')) {
-        const origin = `https://${url.host}`;
+        const origin = getSafePublicOrigin(url, env);
         const body = `User-agent: *\nAllow: /\nDisallow: /api/\nDisallow: /webhooks/\nSitemap: ${origin}/sitemap.xml\n`;
-        return new Response(body, {
+        return withSecurityHeaders(new Response(body, {
           status: 200,
           headers: {
             'Content-Type': 'text/plain; charset=utf-8',
             'Cache-Control': 'public, max-age=3600',
-            'X-Content-Type-Options': 'nosniff',
           },
-        });
+        }), { isHttps });
       }
 
       if (path === '/sitemap.xml' && (method === 'GET' || method === 'HEAD')) {
-        const origin = `https://${url.host}`;
+        const origin = xmlEsc(getSafePublicOrigin(url, env));
+        const lastmod = todayEatIso(nowFn());
         const pages = [
-          { path: '/', priority: '1.0' },
-          { path: '/dodoma', priority: '0.9' },
-          { path: '/mbeya', priority: '0.9' },
-          { path: '/dar', priority: '0.9' },
-          { path: '/portal', priority: '0.7' },
+          { path: '/', priority: '1.0', changefreq: 'daily', image: '/media/tour/IMG-20260330-WA0016.webp?v=hd2', title: 'ILONGOSTAN LODGE' },
+          { path: '/dodoma', priority: '0.9', changefreq: 'daily', image: '/media/tour/IMG-20260330-WA0016.webp?v=hd2', title: 'Ilongostan Lodge Dodoma — 17 Luxury Rooms' },
+          { path: '/mbeya', priority: '0.9', changefreq: 'daily', image: '/media/tour/IMG-20260330-WA0018.webp?v=hd2', title: 'Ilongostan Lodge Mbeya — Southern Highlands' },
+          { path: '/dar', priority: '0.9', changefreq: 'daily', image: '/media/tour/IMG-20260330-WA0015.webp?v=hd2', title: 'Ilongostan Lodge Dar es Salaam — Airport Rd' },
+          { path: '/portal', priority: '0.7', changefreq: 'weekly' },
+          { path: '/privacy', priority: '0.4', changefreq: 'monthly' },
         ];
-        const urlsXml = pages.map(p => `  <url><loc>${origin}${p.path}</loc><priority>${p.priority}</priority></url>`).join('\n');
-        const xml = `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urlsXml}\n</urlset>\n`;
-        return new Response(xml, {
+        const urlsXml = pages.map(p => {
+          const imgBlock = p.image
+            ? `<image:image><image:loc>${origin}${xmlEsc(p.image)}</image:loc><image:title>${xmlEsc(p.title)}</image:title></image:image>`
+            : '';
+          return `  <url><loc>${origin}${p.path}</loc><lastmod>${lastmod}</lastmod><changefreq>${p.changefreq}</changefreq><priority>${p.priority}</priority>${imgBlock}</url>`;
+        }).join('\n');
+        const xml = `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:image="http://www.google.com/schemas/sitemap-image/1.1">\n${urlsXml}\n</urlset>\n`;
+        return withSecurityHeaders(new Response(xml, {
           status: 200,
           headers: {
             'Content-Type': 'application/xml; charset=utf-8',
             'Cache-Control': 'public, max-age=3600',
-            'X-Content-Type-Options': 'nosniff',
           },
-        });
+        }), { isHttps });
       }
 
       if ((method === 'GET' || method === 'HEAD') && path === '/my-bookings') {
-        return Response.redirect(`${url.origin}/portal${url.search}`, 301);
+        return withSecurityHeaders(Response.redirect(`${url.origin}/portal${url.search}`, 301), { isHttps });
       }
       if ((method === 'GET' || method === 'HEAD') && path === '/dar-es-salaam') {
-        return Response.redirect(`${url.origin}/dar${url.search}`, 301);
+        return withSecurityHeaders(Response.redirect(`${url.origin}/dar${url.search}`, 301), { isHttps });
       }
 
       if (path.startsWith('/media/') && (method === 'GET' || method === 'HEAD')) {
@@ -373,10 +694,11 @@ export function createWebsiteWorker({ rawFetch = fetch } = {}) {
       }
 
       if (path === '/api/health' && method === 'GET') {
-        const [syncRows, hotelCount] = await Promise.all([
+        const [syncRows, hotelCount] = await withD1Retry(() => Promise.all([
           env.DB.prepare('SELECT hotel_id, pms_epoch, pms_seq, business_day, last_synced_at, last_status FROM sync_state ORDER BY hotel_id ASC').all(),
           env.DB.prepare('SELECT COUNT(*) AS cnt FROM hotels').first(),
-        ]);
+        ]));
+        const guestEmailProviders = getConfiguredEmailProviders(env);
         return jsonRes({
           ok: true,
           service: 'ilongostan-lodge-web',
@@ -385,22 +707,26 @@ export function createWebsiteWorker({ rawFetch = fetch } = {}) {
           r2Bound: Boolean(env.MEDIA_BUCKET),
           queuesBound: Boolean(env.SYNC_QUEUE),
           emailServiceBound: Boolean(env.EMAIL_SENDER),
+          guestEmailConfigured: guestEmailProviders.length > 0,
+          guestEmailProviders,
           firebaseGuestAuthConfigured: Boolean(env.FIREBASE_GUEST_PROJECT_ID),
           pmsBridgeConfigured: Boolean(env.WEBSITE_BRIDGE_SECRET && env.PMS_GATEWAY_URL),
+          businessDayInfo: getHotelBusinessDayInfo(nowFn()),
           syncState: syncRows.results || [],
         });
       }
 
       if (path === '/api/hotels' && method === 'GET') {
-        const today = todayUtcIso();
-        const tomorrow = addDaysIso(today, 1);
+        const businessDayInfo = getHotelBusinessDayInfo(nowFn());
+        const today = businessDayInfo.businessDay;
+        const tomorrow = businessDayInfo.nextBusinessDay;
         const [hotelsRes, roomsRes, busyTodayRes, tiersRes] = await withD1Retry(() => Promise.all([
           env.DB.prepare('SELECT * FROM hotels ORDER BY id DESC').all(),
-          env.DB.prepare('SELECT id, hotel_id, is_ooo FROM rooms WHERE is_active = 1').all(),
+          env.DB.prepare("SELECT id, hotel_id, is_ooo FROM rooms WHERE hotel_id IN ('lodge1', 'lodge2', 'lodge3') AND is_active = 1").all(),
           env.DB.prepare(
-            "SELECT DISTINCT hotel_id, room_id FROM availability_calendar WHERE date >= ? AND date < ? AND status != 'available'"
+            "SELECT DISTINCT hotel_id, room_id FROM availability_calendar WHERE hotel_id IN ('lodge1', 'lodge2', 'lodge3') AND date >= ? AND date < ? AND status != 'available'"
           ).bind(today, tomorrow).all(),
-          env.DB.prepare('SELECT hotel_id, id, slug, name, price_tzs, photos_json FROM room_types ORDER BY sort_order ASC').all(),
+          env.DB.prepare("SELECT hotel_id, id, slug, name, price_tzs, photos_json FROM room_types WHERE hotel_id IN ('lodge1', 'lodge2', 'lodge3') ORDER BY sort_order ASC").all(),
         ]));
 
         const activeRoomsByHotel = new Map();
@@ -457,16 +783,18 @@ export function createWebsiteWorker({ rawFetch = fetch } = {}) {
             tiers: hotelTiers,
           };
         });
-        return jsonRes({ ok: true, today, tomorrow, hotels });
+        return jsonRes({ ok: true, today, tomorrow, businessDayInfo, hotels });
       }
 
       const availMatch = path.match(/^\/api\/hotels\/([a-z0-9-]+)\/availability$/i);
       if (availMatch && method === 'GET') {
         const slug = availMatch[1].toLowerCase();
-        const checkIn = url.searchParams.get('checkIn') || todayUtcIso();
+        const nowMs = nowFn();
+        const businessDayInfo = getHotelBusinessDayInfo(nowMs);
+        const checkIn = url.searchParams.get('checkIn') || businessDayInfo.businessDay;
         const checkOut = url.searchParams.get('checkOut') || addDaysIso(checkIn, 1);
         try {
-          const data = await withD1Retry(() => queryHotelAvailability(env.DB, SLUG_TO_LODGE[slug] || slug, checkIn, checkOut));
+          const data = await withD1Retry(() => queryHotelAvailability(env.DB, SLUG_TO_LODGE[slug] || slug, checkIn, checkOut, nowMs));
           if (!data) return jsonRes({ code: 'HOTEL_NOT_FOUND', error: 'Hotel branch not found' }, 404);
           return jsonRes({ ok: true, ...data });
         } catch (err) {
@@ -478,6 +806,9 @@ export function createWebsiteWorker({ rawFetch = fetch } = {}) {
       }
 
       if (path === '/api/bookings' && method === 'POST') {
+        const safetyErr = checkBrowserMutationSafety(request, url, env);
+        if (safetyErr) return safetyErr;
+
         const rl = await checkRateLimit(env.DB, `booking:${clientIp(request)}`, 15, 60);
         if (!rl.allowed) {
           return jsonRes({ code: 'RATE_LIMITED', error: 'Too many booking attempts. Please wait a minute.' }, 429, {
@@ -495,7 +826,9 @@ export function createWebsiteWorker({ rawFetch = fetch } = {}) {
         const body = parsed.json;
         const hotelKey = String(body?.hotelSlug || body?.hotelId || '').trim().toLowerCase();
         const lodgeId = SLUG_TO_LODGE[hotelKey] || hotelKey;
-        const hotel = await env.DB.prepare('SELECT * FROM hotels WHERE id = ? OR slug = ? LIMIT 1').bind(lodgeId, hotelKey).first();
+        const hotel = await withD1Retry(() =>
+          env.DB.prepare('SELECT * FROM hotels WHERE id = ? OR slug = ? LIMIT 1').bind(lodgeId, hotelKey).first()
+        );
         if (!hotel) return jsonRes({ code: 'HOTEL_NOT_FOUND', error: 'Unknown hotel branch' }, 404);
 
         const checkInDate = clip(body?.checkInDate, 20);
@@ -504,18 +837,26 @@ export function createWebsiteWorker({ rawFetch = fetch } = {}) {
         if (!stayDates.length) {
           return jsonRes({ code: 'INVALID_DATES', error: 'Check-out date must be 1 to 60 nights after check-in date.' }, 400);
         }
-        const minCheckIn = addDaysIso(todayUtcIso(), -1);
-        const maxCheckIn = addDaysIso(todayUtcIso(), 540);
+        const nowMs = nowFn();
+        const businessDayInfo = getHotelBusinessDayInfo(nowMs);
+        const minCheckIn = businessDayInfo.businessDay;
+        const maxCheckIn = addDaysIso(minCheckIn, 540);
         if (checkInDate < minCheckIn || checkInDate > maxCheckIn) {
-          return jsonRes({ code: 'INVALID_DATES', error: 'Check-in date must be today or within the next 18 months.' }, 400);
+          return jsonRes({
+            code: 'INVALID_DATES',
+            businessDay: minCheckIn,
+            error: `Check-in date must be on or after ${minCheckIn} (current hotel day; rolls over at 06:00 EAT) and within the next 18 months.`,
+          }, 400);
         }
 
+        const session = readGuestSessionFromRequest(request, env);
         const guestName = clip(body?.guestName, 120);
         const guestPhone = clip(body?.guestPhone, 40);
-        const guestEmail = normalizeContactEmail(body?.guestEmail || '');
+        const rawGuestEmail = normalizeContactEmail(body?.guestEmail || '');
+        const guestEmail = rawGuestEmail || (session?.email ? normalizeContactEmail(session.email) : '');
         const expectedArrivalTime = clip(body?.expectedArrivalTime || '', 16);
         const specialRequests = clip(body?.specialRequests || '', 400);
-        const guestsCount = Math.max(1, Math.min(8, Number(body?.guestsCount || 1) || 1));
+        const guestsCount = Math.max(1, Math.min(8, Math.round(Number(body?.guestsCount || 1) || 1)));
         const requestedRoomId = clip(body?.roomId || '', 80);
         const requestedTierSlug = clip(body?.roomTypeSlug || body?.roomTypeId || '', 80).toLowerCase();
 
@@ -526,11 +867,19 @@ export function createWebsiteWorker({ rawFetch = fetch } = {}) {
           return jsonRes({ code: 'INVALID_EMAIL', error: 'Please enter a valid email address or leave email blank.' }, 400);
         }
         if (expectedArrivalTime && !TIME_HHMM_RE.test(expectedArrivalTime)) {
-          return jsonRes({ code: 'INVALID_ARRIVAL_TIME', error: 'Expected arrival time must use HH:MM format (e.g. 14:00).' }, 400);
+          return jsonRes({ code: 'INVALID_ARRIVAL_TIME', error: 'Expected arrival time must use HH:MM format (e.g. 13:00).' }, 400);
+        }
+
+        let resolvedTierId = '';
+        let candidateRoomIds = [];
+        if (requestedTierSlug) {
+          const tier = await withD1Retry(() => env.DB.prepare('SELECT id FROM room_types WHERE hotel_id = ? AND (slug = ? OR id = ?) LIMIT 1')
+            .bind(hotel.id, requestedTierSlug, requestedTierSlug).first());
+          if (tier) resolvedTierId = tier.id;
         }
 
         const idempotencyKey = clip(body?.idempotencyKey || '', 120) || crypto.randomUUID();
-        const existingIdemp = await env.DB.prepare(
+        const existingIdemp = await withD1Retry(() => env.DB.prepare(
           `SELECT b.*, h.name AS hotel_name, h.city AS hotel_city, h.phone AS hotel_phone, h.whatsapp AS hotel_whatsapp,
                   h.slug AS hotel_slug, h.address AS hotel_address, h.map_embed_url AS hotel_map_embed_url,
                   rt.name AS room_type_name, r.floor AS room_floor
@@ -539,26 +888,40 @@ export function createWebsiteWorker({ rawFetch = fetch } = {}) {
            LEFT JOIN room_types rt ON rt.id = b.room_type_id
            LEFT JOIN rooms r ON r.id = b.room_id
            WHERE b.idempotency_key = ? LIMIT 1`
-        ).bind(idempotencyKey).first();
+        ).bind(idempotencyKey).first());
         if (existingIdemp) {
+          const sameReservation =
+            existingIdemp.hotel_id === hotel.id &&
+            existingIdemp.check_in_date === checkInDate &&
+            existingIdemp.check_out_date === checkOutDate &&
+            phonesMatch(existingIdemp.guest_phone, guestPhone) &&
+            String(existingIdemp.guest_name || '').trim().toLowerCase() === guestName.toLowerCase() &&
+            (!requestedRoomId || existingIdemp.room_id === requestedRoomId) &&
+            (!requestedTierSlug || (resolvedTierId && existingIdemp.room_type_id === resolvedTierId));
+          if (!sameReservation) {
+            return jsonRes({
+              code: 'IDEMPOTENCY_CONFLICT',
+              error: 'Idempotency key already used for a different reservation.',
+            }, 409);
+          }
           return jsonRes({
             ok: true,
             idempotent: true,
             booking: formatBookingRecord(existingIdemp),
+            emailReceipt: {
+              eligible: Boolean(session?.email),
+              status: 'idempotent_existing',
+              ...(session?.email ? { recipient: session.email } : {}),
+            },
           }, 200);
         }
 
-        let candidateRoomIds = [];
-        let resolvedTierId = '';
         if (requestedTierSlug) {
-          const tier = await env.DB.prepare('SELECT id FROM room_types WHERE hotel_id = ? AND (slug = ? OR id = ?) LIMIT 1')
-            .bind(hotel.id, requestedTierSlug, requestedTierSlug).first();
-          if (!tier) {
+          if (!resolvedTierId) {
             return jsonRes({ code: 'INVALID_ROOM_TYPE', error: 'Selected room category does not exist at this branch.' }, 400);
           }
-          resolvedTierId = tier.id;
-          const tierRooms = await env.DB.prepare('SELECT id FROM rooms WHERE hotel_id = ? AND room_type_id = ? AND is_active = 1 AND is_ooo = 0')
-            .bind(hotel.id, tier.id).all();
+          const tierRooms = await withD1Retry(() => env.DB.prepare('SELECT id FROM rooms WHERE hotel_id = ? AND room_type_id = ? AND is_active = 1 AND is_ooo = 0')
+            .bind(hotel.id, resolvedTierId).all());
           candidateRoomIds = (tierRooms.results || []).map(r => String(r.id));
           if (!candidateRoomIds.length) {
             return jsonRes({
@@ -568,10 +931,15 @@ export function createWebsiteWorker({ rawFetch = fetch } = {}) {
               otherTierAvailableCount: 0,
             }, 409);
           }
+          if (requestedRoomId && !candidateRoomIds.includes(requestedRoomId)) {
+            return jsonRes({
+              code: 'INVALID_ROOM_FOR_TIER',
+              error: 'Selected room does not belong to the chosen category or is currently unavailable.',
+            }, 400);
+          }
         }
 
-        const session = readGuestSessionFromRequest(request, env);
-        const websiteBookingRef = generateBookingRef(hotel.slug);
+        const websiteBookingRef = generateBookingRef(hotel.slug, nowMs);
 
         // Guardrail #2: Authoritative live POST lock directly against HOTEL PMS BEFORE writing to D1!
         let lockRes;
@@ -595,7 +963,7 @@ export function createWebsiteWorker({ rawFetch = fetch } = {}) {
           if (ctx?.waitUntil) ctx.waitUntil(enqueueRetryJob(env, 'PMS_RESYNC', hotel.id, { reason: 'pms_lock_timeout' }));
           return jsonRes({
             code: 'PMS_TEMPORARILY_UNAVAILABLE',
-            error: `Live reception verification is temporarily unreachable. Please call ${hotel.city} reception directly at ${hotel.phone}.`,
+            error: `Live reservation check is temporarily unreachable. Please call ${hotel.city} reception directly at ${hotel.phone}.`,
             hotelPhone: hotel.phone,
           }, 503);
         }
@@ -613,7 +981,7 @@ export function createWebsiteWorker({ rawFetch = fetch } = {}) {
             otherTierAvailableCount = Math.max(0, rawAvail.length - filteredAvail.length);
           }
           return jsonRes({
-            code: 'ROOM_UNAVAILABLE',
+            code: lockRes.data?.code === 'IDEMPOTENCY_CONFLICT' ? 'IDEMPOTENCY_CONFLICT' : 'ROOM_UNAVAILABLE',
             error: lockRes.data?.error || 'Selected room is no longer available for those dates.',
             availableRoomIds: filteredAvail,
             otherTierAvailableCount,
@@ -624,20 +992,28 @@ export function createWebsiteWorker({ rawFetch = fetch } = {}) {
           if (ctx?.waitUntil) ctx.waitUntil(enqueueRetryJob(env, 'PMS_RESYNC', hotel.id, { reason: 'pms_lock_error_' + lockRes.status }));
           return jsonRes({
             code: 'PMS_TEMPORARILY_UNAVAILABLE',
-            error: `Unable to verify live room lock with ${hotel.city} PMS (${lockRes.data?.code || lockRes.status}). Call ${hotel.phone} or retry.`,
+            error: `Unable to confirm room availability with ${hotel.city} reception. Call ${hotel.phone} or retry.`,
             hotelPhone: hotel.phone,
           }, 503);
         }
 
+        const effectiveBookingRef = clip(lockRes.data?.websiteBookingRef || websiteBookingRef, 80);
         const lockedRoomId = String(lockRes.data.roomId);
         const lockedRoomName = String(lockRes.data.roomName);
         const pricePerNightTzs = Number(lockRes.data.pricePerNight || 0);
         const nights = stayDates.length;
         const totalTzs = Number(lockRes.data.totalQuotedPrice || nights * pricePerNightTzs);
-        const roomDbRow = await env.DB.prepare('SELECT room_type_id, floor FROM rooms WHERE id = ?').bind(lockedRoomId).first();
+        const [roomDbRow, fallbackTierRow] = await withD1Retry(() => Promise.all([
+          env.DB.prepare('SELECT room_type_id, floor FROM rooms WHERE id = ?').bind(lockedRoomId).first(),
+          resolvedTierId
+            ? env.DB.prepare('SELECT name FROM room_types WHERE id = ? LIMIT 1').bind(resolvedTierId).first()
+            : Promise.resolve(null),
+        ]));
         const finalTierId = roomDbRow?.room_type_id || resolvedTierId || `${hotel.id}-standard`;
         const finalRoomFloor = roomDbRow?.floor || '';
-        const finalTierRow = await env.DB.prepare('SELECT name FROM room_types WHERE id = ? LIMIT 1').bind(finalTierId).first();
+        const finalTierRow = (finalTierId === resolvedTierId && fallbackTierRow)
+          ? fallbackTierRow
+          : await withD1Retry(() => env.DB.prepare('SELECT name FROM room_types WHERE id = ? LIMIT 1').bind(finalTierId).first());
         const finalTierName = finalTierRow?.name || '';
         const nowIso = new Date().toISOString();
         const bookingId = `wb_${crypto.randomUUID()}`;
@@ -651,7 +1027,7 @@ export function createWebsiteWorker({ rawFetch = fetch } = {}) {
                expected_arrival_time, special_requests, status, pms_booking_id, pms_sync_status, created_at, updated_at
              ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'confirmed_unpaid', ?, 'LOCKED', ?, ?)`
           ).bind(
-            bookingId, websiteBookingRef, idempotencyKey, hotel.id, finalTierId, lockedRoomId, lockedRoomName,
+            bookingId, effectiveBookingRef, idempotencyKey, hotel.id, finalTierId, lockedRoomId, lockedRoomName,
             session?.uid || null, guestName, guestPhone, guestEmail || null, guestsCount,
             checkInDate, checkOutDate, nights, pricePerNightTzs, totalTzs,
             expectedArrivalTime || null, specialRequests || null, String(lockRes.data.pmsBookingId), nowIso, nowIso
@@ -666,10 +1042,74 @@ export function createWebsiteWorker({ rawFetch = fetch } = {}) {
             ).bind(hotel.id, finalTierId, lockedRoomId, d, nowIso)
           );
         }
-        await withD1Retry(() => env.DB.batch(stmts));
+        const lockEpoch = Number(lockRes.data?.epoch || 0);
+        const lockSeq = Number(lockRes.data?.seq || 0);
+        if (lockEpoch > 0 && lockSeq > 0) {
+          stmts.push(
+            env.DB.prepare(
+              `INSERT INTO sync_state(hotel_id, pms_epoch, pms_seq, business_day, last_synced_at, last_status, last_error)
+               VALUES(?, ?, ?, ?, ?, 'booking_locked', NULL)
+               ON CONFLICT(hotel_id) DO UPDATE SET
+                 pms_epoch = CASE WHEN excluded.pms_epoch > sync_state.pms_epoch THEN excluded.pms_epoch ELSE sync_state.pms_epoch END,
+                 pms_seq = CASE
+                   WHEN excluded.pms_epoch > sync_state.pms_epoch THEN excluded.pms_seq
+                   WHEN excluded.pms_epoch = sync_state.pms_epoch AND excluded.pms_seq > sync_state.pms_seq THEN excluded.pms_seq
+                   ELSE sync_state.pms_seq
+                 END,
+                 business_day = COALESCE(excluded.business_day, sync_state.business_day),
+                 last_synced_at = excluded.last_synced_at,
+                 last_status = 'booking_locked',
+                 last_error = NULL`
+            ).bind(hotel.id, lockEpoch, lockSeq, lockRes.data?.snapshot?.currentBusinessDay || null, nowIso)
+          );
+        }
+        try {
+          await withD1Retry(() => env.DB.batch(stmts));
+        } catch (dbErr) {
+          const errMsg = String(dbErr?.message || dbErr || '');
+          if (/UNIQUE/i.test(errMsg) && /idempotency_key/i.test(errMsg)) {
+            const raced = await env.DB.prepare(
+              `SELECT b.*, h.name AS hotel_name, h.city AS hotel_city, h.phone AS hotel_phone, h.whatsapp AS hotel_whatsapp,
+                      h.slug AS hotel_slug, h.address AS hotel_address, h.map_embed_url AS hotel_map_embed_url,
+                      rt.name AS room_type_name, r.floor AS room_floor
+               FROM bookings b
+               JOIN hotels h ON h.id = b.hotel_id
+               LEFT JOIN room_types rt ON rt.id = b.room_type_id
+               LEFT JOIN rooms r ON r.id = b.room_id
+               WHERE b.idempotency_key = ? LIMIT 1`
+            ).bind(idempotencyKey).first().catch(() => null);
+            if (raced && raced.hotel_id === hotel.id && raced.check_in_date === checkInDate && raced.check_out_date === checkOutDate && phonesMatch(raced.guest_phone, guestPhone)) {
+              return jsonRes({ ok: true, idempotent: true, booking: formatBookingRecord(raced) }, 200);
+            }
+            return jsonRes({ code: 'IDEMPOTENCY_CONFLICT', error: 'Idempotency key already used for another reservation.' }, 409);
+          }
+
+          console.error(JSON.stringify({ event: 'd1_commit_failed_rollback_pms', hotelId: hotel.id, websiteBookingRef: effectiveBookingRef, error: errMsg }));
+          const rbRes = await cancelOrUpdatePmsBooking(env, hotel.id, {
+            websiteBookingRef: effectiveBookingRef,
+            pmsBookingId: String(lockRes.data.pmsBookingId),
+            mode: 'cancel',
+            reason: 'Auto-rollback: website D1 commit failed',
+          }, rawFetch).catch(err => ({ ok: false, error: err?.message || 'ROLLBACK_FAILED' }));
+          if (!rbRes?.ok && rbRes?.status !== 404) {
+            const cancelJob = enqueueRetryJob(env, 'PMS_CANCEL_RETRY', hotel.id, {
+              websiteBookingRef: effectiveBookingRef,
+              pmsBookingId: String(lockRes.data.pmsBookingId),
+              reason: 'Auto-rollback: website D1 commit failed',
+            });
+            if (ctx?.waitUntil) ctx.waitUntil(cancelJob);
+            else await cancelJob;
+          }
+          if (ctx?.waitUntil) ctx.waitUntil(enqueueRetryJob(env, 'PMS_RESYNC', hotel.id, { reason: 'd1_commit_rollback' }));
+          return jsonRes({
+            code: 'BOOKING_STORAGE_UNAVAILABLE',
+            error: `Temporary booking interruption. No reservation was charged — please retry or call ${hotel.city} reception at ${hotel.phone}.`,
+            hotelPhone: hotel.phone,
+          }, 503);
+        }
 
         const bookingSummary = {
-          booking_ref: websiteBookingRef,
+          booking_ref: effectiveBookingRef,
           pms_booking_id: String(lockRes.data.pmsBookingId),
           hotel_id: hotel.id,
           room_name: lockedRoomName,
@@ -696,52 +1136,319 @@ export function createWebsiteWorker({ rawFetch = fetch } = {}) {
           );
         }
 
+        const bookingResponse = {
+          bookingRef: effectiveBookingRef,
+          pmsBookingId: lockRes.data.pmsBookingId,
+          hotelId: hotel.id,
+          hotelSlug: hotel.slug,
+          hotelName: hotel.name,
+          hotelCity: hotel.city,
+          hotelAddress: hotel.address,
+          hotelPhone: hotel.phone,
+          hotelWhatsapp: hotel.whatsapp || '',
+          hotelMapEmbedUrl: hotel.map_embed_url || '',
+          roomId: lockedRoomId,
+          roomName: lockedRoomName,
+          roomFloor: finalRoomFloor,
+          roomTypeName: finalTierName,
+          guestName,
+          guestPhone,
+          guestEmail: guestEmail || null,
+          guestsCount,
+          checkInDate,
+          checkOutDate,
+          nights,
+          pricePerNightTzs,
+          totalTzs,
+          expectedArrivalTime: expectedArrivalTime || null,
+          specialRequests: specialRequests || null,
+          status: 'confirmed_unpaid',
+          pmsSyncStatus: 'LOCKED',
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        };
+
+        const publicOrigin = getSafePublicOrigin(url, env);
+        const pdfExtras = extractPdfExtras(body);
+        let emailReceipt;
+        if (!session || !session.email) {
+          emailReceipt = {
+            eligible: false,
+            status: 'sign_in_required',
+            reason: 'Sign in with your Guest Profile to receive an automatic booking confirmation email.',
+          };
+        } else {
+          try {
+            const emailRes = await sendGuestBookingPdfEmail(
+              env,
+              env.DB,
+              bookingResponse,
+              hotel,
+              {
+                recipientEmail: session.email,
+                extras: pdfExtras,
+                publicOrigin,
+                rawFetch,
+                timeoutMs: 5500,
+              }
+            );
+            if (emailRes.ok) {
+              emailReceipt = {
+                eligible: true,
+                status: 'sent',
+                recipient: session.email,
+                provider: emailRes.provider,
+                filename: emailRes.filename,
+              };
+            } else if (emailRes.alreadySent) {
+              emailReceipt = {
+                eligible: true,
+                status: 'sent',
+                alreadySent: true,
+                recipient: emailRes.recipient || session.email,
+                provider: emailRes.provider,
+                filename: emailRes.filename || buildBookingPdfFilename(bookingResponse),
+              };
+            } else if (isTransientEmailStatus(emailRes.status)) {
+              if (ctx?.waitUntil) {
+                ctx.waitUntil(
+                  enqueueRetryJob(env, 'GUEST_PDF_EMAIL_RETRY', hotel.id, {
+                    booking: bookingResponse,
+                    recipient: session.email,
+                    extras: pdfExtras,
+                    publicOrigin,
+                  })
+                );
+              }
+              emailReceipt = {
+                eligible: true,
+                status: 'queued',
+                recipient: session.email,
+                filename: emailRes.filename || buildBookingPdfFilename(bookingResponse),
+              };
+            } else {
+              emailReceipt = {
+                eligible: true,
+                status: emailRes.status || 'not_configured',
+                recipient: session.email,
+                provider: emailRes.provider,
+                filename: emailRes.filename || buildBookingPdfFilename(bookingResponse),
+              };
+            }
+          } catch {
+            if (ctx?.waitUntil) {
+              ctx.waitUntil(
+                enqueueRetryJob(env, 'GUEST_PDF_EMAIL_RETRY', hotel.id, {
+                  booking: bookingResponse,
+                  recipient: session.email,
+                  extras: pdfExtras,
+                  publicOrigin,
+                })
+              );
+            }
+            emailReceipt = {
+              eligible: true,
+              status: 'queued',
+              recipient: session.email,
+              filename: buildBookingPdfFilename(bookingResponse),
+            };
+          }
+        }
+
         return jsonRes({
           ok: true,
           locked: true,
-          booking: {
-            bookingRef: websiteBookingRef,
-            pmsBookingId: lockRes.data.pmsBookingId,
-            hotelId: hotel.id,
-            hotelSlug: hotel.slug,
-            hotelName: hotel.name,
-            hotelCity: hotel.city,
-            hotelAddress: hotel.address,
-            hotelPhone: hotel.phone,
-            hotelWhatsapp: hotel.whatsapp || '',
-            hotelMapEmbedUrl: hotel.map_embed_url || '',
-            roomId: lockedRoomId,
-            roomName: lockedRoomName,
-            roomFloor: finalRoomFloor,
-            roomTypeName: finalTierName,
-            guestName,
-            guestPhone,
-            guestEmail: guestEmail || null,
-            guestsCount,
-            checkInDate,
-            checkOutDate,
-            nights,
-            pricePerNightTzs,
-            totalTzs,
-            expectedArrivalTime: expectedArrivalTime || null,
-            specialRequests: specialRequests || null,
-            status: 'confirmed_unpaid',
-            pmsSyncStatus: 'LOCKED',
-            createdAt: nowIso,
-            updatedAt: nowIso,
-          },
+          booking: bookingResponse,
+          emailReceipt,
         }, 201);
+      }
+
+      const pdfMatch = path.match(/^\/api\/bookings\/([A-Za-z0-9-]+)\/pdf$/);
+      if (pdfMatch && (method === 'GET' || method === 'POST')) {
+        if (method === 'POST') {
+          const safetyErr = checkBrowserMutationSafety(request, url, env);
+          if (safetyErr) return safetyErr;
+        }
+        const rl = await checkRateLimit(env.DB, `pdf_dl:${clientIp(request)}`, 40, 60);
+        if (!rl.allowed) {
+          return jsonRes({ code: 'RATE_LIMITED', error: 'Too many PDF download requests. Please wait a minute.' }, 429, {
+            'Retry-After': String(rl.retryAfterSec),
+          });
+        }
+        const ref = pdfMatch[1].toUpperCase();
+        let contact = clip(url.searchParams.get('contact') || '', 120);
+        let extras = {};
+        if (method === 'POST') {
+          let parsed;
+          try {
+            parsed = await readJsonBody(request, 16384);
+          } catch (err) {
+            return jsonRes({ code: err?.code || 'INVALID_JSON', error: err?.message || 'Invalid JSON' }, err?.status || 400);
+          }
+          if (!contact && parsed.json?.contact) {
+            contact = clip(parsed.json.contact, 120);
+          }
+          extras = extractPdfExtras(parsed.json);
+        }
+
+        const row = await withD1Retry(() => fetchJoinedBookingByRef(env.DB, ref));
+        if (!row) return jsonRes({ code: 'BOOKING_NOT_FOUND', error: 'Booking not found' }, 404);
+
+        const session = readGuestSessionFromRequest(request, env);
+        if (!sessionOwnsBooking(session, row) && !contactMatches(row, contact)) {
+          return jsonRes({ code: 'UNAUTHORIZED', error: 'Please sign in or confirm the booking phone/email to download this PDF.' }, 401);
+        }
+
+        const pdf = generateBookingConfirmationPdf(
+          formatBookingRecord(row),
+          row,
+          { ...extras, publicOrigin: getSafePublicOrigin(url, env) }
+        );
+        const etag = `"${crypto.createHash('sha256').update(pdf.bytes).digest('hex').slice(0, 24)}"`;
+        if (method === 'GET' && request.headers.get('If-None-Match') === etag) {
+          return new Response(null, {
+            status: 304,
+            headers: {
+              ETag: etag,
+              'Cache-Control': 'private, no-store',
+              'X-Content-Type-Options': 'nosniff',
+              'Referrer-Policy': 'strict-origin-when-cross-origin',
+              ...(isHttps ? { 'Strict-Transport-Security': 'max-age=31536000; includeSubDomains' } : {}),
+            },
+          });
+        }
+        const inline = url.searchParams.get('inline') === '1';
+        return new Response(pdf.bytes, {
+          status: 200,
+          headers: {
+            'Content-Type': 'application/pdf',
+            'Content-Disposition': `${inline ? 'inline' : 'attachment'}; filename="${pdf.filename}"`,
+            ETag: etag,
+            'Cache-Control': 'private, no-store',
+            'X-Content-Type-Options': 'nosniff',
+            'Referrer-Policy': 'strict-origin-when-cross-origin',
+            'X-Frame-Options': 'SAMEORIGIN',
+            ...(isHttps ? { 'Strict-Transport-Security': 'max-age=31536000; includeSubDomains' } : {}),
+          },
+        });
+      }
+
+      const emailPdfMatch = path.match(/^\/api\/bookings\/([A-Za-z0-9-]+)\/email-pdf$/);
+      if (emailPdfMatch && method === 'POST') {
+        const safetyErr = checkBrowserMutationSafety(request, url, env);
+        if (safetyErr) return safetyErr;
+
+        const session = readGuestSessionFromRequest(request, env);
+        if (!session || !session.email) {
+          return jsonRes({
+            code: 'UNAUTHENTICATED',
+            error: 'Please sign in to your Guest Account to receive booking PDFs by email.',
+          }, 401);
+        }
+
+        const ref = emailPdfMatch[1].toUpperCase();
+        const row = await withD1Retry(() => fetchJoinedBookingByRef(env.DB, ref));
+        if (!row) return jsonRes({ code: 'BOOKING_NOT_FOUND', error: 'Booking not found' }, 404);
+
+        if (!sessionOwnsBooking(session, row)) {
+          return jsonRes({
+            code: 'FORBIDDEN',
+            error: 'You can only email booking PDFs belonging to your signed-in Guest Account.',
+          }, 403);
+        }
+
+        const ipRl = await checkRateLimit(env.DB, `email_pdf_ip:${clientIp(request)}`, 10, 3600);
+        if (!ipRl.allowed) {
+          return jsonRes({
+            code: 'RATE_LIMITED',
+            error: 'Too many email requests. Please download your PDF directly or try again later.',
+          }, 429, { 'Retry-After': String(ipRl.retryAfterSec) });
+        }
+
+        let parsed = { json: {} };
+        const clHeader = request.headers.get('Content-Length');
+        if (clHeader !== '0') {
+          try {
+            parsed = await readJsonBody(request, 16384);
+          } catch (err) {
+            return jsonRes({ code: err?.code || 'INVALID_JSON', error: err?.message || 'Invalid JSON' }, err?.status || 400);
+          }
+        }
+        const extras = extractPdfExtras(parsed.json);
+        const publicOrigin = getSafePublicOrigin(url, env);
+        const bookingObj = formatBookingRecord(row);
+
+        const emailRes = await sendGuestBookingPdfEmail(
+          env,
+          env.DB,
+          bookingObj,
+          row,
+          {
+            recipientEmail: session.email,
+            extras,
+            publicOrigin,
+            rawFetch,
+            timeoutMs: 6500,
+          }
+        );
+        if (emailRes.ok) {
+          return jsonRes({
+            ok: true,
+            status: 'sent',
+            provider: emailRes.provider,
+            recipient: session.email,
+            filename: emailRes.filename,
+          }, 200);
+        }
+        if (emailRes.alreadySent) {
+          return jsonRes({
+            ok: false,
+            code: 'EMAIL_ALREADY_SENT',
+            alreadySent: true,
+            error: 'Confirmation email has already been sent once for this booking. Please download your PDF directly.',
+          }, 409);
+        }
+        if (emailRes.status === 'not_configured' || emailRes.status === 'quota_capped') {
+          return jsonRes({
+            ok: false,
+            code: emailRes.status === 'quota_capped' ? 'EMAIL_QUOTA_REACHED' : 'EMAIL_NOT_CONFIGURED',
+            error: emailRes.detail || 'Email service temporarily unavailable. Please download your PDF directly.',
+          }, 503);
+        }
+        const transient = isTransientEmailStatus(emailRes.status);
+        if (transient && ctx?.waitUntil) {
+          ctx.waitUntil(
+            enqueueRetryJob(env, 'GUEST_PDF_EMAIL_RETRY', row.hotel_id, {
+              booking: bookingObj,
+              recipient: session.email,
+              extras,
+              publicOrigin,
+            })
+          );
+        }
+        return jsonRes({
+          ok: false,
+          code: 'EMAIL_DELIVERY_FAILED',
+          queued: transient,
+          error: transient
+            ? 'Temporary email delivery issue — queued for automatic retry. You can also download your PDF immediately.'
+            : (emailRes.detail || 'Email delivery failed. Please download your PDF directly.'),
+        }, 503);
       }
 
       if (path === '/api/bookings/lookup' && method === 'GET') {
         const rl = await checkRateLimit(env.DB, `lookup:${clientIp(request)}`, 25, 60);
-        if (!rl.allowed) return jsonRes({ code: 'RATE_LIMITED', error: 'Too many lookup requests' }, 429);
+        if (!rl.allowed) {
+          return jsonRes({ code: 'RATE_LIMITED', error: 'Too many lookup requests' }, 429, {
+            'Retry-After': String(rl.retryAfterSec),
+          });
+        }
         const ref = clip(url.searchParams.get('ref') || '', 60).toUpperCase();
         const contact = clip(url.searchParams.get('contact') || '', 120);
         if (!ref || !contact) {
           return jsonRes({ code: 'MISSING_FIELDS', error: 'Booking reference and phone or email are required' }, 400);
         }
-        const row = await env.DB.prepare(
+        const row = await withD1Retry(() => env.DB.prepare(
           `SELECT b.*, h.name AS hotel_name, h.city AS hotel_city, h.phone AS hotel_phone, h.whatsapp AS hotel_whatsapp,
                   h.slug AS hotel_slug, h.address AS hotel_address, h.map_embed_url AS hotel_map_embed_url,
                   rt.name AS room_type_name, r.floor AS room_floor
@@ -749,8 +1456,8 @@ export function createWebsiteWorker({ rawFetch = fetch } = {}) {
            JOIN hotels h ON h.id = b.hotel_id
            LEFT JOIN room_types rt ON rt.id = b.room_type_id
            LEFT JOIN rooms r ON r.id = b.room_id
-           WHERE UPPER(b.booking_ref) = ? LIMIT 1`
-        ).bind(ref).first();
+           WHERE b.booking_ref = ? LIMIT 1`
+        ).bind(ref).first());
         if (!row || !contactMatches(row, contact)) {
           return jsonRes({ code: 'BOOKING_NOT_FOUND', error: 'No matching booking found for that reference and contact.' }, 404);
         }
@@ -762,6 +1469,9 @@ export function createWebsiteWorker({ rawFetch = fetch } = {}) {
 
       const bookingActionMatch = path.match(/^\/api\/bookings\/([A-Za-z0-9-]+)\/(cancel|arrival)$/);
       if (bookingActionMatch && method === 'POST') {
+        const safetyErr = checkBrowserMutationSafety(request, url, env);
+        if (safetyErr) return safetyErr;
+
         const rl = await checkRateLimit(env.DB, `booking_action:${clientIp(request)}`, 20, 60);
         if (!rl.allowed) {
           return jsonRes({ code: 'RATE_LIMITED', error: 'Too many reservation updates. Please wait a minute.' }, 429, {
@@ -776,14 +1486,15 @@ export function createWebsiteWorker({ rawFetch = fetch } = {}) {
         } catch (err) {
           return jsonRes({ code: err?.code || 'INVALID_JSON', error: err?.message || 'Invalid JSON' }, err?.status || 400);
         }
-        const row = await env.DB.prepare('SELECT * FROM bookings WHERE UPPER(booking_ref) = ? LIMIT 1').bind(ref).first();
+        const row = await withD1Retry(() =>
+          env.DB.prepare('SELECT * FROM bookings WHERE booking_ref = ? LIMIT 1').bind(ref).first()
+        );
         if (!row) return jsonRes({ code: 'BOOKING_NOT_FOUND', error: 'Booking not found' }, 404);
 
         const session = readGuestSessionFromRequest(request, env);
         const sessionOwns = Boolean(session && (
           (row.guest_uid && row.guest_uid === session.uid) ||
-          (session.email && row.guest_email && normalizeContactEmail(row.guest_email) === session.email) ||
-          (session.phone && row.guest_phone && phonesMatch(row.guest_phone, session.phone))
+          (isVerifiedEmailSession(session) && row.guest_email && normalizeContactEmail(row.guest_email) === session.email)
         ));
         if (!sessionOwns && !contactMatches(row, parsed.json?.contact || '')) {
           return jsonRes({ code: 'UNAUTHORIZED', error: 'Please sign in or confirm the booking phone/email.' }, 401);
@@ -802,9 +1513,9 @@ export function createWebsiteWorker({ rawFetch = fetch } = {}) {
         const mode = actionKind === 'arrival' ? 'update_arrival' : 'cancel';
         const hasEtaInput = parsed.json?.expectedArrivalTime !== undefined;
         const rawEtaInput = clip(parsed.json?.expectedArrivalTime || '', 16);
-        const expectedArrivalTime = hasEtaInput ? rawEtaInput : clip(row.expected_arrival_time || '14:00', 16);
+        const expectedArrivalTime = hasEtaInput ? rawEtaInput : clip(row.expected_arrival_time || STANDARD_CHECK_IN_TIME, 16);
         if (mode === 'update_arrival' && !TIME_HHMM_RE.test(expectedArrivalTime)) {
-          return jsonRes({ code: 'INVALID_ARRIVAL_TIME', error: 'Expected arrival time must use HH:MM format (e.g. 14:00).' }, 400);
+          return jsonRes({ code: 'INVALID_ARRIVAL_TIME', error: 'Expected arrival time must use HH:MM format (e.g. 13:00).' }, 400);
         }
         const hasSpecialReq = parsed.json?.specialRequests !== undefined;
         const nextSpecialRequests = hasSpecialReq
@@ -824,18 +1535,46 @@ export function createWebsiteWorker({ rawFetch = fetch } = {}) {
             mode,
             expectedArrivalTime,
             ...(mode === 'update_arrival' && hasSpecialReq ? { specialRequests: nextSpecialRequests } : {}),
+            ...(mode === 'update_arrival' && hasGuestsCount ? { guestsCount: nextGuestsCount } : {}),
             reason,
           }, rawFetch);
         } catch {
           return jsonRes({
             code: 'PMS_TEMPORARILY_UNAVAILABLE',
-            error: 'Live reception connection timed out. Please retry or contact reception directly.',
+            error: 'Reception service is temporarily unreachable. Please retry or contact reception directly.',
           }, 503);
         }
 
         if (!pmsReply.ok) {
+          const pmsCode = String(pmsReply.data?.code || '');
+          const healIso = new Date().toISOString();
+          if (pmsReply.status === 409 && pmsCode === 'BOOKING_ALREADY_CHECKED_IN') {
+            await withD1Retry(() =>
+              env.DB.prepare("UPDATE bookings SET status = 'checked_in', updated_at = ? WHERE id = ?").bind(healIso, row.id).run()
+            ).catch(() => {});
+          } else if (pmsReply.status === 409 && pmsCode === 'BOOKING_CANCELLED') {
+            await withD1Retry(() =>
+              env.DB.prepare("UPDATE bookings SET status = 'cancelled', cancelled_at = COALESCE(cancelled_at, ?), updated_at = ? WHERE id = ?")
+                .bind(healIso, healIso, row.id).run()
+            ).catch(() => {});
+          } else if (pmsReply.status === 409 && pmsCode === 'BOOKING_HAS_DEPOSIT') {
+            await withD1Retry(() =>
+              env.DB.prepare("UPDATE bookings SET status = 'deposit_paid', updated_at = ? WHERE id = ? AND status = 'confirmed_unpaid'")
+                .bind(healIso, row.id).run()
+            ).catch(() => {});
+            const hotelInfo = await withD1Retry(() =>
+              env.DB.prepare('SELECT name, phone, whatsapp FROM hotels WHERE id = ? LIMIT 1').bind(row.hotel_id).first()
+            ).catch(() => null);
+            return jsonRes({
+              code: 'BOOKING_HAS_DEPOSIT',
+              error: pmsReply.data?.error || 'A deposit has already been recorded for this booking. Please contact hotel reception to modify or cancel it.',
+              hotelName: hotelInfo?.name || null,
+              hotelPhone: hotelInfo?.phone || null,
+              hotelWhatsapp: hotelInfo?.whatsapp || null,
+            }, 409);
+          }
           return jsonRes({
-            code: pmsReply.data?.code || 'PMS_UPDATE_FAILED',
+            code: pmsCode || 'PMS_UPDATE_FAILED',
             error: pmsReply.data?.error || 'Unable to update booking with hotel reception.',
           }, pmsReply.status >= 400 && pmsReply.status < 500 ? pmsReply.status : 503);
         }
@@ -846,6 +1585,9 @@ export function createWebsiteWorker({ rawFetch = fetch } = {}) {
             env.DB.prepare('UPDATE bookings SET expected_arrival_time = ?, special_requests = ?, guests_count = ?, updated_at = ? WHERE id = ?')
               .bind(expectedArrivalTime, nextSpecialRequests || null, nextGuestsCount, nowIso, row.id).run()
           );
+          if (pmsReply.data?.snapshot?.rooms) {
+            await reconcileSnapshotToD1(env.DB, pmsReply.data.snapshot, 'arrival_updated').catch(() => {});
+          }
           return jsonRes({
             ok: true,
             updated: true,
@@ -863,14 +1605,22 @@ export function createWebsiteWorker({ rawFetch = fetch } = {}) {
         ];
         for (const d of stayDates) {
           stmts.push(
-            env.DB.prepare("DELETE FROM availability_calendar WHERE hotel_id = ? AND room_id = ? AND date = ? AND source_kind = 'website_booking'")
+            env.DB.prepare("DELETE FROM availability_calendar WHERE hotel_id = ? AND room_id = ? AND date = ? AND source_kind IN ('website_booking', 'booking')")
               .bind(row.hotel_id, row.room_id, d)
           );
         }
         await withD1Retry(() => env.DB.batch(stmts));
+        if (pmsReply.data?.snapshot?.rooms) {
+          await reconcileSnapshotToD1(env.DB, pmsReply.data.snapshot, 'booking_cancelled').catch(() => {});
+        }
 
-        const hotel = await env.DB.prepare('SELECT * FROM hotels WHERE id = ?').bind(row.hotel_id).first();
+        const hotel = await withD1Retry(() => env.DB.prepare('SELECT * FROM hotels WHERE id = ?').bind(row.hotel_id).first());
         if (ctx?.waitUntil) {
+          ctx.waitUntil(
+            fetchPmsSnapshot(env, row.hotel_id, rawFetch)
+              .then(snap => (snap?.ok && snap.data?.rooms ? reconcileSnapshotToD1(env.DB, snap.data, 'synced_on_cancel') : null))
+              .catch(() => {})
+          );
           ctx.waitUntil(
             sendStaffBookingEmail(env, env.DB, row, hotel, 'CANCELLED_BOOKING', rawFetch)
               .then(r => {
@@ -887,8 +1637,15 @@ export function createWebsiteWorker({ rawFetch = fetch } = {}) {
 
       // Guest Portal Authentication (Zero-DB-Strain Stateless Firebase Google Auth + Legacy Edge Fallback)
       if (path === '/api/guest/auth/firebase' && method === 'POST') {
+        const safetyErr = checkBrowserMutationSafety(request, url, env);
+        if (safetyErr) return safetyErr;
+
         const rl = await checkRateLimit(env.DB, `fb_auth:${clientIp(request)}`, 30, 60);
-        if (!rl.allowed) return jsonRes({ code: 'RATE_LIMITED', error: 'Too many sign-in attempts. Please wait a minute.' }, 429);
+        if (!rl.allowed) {
+          return jsonRes({ code: 'RATE_LIMITED', error: 'Too many sign-in attempts. Please wait a minute.' }, 429, {
+            'Retry-After': String(rl.retryAfterSec),
+          });
+        }
         let parsed;
         try {
           parsed = await readJsonBody(request, 24576);
@@ -898,13 +1655,13 @@ export function createWebsiteWorker({ rawFetch = fetch } = {}) {
         try {
           const verified = await verifyFirebaseGuestIdToken(parsed.json?.idToken, env, rawFetch);
           // Zero DB writes for Google Sign-In: guest profile/preferences reside in the guest's own Google Drive appDataFolder.
-          // Perform only a read-only check so any legacy edge_password account with the same verified email stays linked.
+          // Perform only a read-only check so legacy edge_password accounts stay linked only if verified.
           let canonicalUid = verified.uid;
           let canonicalPhone = verified.phone;
           let canonicalDisplayName = verified.displayName;
           if (verified.email && verified.emailVerified) {
             const existingByEmail = await withD1Retry(() =>
-              env.DB.prepare('SELECT uid, phone, display_name FROM guest_accounts WHERE LOWER(email) = ? LIMIT 1')
+              env.DB.prepare('SELECT uid, phone, display_name FROM guest_accounts WHERE email = ? LIMIT 1')
                 .bind(verified.email).first()
             );
             if (existingByEmail?.uid) {
@@ -941,91 +1698,27 @@ export function createWebsiteWorker({ rawFetch = fetch } = {}) {
               bookings,
             },
             200,
-            { 'Set-Cookie': buildGuestCookieHeader(sessionToken, SESSION_TTL_SEC, { secure: url.protocol === 'https:' }) }
+            { 'Set-Cookie': buildGuestCookieHeader(sessionToken, SESSION_TTL_SEC, { secure: isHttps }) }
           );
         } catch (err) {
           return jsonRes({ code: err?.code || 'UNAUTHENTICATED', error: err?.message || 'Authentication failed' }, err?.status || 401);
         }
       }
 
-      if (path === '/api/guest/auth/register' && method === 'POST') {
-        const rl = await checkRateLimit(env.DB, `reg:${clientIp(request)}`, 10, 60);
-        if (!rl.allowed) return jsonRes({ code: 'RATE_LIMITED', error: 'Too many registration requests' }, 429);
-        let parsed;
-        try {
-          parsed = await readJsonBody(request, 16384);
-        } catch (err) {
-          return jsonRes({ code: err?.code || 'INVALID_JSON', error: err?.message || 'Invalid JSON' }, err?.status || 400);
-        }
-        const email = normalizeContactEmail(parsed.json?.email || '');
-        const phone = normalizeContactPhone(parsed.json?.phone || '');
-        const displayName = clip(parsed.json?.displayName || '', 80);
-        const password = String(parsed.json?.password || '');
-        if (!EMAIL_RE.test(email) || !displayName || password.length < 6 || password.length > 128) {
-          return jsonRes({ code: 'INVALID_INPUT', error: 'Valid email, full name, and password (6-128 chars) required.' }, 400);
-        }
-        const existing = await env.DB.prepare('SELECT uid FROM guest_accounts WHERE LOWER(email) = ?').bind(email).first();
-        if (existing) {
-          return jsonRes({ code: 'ACCOUNT_EXISTS', error: 'An account with that email already exists. Please sign in.' }, 409);
-        }
-        const uid = `guest_${crypto.randomUUID()}`;
-        const { saltHex, hashHex } = hashPasswordPbkdf2(password);
-        const nowIso = new Date().toISOString();
-        await env.DB.prepare(
-          `INSERT INTO guest_accounts(uid, auth_provider, email, phone, display_name, password_hash, password_salt, created_at, last_login_at)
-           VALUES(?, 'edge_password', ?, ?, ?, ?, ?, ?, ?)`
-        ).bind(uid, email, phone || null, displayName, hashHex, saltHex, nowIso, nowIso).run();
-
-        const guest = { uid, email, phone, displayName, authProvider: 'edge_password' };
-        const sessionToken = issueGuestSessionToken(guest, env);
-        const bookings = await listGuestBookings(env.DB, guest);
-        return jsonRes({ ok: true, guest, bookings }, 201, {
-          'Set-Cookie': buildGuestCookieHeader(sessionToken, SESSION_TTL_SEC, { secure: url.protocol === 'https:' }),
-        });
-      }
-
-      if (path === '/api/guest/auth/login' && method === 'POST') {
-        const rl = await checkRateLimit(env.DB, `login:${clientIp(request)}`, 20, 60);
-        if (!rl.allowed) return jsonRes({ code: 'RATE_LIMITED', error: 'Too many login attempts' }, 429);
-        let parsed;
-        try {
-          parsed = await readJsonBody(request, 16384);
-        } catch (err) {
-          return jsonRes({ code: err?.code || 'INVALID_JSON', error: err?.message || 'Invalid JSON' }, err?.status || 400);
-        }
-        const email = normalizeContactEmail(parsed.json?.email || '');
-        const password = String(parsed.json?.password || '');
-        const account = await env.DB.prepare('SELECT * FROM guest_accounts WHERE LOWER(email) = ?').bind(email).first();
-        if (account && (!account.password_hash || !account.password_salt)) {
-          return jsonRes({
-            code: 'GOOGLE_ACCOUNT_ONLY',
-            error: 'This email uses Google Sign-In. Please click "Continue with Gmail / Google" above.',
-          }, 409);
-        }
-        if (!account || !verifyPasswordPbkdf2(password, account.password_salt, account.password_hash)) {
-          return jsonRes({
-            code: 'INVALID_CREDENTIALS',
-            error: 'Invalid email or password. If you usually sign in with Google, click "Continue with Gmail / Google" above.',
-          }, 401);
-        }
-        await env.DB.prepare('UPDATE guest_accounts SET last_login_at = ? WHERE uid = ?').bind(new Date().toISOString(), account.uid).run();
-        const guest = {
-          uid: account.uid,
-          email: account.email,
-          phone: account.phone || '',
-          displayName: account.display_name,
-          authProvider: account.auth_provider,
-        };
-        const sessionToken = issueGuestSessionToken(guest, env);
-        const bookings = await listGuestBookings(env.DB, guest);
-        return jsonRes({ ok: true, guest, bookings }, 200, {
-          'Set-Cookie': buildGuestCookieHeader(sessionToken, SESSION_TTL_SEC, { secure: url.protocol === 'https:' }),
-        });
+      if ((path === '/api/guest/auth/register' || path === '/api/guest/auth/login') && method === 'POST') {
+        const safetyErr = checkBrowserMutationSafety(request, url, env);
+        if (safetyErr) return safetyErr;
+        return jsonRes({
+          code: 'GMAIL_SIGNIN_ONLY',
+          error: 'Sign in with Gmail / Google only. Custom username and password accounts are disabled.',
+        }, 410);
       }
 
       if (path === '/api/guest/auth/logout' && method === 'POST') {
+        const safetyErr = checkBrowserMutationSafety(request, url, env, { requireJson: false });
+        if (safetyErr) return safetyErr;
         return jsonRes({ ok: true }, 200, {
-          'Set-Cookie': buildGuestCookieHeader('', 0, { secure: url.protocol === 'https:' }),
+          'Set-Cookie': buildGuestCookieHeader('', 0, { secure: isHttps }),
         });
       }
 
@@ -1043,13 +1736,20 @@ export function createWebsiteWorker({ rawFetch = fetch } = {}) {
             bookings,
           },
           200,
-          { 'Set-Cookie': buildGuestCookieHeader(refreshedToken, SESSION_TTL_SEC, { secure: url.protocol === 'https:' }) }
+          { 'Set-Cookie': buildGuestCookieHeader(refreshedToken, SESSION_TTL_SEC, { secure: isHttps }) }
         );
       }
 
       if (path === '/api/guest/link-pass' && method === 'POST') {
+        const safetyErr = checkBrowserMutationSafety(request, url, env);
+        if (safetyErr) return safetyErr;
+
         const rl = await checkRateLimit(env.DB, `link_pass:${clientIp(request)}`, 20, 60);
-        if (!rl.allowed) return jsonRes({ code: 'RATE_LIMITED', error: 'Too many link attempts' }, 429);
+        if (!rl.allowed) {
+          return jsonRes({ code: 'RATE_LIMITED', error: 'Too many link attempts' }, 429, {
+            'Retry-After': String(rl.retryAfterSec),
+          });
+        }
         const session = readGuestSessionFromRequest(request, env);
         if (!session) {
           return jsonRes({ code: 'UNAUTHENTICATED', error: 'Sign in to link a saved booking pass to your Guest Hub.' }, 401);
@@ -1064,12 +1764,15 @@ export function createWebsiteWorker({ rawFetch = fetch } = {}) {
         const contact = clip(parsed.json?.contact || '', 120);
         if (!ref) return jsonRes({ code: 'MISSING_REF', error: 'Booking reference is required.' }, 400);
 
-        const row = await env.DB.prepare('SELECT * FROM bookings WHERE UPPER(booking_ref) = ? LIMIT 1').bind(ref).first();
+        const row = await withD1Retry(() =>
+          env.DB.prepare('SELECT * FROM bookings WHERE booking_ref = ? LIMIT 1').bind(ref).first()
+        );
         if (!row) return jsonRes({ code: 'BOOKING_NOT_FOUND', error: 'Booking not found.' }, 404);
 
         const sessionMatches = Boolean(
-          (session.email && row.guest_email && normalizeContactEmail(row.guest_email) === session.email) ||
-          (session.phone && row.guest_phone && phonesMatch(row.guest_phone, session.phone))
+          isVerifiedEmailSession(session) &&
+          row.guest_email &&
+          normalizeContactEmail(row.guest_email) === session.email
         );
         if (!sessionMatches && !contactMatches(row, contact)) {
           return jsonRes({ code: 'CONTACT_MISMATCH', error: 'Confirm the phone number or email used on this reservation to link it.' }, 403);
@@ -1078,18 +1781,29 @@ export function createWebsiteWorker({ rawFetch = fetch } = {}) {
           return jsonRes({ code: 'ALREADY_LINKED_OTHER', error: 'This booking is already linked to a different Guest Hub profile.' }, 409);
         }
 
-        await env.DB.prepare('UPDATE bookings SET guest_uid = ?, updated_at = ? WHERE id = ?')
-          .bind(session.uid, new Date().toISOString(), row.id).run();
+        await withD1Retry(() =>
+          env.DB.prepare('UPDATE bookings SET guest_uid = ?, updated_at = ? WHERE id = ?')
+            .bind(session.uid, new Date().toISOString(), row.id).run()
+        );
         return jsonRes({ ok: true, linked: true, bookingRef: row.booking_ref });
       }
 
       if (path === '/webhooks/pms-sync' && method === 'POST') {
-        const rawBytes = new Uint8Array(await request.arrayBuffer());
+        let rawBytes;
+        try {
+          rawBytes = await readRawBytesBounded(request, 262144);
+        } catch (err) {
+          return jsonRes({ code: err?.code || 'PAYLOAD_TOO_LARGE', error: err?.message || 'Payload too large' }, err?.status || 413);
+        }
         const auth = verifyBridgeHeaders(request, rawBytes, env);
         if (!auth.ok) return jsonRes({ code: auth.code, error: auth.error }, auth.status);
+        const nonceClaimed = await claimBridgeNonce(env.DB, auth.nonce, Date.now());
+        if (!nonceClaimed) {
+          return jsonRes({ code: 'BRIDGE_NONCE_REPLAYED', error: 'Bridge request nonce already consumed' }, 401);
+        }
         let body;
         try {
-          body = JSON.parse(new TextDecoder().decode(rawBytes));
+          body = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(rawBytes));
         } catch {
           return jsonRes({ code: 'INVALID_JSON', error: 'Invalid webhook JSON' }, 400);
         }
@@ -1100,26 +1814,66 @@ export function createWebsiteWorker({ rawFetch = fetch } = {}) {
       }
 
       if (path === '/api/admin/sync-now' && method === 'POST') {
-        const rawBytes = new Uint8Array(await request.arrayBuffer());
+        let rawBytes;
+        try {
+          rawBytes = await readRawBytesBounded(request, 65536);
+        } catch (err) {
+          return jsonRes({ code: err?.code || 'PAYLOAD_TOO_LARGE', error: err?.message || 'Payload too large' }, err?.status || 413);
+        }
         const auth = verifyBridgeHeaders(request, rawBytes, env);
         if (!auth.ok) return jsonRes({ code: auth.code, error: auth.error }, auth.status);
-        const results = await syncAllHotelsFromPms(env, rawFetch);
+        const nonceClaimed = await claimBridgeNonce(env.DB, auth.nonce, Date.now());
+        if (!nonceClaimed) {
+          return jsonRes({ code: 'BRIDGE_NONCE_REPLAYED', error: 'Bridge request nonce already consumed' }, 401);
+        }
+        const results = await syncAllHotelsFromPms(env, rawFetch, { force: true });
         const drained = await drainRetryQueue(env, rawFetch);
-        return jsonRes({ ok: true, synced: results, retryQueueDrained: drained });
+        const pruned = await pruneUnusedServerData(env.DB, nowFn());
+        return jsonRes({ ok: true, synced: results, retryQueueDrained: drained, pruned });
       }
 
       if (env.ASSETS && typeof env.ASSETS.fetch === 'function') {
         const assetRes = await env.ASSETS.fetch(request);
+        if (
+          assetRes.status === 404 &&
+          (method === 'GET' || method === 'HEAD') &&
+          !path.startsWith('/api/') &&
+          !path.startsWith('/assets/') &&
+          !path.startsWith('/media/') &&
+          !path.startsWith('/webhooks/')
+        ) {
+          const notFoundUrl = new URL('/404.html', url.origin);
+          const nfRes = await env.ASSETS.fetch(new Request(notFoundUrl.toString(), { method })).catch(() => null);
+          if (nfRes && nfRes.ok) {
+            return withSecurityHeaders(
+              new Response(method === 'HEAD' ? null : nfRes.body, { status: 404, headers: nfRes.headers }),
+              { isHtml: true, isHttps }
+            );
+          }
+        }
         const contentType = (assetRes.headers.get('content-type') || '').toLowerCase();
         const isHtml = contentType.includes('text/html');
-        return withSecurityHeaders(assetRes, { isHtml });
+        return withSecurityHeaders(assetRes, { isHtml, isHttps });
       }
       return jsonRes({ code: 'NOT_FOUND', error: 'Route not found' }, 404);
       } catch (err) {
+        const rayId = request.headers.get('cf-ray') || crypto.randomUUID();
+        console.error(JSON.stringify({
+          event: 'worker_unhandled_error',
+          rayId,
+          method,
+          path,
+          message: String(err?.message || err),
+        }));
         if (path.startsWith('/api/') || path.startsWith('/webhooks/')) {
-          return jsonRes({ code: 'INTERNAL_ERROR', error: 'Unexpected server error. Please try again.' }, 500);
+          return jsonRes({ code: 'INTERNAL_ERROR', error: 'Unexpected server error. Please try again.', rayId }, 500, {
+            'X-Request-Id': rayId,
+          });
         }
-        return new Response('Unexpected server error', { status: 500, headers: { 'Content-Type': 'text/plain; charset=utf-8' } });
+        return new Response('Unexpected server error', {
+          status: 500,
+          headers: { 'Content-Type': 'text/plain; charset=utf-8', 'X-Request-Id': rayId },
+        });
       }
     },
 
@@ -1127,8 +1881,7 @@ export function createWebsiteWorker({ rawFetch = fetch } = {}) {
       const work = (async () => {
         await syncAllHotelsFromPms(env, rawFetch);
         await drainRetryQueue(env, rawFetch);
-        const cutoffSec = Math.floor(Date.now() / 1000) - 3600;
-        await env.DB.prepare('DELETE FROM rate_limits WHERE window_start < ?').bind(cutoffSec).run().catch(() => {});
+        await pruneUnusedServerData(env.DB, nowFn());
       })();
       if (ctx?.waitUntil) ctx.waitUntil(work);
       else await work;
@@ -1138,6 +1891,15 @@ export function createWebsiteWorker({ rawFetch = fetch } = {}) {
       for (const message of batch.messages || []) {
         try {
           const job = message.body || {};
+          if (job.jobId && env.DB) {
+            const claim = await env.DB.prepare(
+              "UPDATE sync_retry_queue SET status = 'processing', updated_at = ? WHERE id = ? AND status = 'pending'"
+            ).bind(new Date().toISOString(), String(job.jobId)).run().catch(() => ({ meta: { changes: 0 } }));
+            if (!claim?.meta?.changes) {
+              message.ack();
+              continue;
+            }
+          }
           let handled = false;
           if (job.jobType === 'PMS_RESYNC' && job.hotelId) {
             const snap = await fetchPmsSnapshot(env, job.hotelId, rawFetch);
@@ -1145,8 +1907,16 @@ export function createWebsiteWorker({ rawFetch = fetch } = {}) {
               await reconcileSnapshotToD1(env.DB, snap.data, 'synced_queue');
               handled = true;
             }
+          } else if (job.jobType === 'PMS_CANCEL_RETRY' && job.hotelId) {
+            const cancelRes = await cancelOrUpdatePmsBooking(env, job.hotelId, {
+              websiteBookingRef: job.payload?.websiteBookingRef || '',
+              pmsBookingId: job.payload?.pmsBookingId || '',
+              mode: 'cancel',
+              reason: job.payload?.reason || 'Auto-rollback retry',
+            }, rawFetch);
+            handled = Boolean(cancelRes?.ok || cancelRes?.status === 404);
           } else if (job.jobType === 'STAFF_EMAIL_RETRY' && job.hotelId) {
-            const hotel = await env.DB.prepare('SELECT * FROM hotels WHERE id = ?').bind(job.hotelId).first();
+            const hotel = await withD1Retry(() => env.DB.prepare('SELECT * FROM hotels WHERE id = ?').bind(job.hotelId).first());
             const emailRes = await sendStaffBookingEmail(
               env,
               env.DB,
@@ -1156,6 +1926,21 @@ export function createWebsiteWorker({ rawFetch = fetch } = {}) {
               rawFetch
             );
             handled = emailRes?.status !== 'failed' && !String(emailRes?.status || '').startsWith('http_');
+          } else if (job.jobType === 'GUEST_PDF_EMAIL_RETRY' && job.hotelId) {
+            const hotel = await withD1Retry(() => env.DB.prepare('SELECT * FROM hotels WHERE id = ?').bind(job.hotelId).first());
+            const emailRes = await sendGuestBookingPdfEmail(
+              env,
+              env.DB,
+              job.payload?.booking || {},
+              hotel,
+              {
+                recipientEmail: job.payload?.recipient || '',
+                extras: job.payload?.extras || {},
+                publicOrigin: job.payload?.publicOrigin || 'https://ilongostan.com',
+                rawFetch,
+              }
+            );
+            handled = Boolean(emailRes?.ok || emailRes?.alreadySent);
           }
           if (handled) {
             if (job.jobId && env.DB) {
@@ -1164,6 +1949,10 @@ export function createWebsiteWorker({ rawFetch = fetch } = {}) {
             }
             message.ack();
             continue;
+          }
+          if (job.jobId && env.DB) {
+            await env.DB.prepare("UPDATE sync_retry_queue SET status = 'pending', updated_at = ? WHERE id = ? AND status = 'processing'")
+              .bind(new Date().toISOString(), String(job.jobId)).run().catch(() => {});
           }
           message.retry();
         } catch {

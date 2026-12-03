@@ -53,7 +53,7 @@ export function verifyBridgeHeaders(request, rawBodyBytes, env, nowMs = Date.now
   if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
     return { ok: false, status: 401, code: 'INVALID_BRIDGE_SIGNATURE', error: 'Signature mismatch' };
   }
-  return { ok: true };
+  return { ok: true, timestamp: tsNum, nonce };
 }
 
 async function callPmsBridge(env, method, pathname, bodyObj = null, rawFetch = fetch) {

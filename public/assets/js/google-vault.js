@@ -96,7 +96,7 @@
 
   function clampEta(val) {
     const v = String(val || '').trim();
-    return /^([01]\d|2[0-3]):[0-5]\d$/.test(v) ? v : '14:00';
+    return /^([01]\d|2[0-3]):[0-5]\d$/.test(v) ? v : '13:00';
   }
 
   function clampGuests(val) {
@@ -126,6 +126,10 @@
       floorPreference: String(raw?.floorPreference || '').trim().slice(0, 40),
       pillowPreference: String(raw?.pillowPreference || '').trim().slice(0, 40),
       climatePreference: String(raw?.climatePreference || '').trim().slice(0, 40),
+      housekeepingPref: String(raw?.housekeepingPref || '').trim().slice(0, 40),
+      checkinTimingPref: String(raw?.checkinTimingPref || '').trim().slice(0, 40),
+      companyName: String(raw?.companyName || '').trim().slice(0, 100),
+      companyTin: String(raw?.companyTin || '').trim().slice(0, 40),
       accessibilityNote: String(raw?.accessibilityNote || '').trim().slice(0, 160),
       dietaryNote: String(raw?.dietaryNote || '').trim().slice(0, 160),
       commPrefs: {
@@ -211,7 +215,7 @@
     const safeSigUrl = sigUrl.startsWith('data:image/png;base64,') && sigUrl.length <= 45000 ? sigUrl : '';
     return {
       bookingRef: ref,
-      eta: clampEta(raw?.eta || '14:00'),
+      eta: clampEta(raw?.eta || '13:00'),
       arrivalMode: String(raw?.arrivalMode || '').trim().slice(0, 60),
       flightOrTransit: String(raw?.flightOrTransit || '').trim().slice(0, 120),
       parkingNeeded: Boolean(raw?.parkingNeeded),
@@ -295,7 +299,7 @@
       preferredBranch: primary.preferredBranch || secondary.preferredBranch || '',
       preferredTier: primary.preferredTier || secondary.preferredTier || '',
       defaultGuests: primary.defaultGuests || secondary.defaultGuests || 2,
-      defaultEta: primary.defaultEta || secondary.defaultEta || '14:00',
+      defaultEta: primary.defaultEta || secondary.defaultEta || '13:00',
       specialRequests: primary.specialRequests || secondary.specialRequests || '',
       nationality: primary.nationality || secondary.nationality || '',
       idType: primary.idType || secondary.idType || '',
@@ -307,6 +311,10 @@
       floorPreference: primary.floorPreference || secondary.floorPreference || '',
       pillowPreference: primary.pillowPreference || secondary.pillowPreference || '',
       climatePreference: primary.climatePreference || secondary.climatePreference || '',
+      housekeepingPref: primary.housekeepingPref || secondary.housekeepingPref || '',
+      checkinTimingPref: primary.checkinTimingPref || secondary.checkinTimingPref || '',
+      companyName: primary.companyName || secondary.companyName || '',
+      companyTin: primary.companyTin || secondary.companyTin || '',
       accessibilityNote: primary.accessibilityNote || secondary.accessibilityNote || '',
       dietaryNote: primary.dietaryNote || secondary.dietaryNote || '',
       commPrefs: {

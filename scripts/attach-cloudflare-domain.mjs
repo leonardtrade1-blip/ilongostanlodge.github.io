@@ -77,6 +77,48 @@ async function verifyZoneActive(domain, token) {
   return zone;
 }
 
+const DEFAULT_WORKERS_ORIGIN = 'https://ilongostan-lodge-web.ilongostanlodge.workers.dev';
+const PUBLIC_ORIGIN_FILES = [
+  'public/index.html',
+  'public/dodoma.html',
+  'public/mbeya.html',
+  'public/dar.html',
+  'public/portal.html',
+  'public/privacy.html',
+  'public/sitemap.xml',
+  'public/robots.txt',
+];
+
+function escapeRegExp(val) {
+  return String(val).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function collectPreviousOrigins(tomlContent) {
+  const origins = new Set([DEFAULT_WORKERS_ORIGIN]);
+  const siteMatch = tomlContent.match(/^SITE_ORIGIN\s*=\s*"([^"]+)"/m);
+  if (siteMatch?.[1]) {
+    origins.add(siteMatch[1].trim().replace(/\/+$/, ''));
+  }
+  const canonMatch = tomlContent.match(/^CANONICAL_DOMAIN\s*=\s*"([^"]+)"/m);
+  if (canonMatch?.[1]?.trim()) {
+    const clean = canonMatch[1].trim().toLowerCase().replace(/^www\./, '');
+    origins.add(`https://${clean}`);
+    origins.add(`https://www.${clean}`);
+  }
+  return Array.from(origins).filter(Boolean);
+}
+
+function rewritePublicOriginText(content, domain, previousOrigins) {
+  const targetOrigin = `https://${domain}`;
+  let next = content;
+  for (const prev of previousOrigins) {
+    if (prev && prev !== targetOrigin) {
+      next = next.replace(new RegExp(escapeRegExp(prev), 'g'), targetOrigin);
+    }
+  }
+  return next;
+}
+
 function rewriteWebsiteToml(content, domain) {
   let next = content
     .replace(/^SITE_ORIGIN\s*=.*$/m, `SITE_ORIGIN = "https://${domain}"`)
@@ -92,11 +134,12 @@ function rewriteWebsiteToml(content, domain) {
   if (/^routes\s*=\s*\[[\s\S]*?^\]/m.test(next)) {
     next = next.replace(/^routes\s*=\s*\[[\s\S]*?^\]/m, routesBlock);
   } else {
-    next = next.replace(
-      /^# Cloudflare Registrar \.com Custom Domains[\s\S]*?(?=\n\[\[d1_databases\]\])/m,
-      `${routesBlock}\n`
-    );
-    if (!next.includes(`pattern = "${domain}"`)) {
+    next = next.replace(/^# Cloudflare Registrar \.com Custom Domains[\s\S]*?(?=\n\[\[d1_databases\]\])/m, '').trimEnd() + '\n';
+    if (/^\[assets\]/m.test(next)) {
+      next = next.replace(/^\[assets\]/m, `${routesBlock}\n\n[assets]`);
+    } else if (/^\[vars\]/m.test(next)) {
+      next = next.replace(/^\[vars\]/m, `${routesBlock}\n\n[vars]`);
+    } else {
       next = `${next.trimEnd()}\n\n${routesBlock}\n`;
     }
   }
@@ -119,10 +162,11 @@ async function main() {
   }
 
   const domain = normalizeDomain(domainArg);
-  const token = loadApiToken();
 
   console.log(`Checking Cloudflare zone "${domain}" on account ${ACCOUNT_ID}...`);
+  let token = '';
   if (!dryRun) {
+    token = loadApiToken();
     const zone = await verifyZoneActive(domain, token);
     console.log(`Active Cloudflare zone verified: ${zone.name} (id=${zone.id})`);
   } else {
@@ -131,15 +175,39 @@ async function main() {
 
   const currentToml = fs.readFileSync(WRANGLER_TOML, 'utf8');
   const updatedToml = rewriteWebsiteToml(currentToml, domain);
+  const previousOrigins = collectPreviousOrigins(currentToml);
+
+  const staticUpdates = [];
+  for (const relPath of PUBLIC_ORIGIN_FILES) {
+    const absPath = path.join(WEBSITE_ROOT, relPath);
+    if (!fs.existsSync(absPath)) continue;
+    const raw = fs.readFileSync(absPath, 'utf8');
+    const rewritten = rewritePublicOriginText(raw, domain, previousOrigins);
+    staticUpdates.push({ relPath, absPath, changed: rewritten !== raw, rewritten });
+  }
 
   if (dryRun) {
     console.log('--- Proposed wrangler.toml changes ---');
     console.log(updatedToml);
+    console.log('--- Proposed static origin updates -> https://' + domain + ' ---');
+    for (const item of staticUpdates) {
+      console.log(`  ${item.changed ? '[UPDATE]' : '[UNCHANGED]'} ${item.relPath}`);
+    }
+    if (updatePms && fs.existsSync(HOTEL_WRANGLER_TOML)) {
+      console.log('--- Proposed HOTEL/server/free-worker/wrangler.toml update ---');
+      console.log(`  WEBSITE_SYNC_WEBHOOK_URL = "https://${domain}/webhooks/pms-sync"`);
+    }
     process.exit(0);
   }
 
   fs.writeFileSync(WRANGLER_TOML, updatedToml, 'utf8');
   console.log(`Updated ${WRANGLER_TOML} for https://${domain} (+ www.${domain} 301 redirect).`);
+  for (const item of staticUpdates) {
+    if (item.changed) {
+      fs.writeFileSync(item.absPath, item.rewritten, 'utf8');
+      console.log(`Updated static SEO/canonical URLs in ${item.relPath} -> https://${domain}`);
+    }
+  }
 
   execSync('npx --yes wrangler deploy', {
     cwd: WEBSITE_ROOT,
@@ -160,7 +228,7 @@ async function main() {
 
   console.log(`\nCustom domain https://${domain} deployed! Remaining 2 one-time dashboard clicks:`);
   console.log(`1. Firebase Auth Authorized Domains (add "${domain}"):\n   https://console.firebase.google.com/project/ilongostan-lodge-guests-tz/authentication/settings`);
-  console.log(`2. Cloudflare Email Routing (route bookings@${domain} -> ilongo1@yahoo.com & Worker email handler):\n   https://dash.cloudflare.com/${ACCOUNT_ID}/${domain}/email/routing/overview`);
+  console.log(`2. Cloudflare Email Routing (route bookings@${domain} -> ilongostanhotels@gmail.com & Worker email handler):\n   https://dash.cloudflare.com/${ACCOUNT_ID}/${domain}/email/routing/overview`);
 }
 
 main().catch(err => {

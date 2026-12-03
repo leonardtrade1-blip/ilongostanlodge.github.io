@@ -5,29 +5,22 @@
 (function () {
   'use strict';
 
-  const TZS_FMT = new Intl.NumberFormat('en-US');
-  const formatTzs = amount => `TZS ${TZS_FMT.format(Number(amount || 0))}`;
+  const formatTzs = amount => {
+    const n = Math.round(Number(amount || 0));
+    const safe = Number.isFinite(n) ? n : 0;
+    return `TZS ${String(safe).replace(/\B(?=(\d{3})+(?!\d))/g, ',')}`;
+  };
 
-  function todayIso() {
-    const d = new Date();
-    const y = d.getFullYear();
-    const m = String(d.getMonth() + 1).padStart(2, '0');
-    const day = String(d.getDate()).padStart(2, '0');
-    return `${y}-${m}-${day}`;
-  }
+  const HOTEL_TZ_OFFSET_HOURS = 3;
+  const BUSINESS_DAY_CUTOFF_HOUR_EAT = 6;
+  const STANDARD_CHECK_IN_TIME = '13:00';
+  const STANDARD_CHECK_OUT_TIME = '10:00';
+  let serverClockOffsetMs = 0;
 
-  let guestSessionPromise = null;
-  function getGuestSession(force = false) {
-    if (force || !guestSessionPromise) {
-      guestSessionPromise = fetch('/api/guest/me')
-        .then(r => r.json())
-        .catch(() => ({ ok: false, authenticated: false, guest: null, bookings: [] }));
-    }
-    return guestSessionPromise;
-  }
-
-  function invalidateGuestSession() {
-    guestSessionPromise = null;
+  function effectiveNowMs(explicitNowMs) {
+    return Number.isFinite(Number(explicitNowMs))
+      ? Number(explicitNowMs)
+      : (Date.now() + serverClockOffsetMs);
   }
 
   function addDaysIso(dateStr, days) {
@@ -35,6 +28,104 @@
     if (!Number.isFinite(dt.getTime())) return todayIso();
     dt.setUTCDate(dt.getUTCDate() + days);
     return dt.toISOString().slice(0, 10);
+  }
+
+  /**
+   * Hotel business day in East Africa Time (UTC+3) with 06:00 EAT cutoff:
+   * 00:00–05:59 EAT belongs to yesterday's hotel business day.
+   */
+  function todayIso(explicitNowMs) {
+    const ms = effectiveNowMs(explicitNowMs);
+    return new Date(ms + (HOTEL_TZ_OFFSET_HOURS - BUSINESS_DAY_CUTOFF_HOUR_EAT) * 3600_000)
+      .toISOString()
+      .slice(0, 10);
+  }
+
+  function getHotelBusinessDayInfo(explicitNowMs) {
+    const ms = effectiveNowMs(explicitNowMs);
+    const eatDate = new Date(ms + HOTEL_TZ_OFFSET_HOURS * 3600_000);
+    const calendarDateEat = eatDate.toISOString().slice(0, 10);
+    const eatHour = eatDate.getUTCHours();
+    const eatMinute = eatDate.getUTCMinutes();
+    const eatTime = `${String(eatHour).padStart(2, '0')}:${String(eatMinute).padStart(2, '0')}`;
+    const businessDay = todayIso(ms);
+    return {
+      businessDay,
+      nextBusinessDay: addDaysIso(businessDay, 1),
+      calendarDateEat,
+      eatTime,
+      eatHour,
+      eatMinute,
+      isLateNightWindow: businessDay < calendarDateEat,
+      cutoffTimeEat: '06:00',
+      checkInTimeEat: STANDARD_CHECK_IN_TIME,
+      checkOutTimeEat: STANDARD_CHECK_OUT_TIME,
+    };
+  }
+
+  function syncServerClockFromApi(info) {
+    const serverMs = Number(info?.serverNowMs);
+    if (Number.isFinite(serverMs) && serverMs > 0) {
+      serverClockOffsetMs = serverMs - Date.now();
+    }
+  }
+
+  function msUntilNextCutoffEat(explicitNowMs) {
+    const ms = effectiveNowMs(explicitNowMs);
+    const eatMs = ms + HOTEL_TZ_OFFSET_HOURS * 3600_000;
+    const eatDate = new Date(eatMs);
+    const y = eatDate.getUTCFullYear();
+    const m = eatDate.getUTCMonth();
+    const d = eatDate.getUTCDate();
+    const dayShift = eatDate.getUTCHours() < BUSINESS_DAY_CUTOFF_HOUR_EAT ? 0 : 1;
+    const nextCutoffEatMs = Date.UTC(y, m, d + dayShift, BUSINESS_DAY_CUTOFF_HOUR_EAT, 0, 1);
+    return Math.max(1000, nextCutoffEatMs - eatMs);
+  }
+
+  function buildLateNightNoticeHtml(dayInfo, selectedCheckIn = '') {
+    if (!dayInfo?.isLateNightWindow) return '';
+    const bDay = dayInfo.businessDay;
+    const nextDay = dayInfo.nextBusinessDay || addDaysIso(bDay, 1);
+    const isFutureFromToday = Boolean(selectedCheckIn && selectedCheckIn > bDay);
+    if (isFutureFromToday) {
+      return `
+        <div class="ilo-late-night-banner" role="status">
+          <div class="ilo-late-night-banner-copy">
+            <strong>Need a room right now (before 06:00 EAT)?</strong>
+            <span>It is ${escapeHtml(dayInfo.eatTime)} EAT. Check-in for <strong>${escapeHtml(selectedCheckIn)}</strong> begins at <strong>13:00 EAT</strong>. Select <strong>${escapeHtml(bDay)}</strong> to book and enter immediately (check-out ${escapeHtml(nextDay)} by 10:00 EAT).</span>
+          </div>
+          <button type="button" class="btn btn-outline ilo-late-night-switch-btn" data-use-business-day="${escapeHtml(bDay)}">Book ${escapeHtml(bDay)} (Enter Now)</button>
+        </div>
+      `;
+    }
+    return `
+      <div class="ilo-late-night-banner" role="status">
+        <div class="ilo-late-night-banner-copy">
+          <strong>Late-Night Same-Day Booking (until 06:00 EAT)</strong>
+          <span>Bookings made before 06:00 EAT (${escapeHtml(dayInfo.eatTime)} EAT now) count for the <strong>${escapeHtml(bDay)}</strong> hotel day with immediate room entry. Check-out stays <strong>${escapeHtml(nextDay)} at 10:00 EAT</strong>.</span>
+        </div>
+      </div>
+    `;
+  }
+
+  let guestSessionPromise = null;
+  let lastSessionData = null;
+  function getGuestSession(force = false) {
+    if (force || !guestSessionPromise) {
+      guestSessionPromise = fetch('/api/guest/me')
+        .then(r => r.json())
+        .then(data => {
+          lastSessionData = data;
+          return data;
+        })
+        .catch(() => ({ ok: false, authenticated: false, guest: null, bookings: [] }));
+    }
+    return guestSessionPromise;
+  }
+
+  function invalidateGuestSession() {
+    guestSessionPromise = null;
+    lastSessionData = null;
   }
 
   function escapeHtml(val) {
@@ -56,6 +147,12 @@
     if (!s) return '';
     return s.replace(/ Floor/i, '').trim();
   }
+
+  const MEDIA_VER = 'hd2';
+  const withMediaVer = src => (src && src.startsWith('/media/') && !src.includes('?') ? `${src}?v=${MEDIA_VER}` : src);
+  const toThumbHd = src => withMediaVer(String(src || '').replace(/(?<!-thumb)\.webp$/, '-thumb.webp'));
+
+  let lastModalTrigger = null;
 
   function ensureBookingModal() {
     let backdrop = document.getElementById('iloBookingModalBackdrop');
@@ -88,11 +185,28 @@
     return backdrop;
   }
 
+  function showModalBackdrop(backdrop) {
+    if (!backdrop.classList.contains('open')) {
+      lastModalTrigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    }
+    backdrop.classList.add('open');
+    document.body.style.overflow = 'hidden';
+    requestAnimationFrame(() => {
+      const firstInput = backdrop.querySelector('#iloModalBody input:not([readonly]), #iloModalBody button, #iloModalClose');
+      firstInput?.focus?.();
+    });
+  }
+
   function closeBookingModal() {
     const backdrop = document.getElementById('iloBookingModalBackdrop');
     if (backdrop) {
       backdrop.classList.remove('open');
       document.body.style.overflow = '';
+      window.dispatchEvent(new CustomEvent('ilongostan:modal-closed'));
+      if (lastModalTrigger && lastModalTrigger.isConnected) {
+        try { lastModalTrigger.focus(); } catch {}
+      }
+      lastModalTrigger = null;
     }
   }
 
@@ -101,16 +215,33 @@
     const bodyEl = document.getElementById('iloModalBody');
     const titleEl = document.getElementById('iloModalTitle');
     const badgeEl = document.getElementById('iloModalBadge');
+    const passOpts = {
+      ...options,
+      authenticated: options.authenticated ?? Boolean(lastSessionData?.authenticated && lastSessionData?.guest?.email),
+    };
     badgeEl.textContent = 'OFFICIAL DIGITAL CHECK-IN PASS & RECEIPT';
     titleEl.textContent = `${booking.hotelName || 'Ilongostan Lodge'} — Room ${booking.roomName}`;
     bodyEl.innerHTML = window.IlongostanPass
-      ? window.IlongostanPass.buildPassHtml(booking, options)
+      ? window.IlongostanPass.buildPassHtml(booking, passOpts)
       : `<div class="ilo-alert error">Digital Pass helper unavailable. Ref: ${escapeHtml(booking.bookingRef)}</div>`;
     if (window.IlongostanPass) {
-      window.IlongostanPass.wirePassActions(bodyEl, booking);
+      window.IlongostanPass.wirePassActions(bodyEl, booking, passOpts);
     }
-    backdrop.classList.add('open');
-    document.body.style.overflow = 'hidden';
+    showModalBackdrop(backdrop);
+  }
+
+  function openTaxiCardModal(booking) {
+    const backdrop = ensureBookingModal();
+    const bodyEl = document.getElementById('iloModalBody');
+    const titleEl = document.getElementById('iloModalTitle');
+    const badgeEl = document.getElementById('iloModalBadge');
+    const meta = window.IlongostanPass?.resolveBranchMeta?.(booking) || { shortName: 'Ilongostan Lodge' };
+    badgeEl.textContent = 'BILINGUAL TAXI DRIVER CARD (SW / EN)';
+    titleEl.textContent = `Directions to ${booking?.hotelName || meta.name || meta.shortName}`;
+    bodyEl.innerHTML = window.IlongostanPass?.buildTaxiCardHtml
+      ? window.IlongostanPass.buildTaxiCardHtml(booking)
+      : '<div class="ilo-alert error">Taxi card helper unavailable.</div>';
+    showModalBackdrop(backdrop);
   }
 
   function openTierGalleryModal(tier, hotelMeta, datesCtx) {
@@ -133,7 +264,7 @@
 
     bodyEl.innerHTML = `
       <div class="ilo-gallery-stage">
-        <img id="iloGalImg" src="${escapeHtml(photos[0])}" alt="${escapeHtml(tier.name)}" />
+        <img id="iloGalImg" src="${escapeHtml(withMediaVer(photos[0]))}" alt="${escapeHtml(tier.name)}" />
         ${photos.length > 1 ? `
           <button type="button" class="ilo-gallery-arrow prev" id="iloGalPrev" aria-label="Previous photo">&lsaquo;</button>
           <button type="button" class="ilo-gallery-arrow next" id="iloGalNext" aria-label="Next photo">&rsaquo;</button>
@@ -143,7 +274,7 @@
         <div class="ilo-gallery-thumbs" id="iloGalThumbs">
           ${photos.map((p, i) => `
             <button type="button" class="ilo-gallery-thumb ${i === 0 ? 'active' : ''}" data-gal-idx="${i}">
-              <img src="${escapeHtml(p)}" alt="Thumb ${i + 1}" />
+              <img src="${escapeHtml(withMediaVer(p))}" alt="Thumb ${i + 1}" />
             </button>
           `).join('')}
         </div>
@@ -170,7 +301,7 @@
     function setPhoto(nextIdx) {
       idx = ((nextIdx % photos.length) + photos.length) % photos.length;
       const img = document.getElementById('iloGalImg');
-      if (img) img.src = photos[idx];
+      if (img) img.src = withMediaVer(photos[idx]);
       bodyEl.querySelectorAll('.ilo-gallery-thumb').forEach((t, i) => t.classList.toggle('active', i === idx));
     }
 
@@ -207,84 +338,266 @@
       });
     });
 
-    backdrop.classList.add('open');
-    document.body.style.overflow = 'hidden';
+    showModalBackdrop(backdrop);
   }
 
   let activeCheckoutCtx = null;
+  const PENDING_CHECKOUT_STORAGE_KEY = 'ilongostan_pending_checkout_ctx_v1';
 
-  function openBookingModal(opts) {
-    const backdrop = ensureBookingModal();
+  async function getFirebaseBookingClient() {
+    const fbCfg = window.ILONGOSTAN_FIREBASE_GUEST_CONFIG;
+    if (!fbCfg) throw new Error('Google sign-in config unavailable.');
+    const { initializeApp, getApps } = await import('https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js');
+    const authMod = await import('https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js');
+    const app = getApps().length ? getApps()[0] : initializeApp(fbCfg);
+    const auth = authMod.getAuth(app);
+    await authMod.setPersistence(auth, authMod.browserLocalPersistence);
+    return { auth, authMod };
+  }
+
+  function buildGoogleBookingProvider(authMod) {
+    const provider = new authMod.GoogleAuthProvider();
+    provider.setCustomParameters({ prompt: 'select_account' });
+    return provider;
+  }
+
+  async function completeBookingFirebaseAuth(cred, authMod) {
+    const idToken = await cred.user.getIdToken();
+    const res = await fetch('/api/guest/auth/firebase', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ idToken }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data?.error || 'Google sign-in failed');
+    invalidateGuestSession();
+    const freshSession = await getGuestSession(true);
+    if (data?.guest && window.IlongostanPass?.saveGuestPrefill) {
+      window.IlongostanPass.saveGuestPrefill({
+        name: data.guest.displayName || undefined,
+        email: data.guest.email || undefined,
+      });
+    }
+    window.IlongostanPass?.appendVaultActivity?.({
+      kind: 'auth',
+      title: 'Signed in with Google Account',
+      detail: data?.guest?.email || 'Signed in',
+    });
+    initNavbarGuestPill(true);
+    return freshSession;
+  }
+
+  async function signInWithGmailForCheckout(checkoutCtx) {
+    if (!window.ILONGOSTAN_FIREBASE_GUEST_CONFIG) {
+      return { ok: false, message: 'Google sign-in is unavailable here. Please continue as guest.' };
+    }
+    try {
+      const { auth, authMod } = await getFirebaseBookingClient();
+      const provider = buildGoogleBookingProvider(authMod);
+      const cred = await authMod.signInWithPopup(auth, provider);
+      const session = await completeBookingFirebaseAuth(cred, authMod);
+      return { ok: true, session };
+    } catch (err) {
+      const code = String(err?.code || err?.message || '');
+      if (code.includes('popup-blocked')) {
+        try {
+          if (checkoutCtx) {
+            window.sessionStorage?.setItem(PENDING_CHECKOUT_STORAGE_KEY, JSON.stringify(checkoutCtx));
+          }
+          const { auth, authMod } = await getFirebaseBookingClient();
+          await authMod.signInWithRedirect(auth, buildGoogleBookingProvider(authMod));
+          return { ok: false, redirecting: true, message: 'Redirecting to Google sign-in...' };
+        } catch {}
+      }
+      if (code.includes('popup-closed-by-user')) {
+        return {
+          ok: false,
+          cancelled: true,
+          message: 'Sign-in popup was closed before completing. Try Gmail again or choose Continue as Guest.',
+        };
+      }
+      const isProviderPending = code.includes('operation-not-allowed') || code.includes('configuration-not-found') || code.includes('admin-restricted-operation');
+      return {
+        ok: false,
+        message: isProviderPending
+          ? 'Google sign-in is unavailable right now. Please choose Continue as Guest below.'
+          : (err?.message || 'Google sign-in could not be completed. You can choose Continue as Guest below.'),
+      };
+    }
+  }
+
+  function renderBookingAccountGateStep(opts) {
     const bodyEl = document.getElementById('iloModalBody');
-    const titleEl = document.getElementById('iloModalTitle');
-    const badgeEl = document.getElementById('iloModalBadge');
-
-    activeCheckoutCtx = {
-      hotelSlug: opts.hotelSlug,
-      hotelName: opts.hotelName || `Ilongostan Lodge ${opts.hotelSlug}`,
-      hotelAddress: opts.hotelAddress || '',
-      hotelPhone: opts.hotelPhone || '',
-      hotelWhatsapp: opts.hotelWhatsapp || '',
-      roomTypeSlug: opts.roomTypeSlug || '',
-      roomTypeName: opts.roomTypeName || 'Selected Room',
-      roomId: opts.roomId || '',
-      roomName: opts.roomName || '',
-      checkInDate: opts.checkInDate || todayIso(),
-      checkOutDate: opts.checkOutDate || addDaysIso(todayIso(), 1),
-      nights: Number(opts.nights || 1),
-      pricePerNightTzs: Number(opts.pricePerNightTzs || 0),
-      replaceBookingRef: opts.replaceBookingRef || '',
-      replaceBookingContact: opts.replaceBookingContact || '',
-      idempotencyKey: genIdempotencyKey(),
-    };
+    if (!bodyEl || !activeCheckoutCtx) return;
 
     const totalTzs = activeCheckoutCtx.nights * activeCheckoutCtx.pricePerNightTzs;
-    badgeEl.textContent = `${activeCheckoutCtx.hotelName.toUpperCase()} • ${activeCheckoutCtx.replaceBookingRef ? 'SAFE STAY CHANGE' : 'LIVE PMS LOCK'}`;
-    titleEl.textContent = activeCheckoutCtx.roomName
-      ? `${activeCheckoutCtx.roomTypeName} — Room ${activeCheckoutCtx.roomName}`
-      : activeCheckoutCtx.roomTypeName;
+    const hasGoogle = Boolean(window.ILONGOSTAN_FIREBASE_GUEST_CONFIG);
+    const dayInfo = getHotelBusinessDayInfo();
+    const isImmediateLateNight = Boolean(dayInfo.isLateNightWindow && activeCheckoutCtx.checkInDate === dayInfo.businessDay);
+    const checkInHeading = isImmediateLateNight ? 'CHECK-IN (NOW · BEFORE 06:00 EAT)' : 'CHECK-IN (FROM 13:00 EAT)';
 
-    const prefill = window.IlongostanPass?.getGuestPrefill?.() || null;
-    const companions = window.IlongostanPass?.getCompanions?.() || [];
-    const initialGuests = Math.max(1, Math.min(3, Number(opts.guestsCount || prefill?.defaultGuests || 2) || 2));
-    const initialEta = prefill?.defaultEta || '14:00';
-    const composedPrefNotes = window.IlongostanPass?.composePreferenceNotes?.(prefill) || '';
+    bodyEl.innerHTML = `
+      <div class="ilo-summary-box" style="margin-bottom:14px;">
+        <div><span class="ilo-meta-k">${checkInHeading}</span><strong>${escapeHtml(activeCheckoutCtx.checkInDate)}</strong></div>
+        <div><span class="ilo-meta-k">CHECK-OUT (BY 10:00 EAT)</span><strong>${escapeHtml(activeCheckoutCtx.checkOutDate)}</strong> (${activeCheckoutCtx.nights} night${activeCheckoutCtx.nights > 1 ? 's' : ''})</div>
+        <div><span class="ilo-meta-k">RATE</span><strong>${formatTzs(activeCheckoutCtx.pricePerNightTzs)}</strong> / night</div>
+        <div><span class="ilo-meta-k">TOTAL DUE AT CHECK-IN</span><strong style="color:var(--gold-light);font-size:1.05rem;">${formatTzs(totalTzs)}</strong></div>
+      </div>
+      ${isImmediateLateNight ? `
+        <div class="ilo-late-night-modal-note">
+          Same-day early-morning entry for the <strong>${escapeHtml(activeCheckoutCtx.checkInDate)}</strong> hotel day (before 06:00 EAT). Standard check-out remains <strong>${escapeHtml(activeCheckoutCtx.checkOutDate)} by 10:00 EAT</strong>.
+        </div>
+      ` : ''}
+
+      <div class="ilo-choice-box">
+        <div class="ilo-choice-prompt">How would you like to book?</div>
+        <div class="ilo-choice-stack">
+          <div class="ilo-choice-option">
+            ${hasGoogle ? `
+              <button type="button" id="iloGateCreateAccountBtn" class="btn-google-signin">
+                <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true">
+                  <path fill="#4285F4" d="M23.745 12.27c0-.79-.07-1.54-.19-2.27H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-8.97z"/>
+                  <path fill="#34A853" d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24z"/>
+                  <path fill="#FBBC05" d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14z"/>
+                  <path fill="#EA4335" d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96z"/>
+                </svg>
+                <span id="iloGateGoogleLabel">Continue with Gmail</span>
+              </button>
+            ` : `
+              <a href="/portal#guest-hub" class="btn btn-primary" style="width:100%;justify-content:center;">Sign In with Gmail</a>
+            `}
+            <div class="ilo-choice-hint">Make an account to receive your PDF by email &amp; manage bookings.</div>
+          </div>
+
+          <div class="hub-divider" style="margin:4px 0;">or</div>
+
+          <div class="ilo-choice-option">
+            <button type="button" id="iloGateContinueGuestBtn" class="btn btn-outline ilo-choice-guest-btn">
+              Continue as Guest
+            </button>
+            <div class="ilo-choice-hint">Proceed without an account and download your booking PDF.</div>
+          </div>
+        </div>
+      </div>
+      <div id="iloGateFeedback"></div>
+    `;
+
+    const createBtn = document.getElementById('iloGateCreateAccountBtn');
+    const createLbl = document.getElementById('iloGateGoogleLabel');
+    const guestBtn = document.getElementById('iloGateContinueGuestBtn');
+    const gateFb = document.getElementById('iloGateFeedback');
+
+    if (createBtn) {
+      createBtn.addEventListener('click', async () => {
+        if (gateFb) gateFb.innerHTML = '';
+        createBtn.disabled = true;
+        if (guestBtn) guestBtn.disabled = true;
+        if (createLbl) createLbl.textContent = 'Connecting to Gmail...';
+        const res = await signInWithGmailForCheckout({
+          ...opts,
+          guestsCount: opts.guestsCount || 2,
+        });
+        if (res.ok) {
+          renderBookingDetailsStep({ ...opts, skipAccountGate: true, justSignedInWithGmail: true, fromGate: true }, res.session);
+          return;
+        }
+        if (res.redirecting) {
+          if (createLbl) createLbl.textContent = 'Redirecting to Google...';
+          return;
+        }
+        createBtn.disabled = false;
+        if (guestBtn) guestBtn.disabled = false;
+        if (createLbl) createLbl.textContent = 'Continue with Gmail';
+        if (gateFb) {
+          gateFb.innerHTML = `<div class="ilo-alert ${res.cancelled ? '' : 'error'}" style="margin-top:12px;${res.cancelled ? 'background:rgba(212,168,83,0.12);border:1px solid rgba(212,168,83,0.4);color:var(--gold-light);' : ''}">${escapeHtml(res.message)}</div>`;
+        }
+      });
+    }
+
+    if (guestBtn) {
+      guestBtn.addEventListener('click', () => {
+        renderBookingDetailsStep({ ...opts, skipAccountGate: true, choseGuest: true, fromGate: true }, null);
+      });
+    }
+  }
+
+  function resetModalScroll() {
+    const bd = document.getElementById('iloBookingModalBackdrop');
+    if (bd) bd.scrollTop = 0;
+    const modalEl = document.getElementById('iloModalBody')?.closest?.('.ilo-modal');
+    if (modalEl) modalEl.scrollTop = 0;
+  }
+
+  function renderBookingDetailsStep(opts, sessionData = null) {
+    const bodyEl = document.getElementById('iloModalBody');
+    if (!bodyEl || !activeCheckoutCtx) return;
+
+    const totalTzs = activeCheckoutCtx.nights * activeCheckoutCtx.pricePerNightTzs;
+    const signedGuest = (!opts.choseGuest && sessionData?.authenticated && sessionData?.guest) ? sessionData.guest : null;
+    const isGuestMode = !signedGuest;
+
+    const dayInfo = getHotelBusinessDayInfo();
+    const isImmediateLateNight = Boolean(dayInfo.isLateNightWindow && activeCheckoutCtx.checkInDate === dayInfo.businessDay);
+    const checkInHeading = isImmediateLateNight ? 'CHECK-IN (NOW · BEFORE 06:00 EAT)' : 'CHECK-IN (FROM 13:00 EAT)';
+    const prefill = isGuestMode ? null : (window.IlongostanPass?.getGuestPrefill?.() || null);
+    const companions = isGuestMode ? [] : (window.IlongostanPass?.getCompanions?.() || []);
+    const initialGuests = Math.max(1, Math.min(4, Math.round(Number(opts.guestsCount || prefill?.defaultGuests || 2) || 2)));
+    const initialEta = isImmediateLateNight ? dayInfo.eatTime : (prefill?.defaultEta || STANDARD_CHECK_IN_TIME);
+    const composedPrefNotes = isGuestMode ? '' : (window.IlongostanPass?.composePreferenceNotes?.(prefill) || '');
     const initialRequests = opts.specialRequests || composedPrefNotes || prefill?.specialRequests || '';
-    const googleVaultActive = prefill?.source === 'google_vault';
-    const prefTags = [
+    const googleVaultActive = !isGuestMode && prefill?.source === 'google_vault';
+    const deviceAccountActive = !isGuestMode && prefill?.source === 'device_signed_in';
+    const initialName = opts.draftName || prefill?.name || signedGuest?.displayName || '';
+    const initialPhone = opts.draftPhone || prefill?.phone || signedGuest?.phone || '';
+    const initialEmail = signedGuest?.email || opts.draftEmail || prefill?.email || '';
+    const hasSignedEmail = Boolean(signedGuest?.email);
+    const emailOptIn = prefill?.commPrefs?.email !== false;
+
+    const prefTags = isGuestMode ? [] : [
       prefill?.bedPreference ? `🛏️ ${prefill.bedPreference}` : '',
       prefill?.floorPreference ? `🏢 ${prefill.floorPreference}` : '',
       prefill?.pillowPreference ? `☁️ ${prefill.pillowPreference}` : '',
       prefill?.climatePreference ? `❄️ ${prefill.climatePreference}` : '',
+      prefill?.housekeepingPref ? `🧹 ${prefill.housekeepingPref}` : '',
       prefill?.vehiclePlate ? `🚗 ${prefill.vehiclePlate}` : '',
     ].filter(Boolean);
 
     bodyEl.innerHTML = `
       <div class="ilo-modal-trust-bar">
         ${activeCheckoutCtx.replaceBookingRef
-          ? `✓ SAFE CHANGE: WE LOCK THIS NEW ROOM FIRST, THEN AUTOMATICALLY CANCEL ${escapeHtml(activeCheckoutCtx.replaceBookingRef)}`
-          : '✓ NO ACCOUNT REQUIRED • TZS 0 ONLINE DEPOSIT • PAY AT RECEPTION (CASH / M-PESA / YAS MIXX / AIRTEL)'}
+          ? `✓ CHANGE STAY: CONFIRMING THIS NEW ROOM FIRST, THEN RELEASING ${escapeHtml(activeCheckoutCtx.replaceBookingRef)}`
+          : '✓ NO ONLINE PAYMENT REQUIRED • TZS 0 DEPOSIT • PAY AT RECEPTION (CASH / M-PESA / YAS MIXX / AIRTEL)'}
       </div>
-      ${googleVaultActive ? `<div class="ilo-vault-autofill-note">✓ Pre-filled from your Google Account Guest Vault (Zero Server Profile Storage)</div>` : ''}
+      ${!isGuestMode && opts.justSignedInWithGmail && signedGuest?.email
+        ? `<div class="ilo-email-receipt-banner sent">&#10003; Signed in as <strong>${escapeHtml(signedGuest.email)}</strong> &mdash; your single booking confirmation email will be sent automatically!</div>`
+        : ''}
+      ${googleVaultActive
+        ? `<div class="ilo-vault-autofill-note">✓ Pre-filled from your Google profile</div>`
+        : (deviceAccountActive ? `<div class="ilo-vault-autofill-note">✓ Pre-filled from your profile on this device</div>` : '')}
       ${prefTags.length ? `<div class="ilo-pref-apply-strip"><span>Saved Room Preferences Applied:</span> ${prefTags.map(t => `<span class="tier-feat-pill">${escapeHtml(t)}</span>`).join('')}</div>` : ''}
       <div class="ilo-summary-box">
-        <div><span class="ilo-meta-k">CHECK-IN (FROM 14:00)</span><strong>${escapeHtml(activeCheckoutCtx.checkInDate)}</strong></div>
-        <div><span class="ilo-meta-k">CHECK-OUT (BY 11:00)</span><strong>${escapeHtml(activeCheckoutCtx.checkOutDate)}</strong> (${activeCheckoutCtx.nights} night${activeCheckoutCtx.nights > 1 ? 's' : ''})</div>
+        <div><span class="ilo-meta-k">${checkInHeading}</span><strong>${escapeHtml(activeCheckoutCtx.checkInDate)}</strong></div>
+        <div><span class="ilo-meta-k">CHECK-OUT (BY 10:00 EAT)</span><strong>${escapeHtml(activeCheckoutCtx.checkOutDate)}</strong> (${activeCheckoutCtx.nights} night${activeCheckoutCtx.nights > 1 ? 's' : ''})</div>
         <div><span class="ilo-meta-k">RATE</span><strong>${formatTzs(activeCheckoutCtx.pricePerNightTzs)}</strong> / night</div>
         <div><span class="ilo-meta-k">TOTAL DUE AT CHECK-IN</span><strong style="color:var(--gold-light);font-size:1.05rem;">${formatTzs(totalTzs)}</strong></div>
       </div>
+      ${isImmediateLateNight ? `
+        <div class="ilo-late-night-modal-note">
+          Same-day early-morning entry for the <strong>${escapeHtml(activeCheckoutCtx.checkInDate)}</strong> hotel day (before 06:00 EAT). Standard check-out remains <strong>${escapeHtml(activeCheckoutCtx.checkOutDate)} by 10:00 EAT</strong>.
+        </div>
+      ` : ''}
       <form id="iloBookingForm" class="ilo-form-grid">
         <div class="ilo-form-group">
           <label for="iloGuestName">Full Name *</label>
-          <input id="iloGuestName" type="text" required placeholder="e.g. Amina Juma" maxlength="120" value="${escapeHtml(prefill?.name || '')}" />
+          <input id="iloGuestName" type="text" required placeholder="e.g. Amina Juma" maxlength="120" value="${escapeHtml(initialName)}" />
         </div>
         <div class="ilo-form-group">
           <label for="iloGuestPhone">Phone / WhatsApp *</label>
-          <input id="iloGuestPhone" type="tel" required placeholder="e.g. 0744 306 626" maxlength="40" value="${escapeHtml(prefill?.phone || '')}" />
+          <input id="iloGuestPhone" type="tel" required placeholder="e.g. 0744 306 626" maxlength="40" value="${escapeHtml(initialPhone)}" />
         </div>
         <div class="ilo-form-group">
-          <label for="iloGuestEmail">Email (Optional Receipt / Hub Sync)</label>
-          <input id="iloGuestEmail" type="email" placeholder="guest@gmail.com (optional)" maxlength="160" value="${escapeHtml(prefill?.email || '')}" />
+          <label for="iloGuestEmail" id="iloGuestEmailLabel">${hasSignedEmail ? 'Booking PDF Email (Signed-In Account)' : 'Email (Optional)'}</label>
+          <input id="iloGuestEmail" type="email" class="${hasSignedEmail ? 'ilo-input-verified-email' : ''}" placeholder="${isGuestMode ? 'Optional' : 'guest@gmail.com (optional)'}" maxlength="160" value="${escapeHtml(initialEmail)}" ${hasSignedEmail ? 'readonly' : ''} />
         </div>
         <div class="ilo-form-group">
           <label for="iloGuestsCount">Guests</label>
@@ -292,6 +605,7 @@
             <option value="1" ${initialGuests === 1 ? 'selected' : ''}>1 Guest</option>
             <option value="2" ${initialGuests === 2 ? 'selected' : ''}>2 Guests</option>
             <option value="3" ${initialGuests === 3 ? 'selected' : ''}>3 Guests</option>
+            <option value="4" ${initialGuests === 4 ? 'selected' : ''}>4 Guests</option>
           </select>
         </div>
         <div class="ilo-form-group">
@@ -314,23 +628,28 @@
           <label for="iloSpecialRequests">Special Requests (Optional)</label>
           <textarea id="iloSpecialRequests" rows="2" placeholder="Late flight arrival, extra pillows, quiet floor...">${escapeHtml(initialRequests)}</textarea>
         </div>
-        <div class="ilo-form-group full">
-          <label class="ilo-check-row">
-            <input id="iloRememberDevice" type="checkbox" checked />
-            <span>Remember my details &amp; Digital Pass on this device (and sync to Google Account if connected)</span>
-          </label>
-        </div>
+        ${!isGuestMode ? `
+          <div class="ilo-form-group full">
+            <label class="ilo-check-row">
+              <input id="iloRememberDevice" type="checkbox" checked />
+              <span>Save stay details to my profile on this device</span>
+            </label>
+          </div>
+        ` : ''}
         <div class="ilo-form-group full" style="margin-top:4px;">
           <button type="submit" id="iloConfirmBtn" class="btn btn-primary" style="width:100%;justify-content:center;">
-            ${activeCheckoutCtx.replaceBookingRef ? `Confirm Change &amp; Lock Room (${formatTzs(totalTzs)})` : `Confirm &amp; Lock Room Now (${formatTzs(totalTzs)})`}
+            ${activeCheckoutCtx.replaceBookingRef ? `Confirm Change (${formatTzs(totalTzs)})` : `Confirm Booking (${formatTzs(totalTzs)})`}
           </button>
           <p style="font-size:0.75rem;color:var(--white-muted);text-align:center;margin-top:8px;">
-            You will receive an instant Digital QR Check-In Pass right on this screen. Free cancellation anytime before arrival.
+            ${isGuestMode
+              ? 'Your Booking Confirmation PDF downloads automatically to your device. Free cancellation anytime before arrival.'
+              : 'Your Booking Confirmation PDF downloads to your device and is automatically emailed once to your account. Free cancellation anytime before arrival.'}
           </p>
         </div>
       </form>
       <div id="iloFormFeedback"></div>
     `;
+    resetModalScroll();
 
     bodyEl.querySelectorAll('[data-book-comp]').forEach(chip => {
       chip.addEventListener('click', () => {
@@ -345,29 +664,20 @@
       });
     });
 
-    backdrop.classList.add('open');
-    document.body.style.overflow = 'hidden';
-
-    // Fill only empty inputs from signed-in session (preserves Google Vault edited phone/name)
-    getGuestSession().then(data => {
-      if (data?.authenticated && data?.guest) {
-        const n = document.getElementById('iloGuestName');
-        const e = document.getElementById('iloGuestEmail');
-        const p = document.getElementById('iloGuestPhone');
-        if (n && !n.value && data.guest.displayName) n.value = data.guest.displayName;
-        if (e && !e.value && data.guest.email) e.value = data.guest.email;
-        if (p && !p.value && data.guest.phone) p.value = data.guest.phone;
-      }
-    }).catch(() => {});
-
     const form = document.getElementById('iloBookingForm');
     form.addEventListener('submit', async e => {
       e.preventDefault();
       const btn = document.getElementById('iloConfirmBtn');
       const feedback = document.getElementById('iloFormFeedback');
-      const rememberChecked = Boolean(document.getElementById('iloRememberDevice')?.checked);
+      const rememberChecked = !isGuestMode && Boolean(document.getElementById('iloRememberDevice')?.checked);
+      const guestNameVal = document.getElementById('iloGuestName').value.trim();
+      const guestPhoneVal = document.getElementById('iloGuestPhone').value.trim();
+      if (!guestNameVal || guestPhoneVal.replace(/[^\d]/g, '').length < 7) {
+        feedback.innerHTML = `<div class="ilo-alert error" role="alert">Please enter your full name and a valid phone number (at least 7 digits).</div>`;
+        return;
+      }
       btn.disabled = true;
-      btn.textContent = 'Locking Room with Reception PMS...';
+      btn.textContent = 'Confirming Booking...';
       feedback.innerHTML = '';
 
       const payload = {
@@ -377,22 +687,27 @@
         roomId: activeCheckoutCtx.roomId,
         checkInDate: activeCheckoutCtx.checkInDate,
         checkOutDate: activeCheckoutCtx.checkOutDate,
-        guestName: document.getElementById('iloGuestName').value.trim(),
-        guestPhone: document.getElementById('iloGuestPhone').value.trim(),
-        guestEmail: document.getElementById('iloGuestEmail').value.trim(),
+        guestName: guestNameVal,
+        guestPhone: guestPhoneVal,
+        guestEmail: signedGuest?.email || document.getElementById('iloGuestEmail').value.trim(),
         guestsCount: Number(document.getElementById('iloGuestsCount').value || 1),
         expectedArrivalTime: document.getElementById('iloEta').value.trim(),
         specialRequests: document.getElementById('iloSpecialRequests').value.trim(),
+        extras: isGuestMode ? {} : {
+          companyName: prefill?.companyName || '',
+          companyTin: prefill?.companyTin || '',
+          vehiclePlate: prefill?.vehiclePlate || '',
+        },
       };
 
-      if (window.IlongostanPass) {
+      if (!isGuestMode && window.IlongostanPass) {
         if (rememberChecked) {
           window.IlongostanPass.saveGuestPrefill({
             name: payload.guestName,
             phone: payload.guestPhone,
             email: payload.guestEmail,
             defaultGuests: payload.guestsCount,
-            defaultEta: payload.expectedArrivalTime || '14:00',
+            defaultEta: payload.expectedArrivalTime || STANDARD_CHECK_IN_TIME,
             specialRequests: payload.specialRequests,
           });
         } else {
@@ -420,7 +735,7 @@
             guestEmail: data.booking.guestEmail || payload.guestEmail,
           };
 
-          if (rememberChecked && window.IlongostanPass) {
+          if (!isGuestMode && rememberChecked && window.IlongostanPass) {
             window.IlongostanPass.saveDevicePass(b);
             window.IlongostanPass.appendVaultActivity?.({
               kind: 'book',
@@ -428,36 +743,123 @@
               title: `Reserved Room ${b.roomName} (${b.checkInDate})`,
               detail: `${b.hotelName} · ${formatTzs(b.totalTzs)}`,
             });
+            if (data?.emailReceipt?.status === 'sent') {
+              window.IlongostanPass.appendVaultActivity?.({
+                kind: 'email',
+                bookingRef: b.bookingRef,
+                title: `Emailed All-in-One PDF (${b.bookingRef})`,
+                detail: `Sent from ILONGOSTAN to ${data.emailReceipt.recipient || ''}`,
+              });
+            }
           }
 
           let replacedNote = '';
-          if (activeCheckoutCtx.replaceBookingRef) {
+          let replaceCancelFailed = false;
+          const prevRef = activeCheckoutCtx.replaceBookingRef;
+          const prevContact = activeCheckoutCtx.replaceBookingContact || payload.guestPhone || payload.guestEmail;
+          if (prevRef) {
             try {
-              const cancelRes = await fetch(`/api/bookings/${encodeURIComponent(activeCheckoutCtx.replaceBookingRef)}/cancel`, {
+              const cancelRes = await fetch(`/api/bookings/${encodeURIComponent(prevRef)}/cancel`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
-                  contact: activeCheckoutCtx.replaceBookingContact || payload.guestPhone || payload.guestEmail,
+                  contact: prevContact,
                   reason: `Replaced by ${b.bookingRef}`,
                 }),
               });
               if (cancelRes.ok) {
-                window.IlongostanPass?.updateDevicePass?.(activeCheckoutCtx.replaceBookingRef, { status: 'cancelled' });
-                replacedNote = `<div class="ilo-alert success" style="margin-top:0;margin-bottom:12px;">✓ Previous reservation <strong>${escapeHtml(activeCheckoutCtx.replaceBookingRef)}</strong> was automatically released.</div>`;
+                window.IlongostanPass?.updateDevicePass?.(prevRef, { status: 'cancelled' });
+                replacedNote = `<div class="ilo-alert success" style="margin-top:0;margin-bottom:12px;">✓ Previous reservation <strong>${escapeHtml(prevRef)}</strong> was automatically released.</div>`;
+              } else {
+                replaceCancelFailed = true;
               }
-            } catch {}
+            } catch {
+              replaceCancelFailed = true;
+            }
+            if (replaceCancelFailed) {
+              replacedNote = `
+                <div class="ilo-alert error" id="iloReplaceWarn" role="alert" style="margin-top:0;margin-bottom:12px;background:rgba(245,158,11,0.16);border-color:rgba(245,158,11,0.5);color:#fde68a;">
+                  <div><strong>New room locked (${escapeHtml(b.bookingRef)})</strong>, but automatic release of previous booking <strong>${escapeHtml(prevRef)}</strong> needs confirmation.</div>
+                  <button type="button" id="iloRetryReleasePrevBtn" class="btn btn-outline" style="margin-top:8px;padding:7px 14px;font-size:0.76rem;border-color:#fcd34d;color:#fde68a;">Retry Release ${escapeHtml(prevRef)}</button>
+                </div>
+              `;
+            }
           }
 
-          if (rememberChecked) {
+          if (!isGuestMode && rememberChecked) {
             window.IlongostanGoogleVault?.syncLatestLocalChangesInBackground?.();
           }
 
-          if (window.IlongostanPass) {
-            bodyEl.innerHTML = `${replacedNote}${window.IlongostanPass.buildPassHtml(b)}`;
-            window.IlongostanPass.wirePassActions(bodyEl, b);
+          if (isGuestMode) {
+            const badgeEl = document.getElementById('iloModalBadge');
+            const titleEl = document.getElementById('iloModalTitle');
+            if (badgeEl) badgeEl.textContent = 'BOOKING CONFIRMED';
+            if (titleEl) titleEl.textContent = `${b.hotelName || 'Ilongostan Lodge'} — Room ${b.roomName}`;
+            if (window.IlongostanPass?.buildGuestConfirmationHtml) {
+              bodyEl.innerHTML = `${replacedNote}${window.IlongostanPass.buildGuestConfirmationHtml(b)}`;
+              window.IlongostanPass.wireGuestConfirmationActions?.(bodyEl, b);
+              const dlStatusEl = bodyEl.querySelector('[data-guest-pdf-status]');
+              Promise.resolve(window.IlongostanPass.downloadBookingPdf?.(b, { auto: true, isGuest: true }))
+                .then(dlRes => {
+                  if (!dlStatusEl) return;
+                  const fname = dlRes?.filename || `Ilongostan-${b.bookingRef}.pdf`;
+                  if (dlRes?.ok) {
+                    dlStatusEl.innerHTML = `&#10003; Automatic PDF download sent for <strong>${escapeHtml(fname)}</strong>.`;
+                  } else {
+                    dlStatusEl.textContent = `Tap Download Booking below to save ${fname}.`;
+                  }
+                })
+                .catch(() => {
+                  if (dlStatusEl) dlStatusEl.textContent = 'Tap Download Booking below to save your PDF.';
+                });
+            } else {
+              bodyEl.innerHTML = `${replacedNote}<div class="ilo-receipt-ref">${escapeHtml(b.bookingRef)}</div>`;
+            }
           } else {
-            bodyEl.innerHTML = `<div class="ilo-receipt-ref">${escapeHtml(b.bookingRef)}</div>`;
+            const passOpts = {
+              emailReceipt: data.emailReceipt || null,
+              authenticated: true,
+              autoPdfSaved: true,
+            };
+            if (window.IlongostanPass) {
+              bodyEl.innerHTML = `${replacedNote}${window.IlongostanPass.buildPassHtml(b, passOpts)}`;
+              window.IlongostanPass.wirePassActions(bodyEl, b, passOpts);
+              window.IlongostanPass.downloadBookingPdf?.(b, { auto: true });
+            } else {
+              bodyEl.innerHTML = `${replacedNote}<div class="ilo-receipt-ref">${escapeHtml(b.bookingRef)}</div>`;
+            }
           }
+
+          resetModalScroll();
+
+          const retryReleaseBtn = document.getElementById('iloRetryReleasePrevBtn');
+          if (retryReleaseBtn && prevRef) {
+            retryReleaseBtn.addEventListener('click', async () => {
+              retryReleaseBtn.disabled = true;
+              retryReleaseBtn.textContent = 'Releasing...';
+              try {
+                const rr = await fetch(`/api/bookings/${encodeURIComponent(prevRef)}/cancel`, {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ contact: prevContact, reason: `Replaced by ${b.bookingRef}` }),
+                });
+                if (!rr.ok) throw new Error('Release failed');
+                window.IlongostanPass?.updateDevicePass?.(prevRef, { status: 'cancelled' });
+                const warnEl = document.getElementById('iloReplaceWarn');
+                if (warnEl) {
+                  warnEl.className = 'ilo-alert success';
+                  warnEl.style.cssText = 'margin-top:0;margin-bottom:12px;';
+                  warnEl.innerHTML = `✓ Previous reservation <strong>${escapeHtml(prevRef)}</strong> was released.`;
+                }
+                invalidateGuestSession();
+                window.dispatchEvent(new CustomEvent('ilongostan:booking-updated', { detail: b }));
+              } catch {
+                retryReleaseBtn.disabled = false;
+                retryReleaseBtn.textContent = `Retry Release ${prevRef} (or cancel in My Stays)`;
+              }
+            });
+          }
+
           invalidateGuestSession();
           window.dispatchEvent(new CustomEvent('ilongostan:booking-updated', { detail: b }));
           return;
@@ -469,13 +871,13 @@
           const sameTierAlt = (data?.availableRoomIds || []).length;
           const otherTierAlt = Number(data?.otherTierAvailableCount || 0);
           feedback.innerHTML = `
-            <div class="ilo-alert error">
+            <div class="ilo-alert error" role="alert">
               <strong>Room Just Taken!</strong> ${escapeHtml(data?.error || 'That specific room was just reserved.')}
               ${sameTierAlt > 0
-                ? `<br>We found <strong>${sameTierAlt}</strong> other room(s) open in <strong>${escapeHtml(activeCheckoutCtx.roomTypeName)}</strong> — click below to auto-assign.`
+                ? `<br>Another room is available in <strong>${escapeHtml(activeCheckoutCtx.roomTypeName)}</strong> — click below to assign it.`
                 : otherTierAlt > 0
-                  ? `<br>This room tier is now full for those dates, but <strong>${otherTierAlt}</strong> room(s) are open in other categories. Close this window to pick another tier.`
-                  : `<br>All rooms are now reserved for those exact dates. Close this modal to adjust your dates.`}
+                  ? `<br>This room category is now sold out for those dates, though other categories remain available.`
+                  : `<br>All rooms are sold out for those exact dates. Close this window to adjust your dates.`}
             </div>
           `;
           if (sameTierAlt > 0) {
@@ -490,28 +892,101 @@
           return;
         }
 
-        feedback.innerHTML = `<div class="ilo-alert error">${escapeHtml(data?.error || 'Could not complete reservation.')}</div>`;
+        if (res.status >= 400 && res.status < 500) {
+          activeCheckoutCtx.idempotencyKey = genIdempotencyKey();
+        }
+        feedback.innerHTML = `<div class="ilo-alert error" role="alert">${escapeHtml(data?.error || 'Could not complete reservation.')}</div>`;
         btn.disabled = false;
         btn.textContent = `Retry Confirmation (${formatTzs(totalTzs)})`;
       } catch {
-        feedback.innerHTML = `<div class="ilo-alert error">Network connection issue. Please retry or call reception at ${escapeHtml(activeCheckoutCtx.hotelPhone)}.</div>`;
+        feedback.innerHTML = `<div class="ilo-alert error" role="alert">Network connection issue. Please retry or call reception at ${escapeHtml(activeCheckoutCtx.hotelPhone)}.</div>`;
         btn.disabled = false;
         btn.textContent = `Retry Confirmation (${formatTzs(totalTzs)})`;
       }
     });
   }
 
+  function openBookingModal(opts) {
+    const backdrop = ensureBookingModal();
+    const bodyEl = document.getElementById('iloModalBody');
+    const titleEl = document.getElementById('iloModalTitle');
+    const badgeEl = document.getElementById('iloModalBadge');
+
+    activeCheckoutCtx = {
+      hotelSlug: opts.hotelSlug,
+      hotelName: opts.hotelName || `Ilongostan Lodge ${opts.hotelSlug}`,
+      hotelAddress: opts.hotelAddress || '',
+      hotelPhone: opts.hotelPhone || '',
+      hotelWhatsapp: opts.hotelWhatsapp || '',
+      roomTypeSlug: opts.roomTypeSlug || '',
+      roomTypeName: opts.roomTypeName || 'Selected Room',
+      roomId: opts.roomId || '',
+      roomName: opts.roomName || '',
+      checkInDate: opts.checkInDate || todayIso(),
+      checkOutDate: opts.checkOutDate || addDaysIso(todayIso(), 1),
+      nights: Number(opts.nights || 1),
+      pricePerNightTzs: Number(opts.pricePerNightTzs || 0),
+      replaceBookingRef: opts.replaceBookingRef || '',
+      replaceBookingContact: opts.replaceBookingContact || '',
+      idempotencyKey: genIdempotencyKey(),
+    };
+
+    badgeEl.textContent = `${activeCheckoutCtx.hotelName.toUpperCase()} • ${activeCheckoutCtx.replaceBookingRef ? 'STAY MODIFICATION' : 'INSTANT RESERVATION'}`;
+    titleEl.textContent = activeCheckoutCtx.roomName
+      ? `${activeCheckoutCtx.roomTypeName} — Room ${activeCheckoutCtx.roomName}`
+      : activeCheckoutCtx.roomTypeName;
+
+    const bypassGate = Boolean(opts.skipAccountGate || activeCheckoutCtx.replaceBookingRef);
+    if (bypassGate) {
+      renderBookingDetailsStep(opts, lastSessionData?.authenticated ? lastSessionData : null);
+      showModalBackdrop(backdrop);
+      return;
+    }
+
+    if (lastSessionData !== null) {
+      if (lastSessionData?.authenticated && lastSessionData?.guest) {
+        renderBookingDetailsStep(opts, lastSessionData);
+      } else {
+        renderBookingAccountGateStep(opts);
+      }
+      showModalBackdrop(backdrop);
+      return;
+    }
+
+    // Session not yet loaded — check once cleanly before choosing Step 1 vs Step 2
+    bodyEl.innerHTML = `<div class="home-rooms-loading">Preparing your reservation...</div>`;
+    showModalBackdrop(backdrop);
+    const reqCtx = activeCheckoutCtx;
+    getGuestSession().then(data => {
+      if (activeCheckoutCtx !== reqCtx) return;
+      if (data?.authenticated && data?.guest) {
+        renderBookingDetailsStep(opts, data);
+      } else {
+        renderBookingAccountGateStep(opts);
+      }
+    }).catch(() => {
+      if (activeCheckoutCtx !== reqCtx) return;
+      renderBookingAccountGateStep(opts);
+    });
+  }
+
   window.IlongostanBooking = {
     ensureBookingModal,
+    showModalBackdrop,
     openBookingModal,
     closeBookingModal,
     openSavedPassModal,
+    openTaxiCardModal,
     openTierGalleryModal,
     getGuestSession,
     invalidateGuestSession,
     initNavbarGuestPill,
     formatTzs,
     todayIso,
+    getHotelBusinessDayInfo,
+    STANDARD_CHECK_IN_TIME,
+    STANDARD_CHECK_OUT_TIME,
+    BUSINESS_DAY_CUTOFF_HOUR_EAT,
     addDaysIso,
     escapeHtml,
   };
@@ -662,68 +1137,564 @@
   }
 
   /* ========================================
-     HOMEPAGE LIVE CARDS & SEARCH BAR
+     HOMEPAGE INSTANT AVAILABILITY CONSOLE & LIVE ROOMS EXPLORER
      ======================================== */
   async function initHomeAvailability() {
+    const quickBookSection = document.getElementById('quick-book');
+    const heroBookNowBtn = document.getElementById('heroBookNowBtn');
+    const homeBookCloseBtn = document.getElementById('homeBookCloseBtn');
     const searchForm = document.getElementById('homeAvailabilityForm');
     const checkInEl = document.getElementById('homeCheckIn');
     const checkOutEl = document.getElementById('homeCheckOut');
     const branchSel = document.getElementById('homeBranchSelect');
     const guestsSel = document.getElementById('homeGuests');
+    const roomsListEl = document.getElementById('homeLiveRooms');
+    const roomsTitleEl = document.getElementById('homeRoomsTitle');
+    const roomsKickerEl = document.getElementById('homeRoomsKicker');
+    const fullBranchLinkEl = document.getElementById('homeFullBranchLink');
+    const nightsLabelEl = document.getElementById('homeNightsLabel');
+    const guestsLabelEl = document.getElementById('homeGuestsLabel');
+    const guestsMinusBtn = document.getElementById('homeGuestsMinus');
+    const guestsPlusBtn = document.getElementById('homeGuestsPlus');
+    const allBranchesGridEl = document.getElementById('homeAllBranchesGrid');
     const prefill = window.IlongostanPass?.getGuestPrefill?.();
+
+    const selectedBranchMeta = {
+      dodoma: 'Ilongostan Lodge Dodoma',
+      mbeya: 'Ilongostan Lodge Mbeya',
+      dar: 'Ilongostan Lodge Dar es Salaam',
+    };
 
     if (branchSel && prefill?.preferredBranch && branchSel.querySelector(`option[value="${prefill.preferredBranch}"]`)) {
       branchSel.value = prefill.preferredBranch;
     }
-    if (guestsSel && prefill?.defaultGuests) {
-      const gVal = String(Math.max(1, Math.min(3, Number(prefill.defaultGuests) || 2)));
-      if (guestsSel.querySelector(`option[value="${gVal}"]`)) guestsSel.value = gVal;
+
+    let homeRoomsLoadedOnce = false;
+    const isQuickBookOpen = () => Boolean(
+      quickBookSection && !quickBookSection.hidden && !quickBookSection.classList.contains('is-collapsed')
+    );
+
+    let guestsCount = Math.max(1, Math.min(4, Math.round(Number(prefill?.defaultGuests || guestsSel?.value || 2) || 2)));
+    const syncGuestsUI = () => {
+      if (guestsSel && guestsSel.querySelector(`option[value="${guestsCount}"]`)) {
+        guestsSel.value = String(guestsCount);
+      }
+      if (guestsLabelEl) {
+        guestsLabelEl.textContent = `1 Room, ${guestsCount} Guest${guestsCount > 1 ? 's' : ''}`;
+      }
+    };
+    syncGuestsUI();
+
+    if (guestsMinusBtn) {
+      guestsMinusBtn.addEventListener('click', () => {
+        guestsCount = Math.max(1, guestsCount - 1);
+        syncGuestsUI();
+      });
     }
+    if (guestsPlusBtn) {
+      guestsPlusBtn.addEventListener('click', () => {
+        guestsCount = Math.min(4, guestsCount + 1);
+        syncGuestsUI();
+      });
+    }
+    if (guestsSel) {
+      guestsSel.addEventListener('change', () => {
+        guestsCount = Math.max(1, Math.min(4, Math.round(Number(guestsSel.value || 2) || 2)));
+        syncGuestsUI();
+      });
+    }
+
+    const syncNightsUI = () => {
+      if (!checkInEl || !checkOutEl) return;
+      const ms = Date.parse(`${checkOutEl.value}T12:00:00Z`) - Date.parse(`${checkInEl.value}T12:00:00Z`);
+      const n = Number.isFinite(ms) ? Math.max(1, Math.round(ms / 86_400_000)) : 1;
+      if (nightsLabelEl) nightsLabelEl.textContent = `${n} Night${n > 1 ? 's' : ''}`;
+    };
+
+    const getHomeNoticeEl = () => {
+      let el = document.getElementById('homeLateNightNotice');
+      if (!el && searchForm?.parentNode) {
+        el = document.createElement('div');
+        el.id = 'homeLateNightNotice';
+        searchForm.insertAdjacentElement('afterend', el);
+      }
+      return el;
+    };
+
+    const renderHomeLateNightNotice = () => {
+      const el = getHomeNoticeEl();
+      if (!el) return;
+      const dayInfo = getHotelBusinessDayInfo();
+      el.innerHTML = buildLateNightNoticeHtml(dayInfo, checkInEl?.value || '');
+      el.querySelector('[data-use-business-day]')?.addEventListener('click', btnEv => {
+        const picked = btnEv.currentTarget.getAttribute('data-use-business-day');
+        if (!picked || !checkInEl || !checkOutEl) return;
+        checkInEl.min = picked;
+        checkInEl.value = picked;
+        checkOutEl.min = addDaysIso(picked, 1);
+        checkOutEl.value = addDaysIso(picked, 1);
+        syncNightsUI();
+        renderHomeLateNightNotice();
+        loadHomepageRooms();
+      });
+    };
+
+    const applyHomeRolloverIfNeeded = () => {
+      if (!checkInEl || !checkOutEl) return false;
+      const minNow = todayIso();
+      let changed = false;
+      if (checkInEl.min !== minNow) {
+        const prevMin = checkInEl.min;
+        checkInEl.min = minNow;
+        checkInEl.max = addDaysIso(minNow, 540);
+        if (!checkInEl.value || checkInEl.value < minNow || checkInEl.value === prevMin) {
+          checkInEl.value = minNow;
+          changed = true;
+        }
+        checkOutEl.min = addDaysIso(checkInEl.value, 1);
+        checkOutEl.max = addDaysIso(checkInEl.value, 60);
+        if (!checkOutEl.value || checkOutEl.value <= checkInEl.value) {
+          checkOutEl.value = addDaysIso(checkInEl.value, 1);
+          changed = true;
+        }
+        syncNightsUI();
+      }
+      renderHomeLateNightNotice();
+      return changed;
+    };
 
     if (checkInEl && checkOutEl) {
       const t = todayIso();
       checkInEl.min = t;
-      if (!checkInEl.value) checkInEl.value = t;
+      checkInEl.max = addDaysIso(t, 540);
+      if (!checkInEl.value || checkInEl.value < t) checkInEl.value = t;
       checkOutEl.min = addDaysIso(checkInEl.value, 1);
+      checkOutEl.max = addDaysIso(checkInEl.value, 60);
       if (!checkOutEl.value || checkOutEl.value <= checkInEl.value) {
         checkOutEl.value = addDaysIso(checkInEl.value, 1);
       }
+      syncNightsUI();
+      renderHomeLateNightNotice();
+
       checkInEl.addEventListener('change', () => {
+        const minNow = todayIso();
+        const maxNow = addDaysIso(minNow, 540);
+        if (!checkInEl.value || checkInEl.value < minNow) checkInEl.value = minNow;
+        if (checkInEl.value > maxNow) checkInEl.value = maxNow;
         checkOutEl.min = addDaysIso(checkInEl.value, 1);
+        checkOutEl.max = addDaysIso(checkInEl.value, 60);
         if (checkOutEl.value <= checkInEl.value) {
           checkOutEl.value = addDaysIso(checkInEl.value, 1);
         }
+        syncNightsUI();
+        renderHomeLateNightNotice();
+        loadHomepageRooms();
+      });
+      checkOutEl.addEventListener('change', () => {
+        if (checkOutEl.value <= checkInEl.value) {
+          checkOutEl.value = addDaysIso(checkInEl.value, 1);
+        }
+        syncNightsUI();
+        loadHomepageRooms();
       });
     }
+
+    const setSelectedBranch = (slug, shouldLoad = true) => {
+      if (!slug) return;
+      if (branchSel && branchSel.querySelector(`option[value="${slug}"]`)) {
+        branchSel.value = slug;
+      }
+      document.querySelectorAll('[data-home-branch]').forEach(btn => {
+        btn.classList.toggle('active', btn.dataset.homeBranch === slug);
+      });
+      if (shouldLoad) loadHomepageRooms();
+    };
+
+    const setActiveConsoleTab = tabName => {
+      const availPanel = document.getElementById('homeTabAvailability');
+      const branchesPanel = document.getElementById('homeTabBranches');
+      const roomsWrap = document.getElementById('homeLiveRoomsWrap');
+      document.querySelectorAll('[data-home-tab]').forEach(btn => {
+        const active = btn.dataset.homeTab === tabName;
+        btn.classList.toggle('active', active);
+        btn.setAttribute('aria-selected', active ? 'true' : 'false');
+      });
+      if (availPanel) availPanel.style.display = tabName === 'availability' ? '' : 'none';
+      if (branchesPanel) branchesPanel.style.display = tabName === 'branches' ? '' : 'none';
+      if (roomsWrap) roomsWrap.style.display = tabName === 'availability' ? '' : 'none';
+    };
+
+    document.querySelectorAll('[data-home-tab]').forEach(btn => {
+      btn.addEventListener('click', () => setActiveConsoleTab(btn.dataset.homeTab));
+    });
+
+    document.querySelectorAll('[data-home-branch]').forEach(btn => {
+      btn.addEventListener('click', () => setSelectedBranch(btn.dataset.homeBranch, true));
+    });
+
+    if (branchSel) {
+      setSelectedBranch(branchSel.value || 'dodoma', false);
+      branchSel.addEventListener('change', () => setSelectedBranch(branchSel.value || 'dodoma', true));
+    }
+
+    document.querySelectorAll('[data-home-nights]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        if (!checkInEl || !checkOutEl) return;
+        const n = Math.max(1, Number(btn.dataset.homeNights || 1) || 1);
+        const minNow = todayIso();
+        if (!checkInEl.value || checkInEl.value < minNow) checkInEl.value = minNow;
+        checkOutEl.min = addDaysIso(checkInEl.value, 1);
+        checkOutEl.value = addDaysIso(checkInEl.value, n);
+        syncNightsUI();
+        loadHomepageRooms();
+      });
+    });
+
+    const homeCarouselIdx = {};
+    const homeSelectedRoom = {};
+    let latestHomeData = null;
+
+    function renderHomepageRooms(data) {
+      if (!roomsListEl || !data) return;
+      latestHomeData = data;
+      const slug = data.hotel?.slug || branchSel?.value || 'dodoma';
+      if (roomsKickerEl) {
+        roomsKickerEl.textContent = `SELECTED DATES · ${data.checkInDate} → ${data.checkOutDate} · ${data.nights} NIGHT${data.nights > 1 ? 'S' : ''}`;
+      }
+      if (roomsTitleEl) {
+        roomsTitleEl.textContent = `Room Selection — ${data.hotel?.name || selectedBranchMeta[slug] || 'Ilongostan Lodge'}`;
+      }
+      if (fullBranchLinkEl) {
+        fullBranchLinkEl.href = `/${slug}?checkIn=${encodeURIComponent(data.checkInDate)}&checkOut=${encodeURIComponent(data.checkOutDate)}&guests=${encodeURIComponent(guestsCount)}#live-availability`;
+      }
+
+      if (!Array.isArray(data.tiers) || !data.tiers.length) {
+        roomsListEl.innerHTML = `<div class="home-rooms-loading">No room tiers found for this branch right now.</div>`;
+        return;
+      }
+
+      roomsListEl.innerHTML = data.tiers.map(tier => {
+        const photos = Array.isArray(tier.photos) && tier.photos.length ? tier.photos : [data.hotel.heroImage];
+        const photoIdx = ((homeCarouselIdx[`${slug}:${tier.slug}`] || 0) % photos.length + photos.length) % photos.length;
+        const availRooms = Array.isArray(tier.availableRooms) ? tier.availableRooms : [];
+        const avail = availRooms.length > 0;
+        const chosenId = homeSelectedRoom[`${slug}:${tier.slug}`] || (availRooms[0]?.id || '');
+        const chosenRoom = availRooms.find(r => r.id === chosenId) || availRooms[0] || null;
+        const nightlyRate = chosenRoom?.priceTzs || tier.priceTzs;
+        const totalRate = nightlyRate * data.nights;
+        const floors = [...new Set((tier.rooms || []).map(r => shortFloorLabel(r.floor)).filter(Boolean))].join(' / ') || 'Main';
+        const highlights = (tier.features || []).slice(0, 2).map(f => `${f.icon || '✨'} ${f.label}`).join(' · ');
+
+        const countClass = !avail ? 'soldout' : '';
+        const countLabel = avail ? 'Available' : 'Sold Out';
+
+        const roomOptions = availRooms.map(r => {
+          const fl = shortFloorLabel(r.floor);
+          return `<option value="${escapeHtml(r.id)}" ${chosenRoom && chosenRoom.id === r.id ? 'selected' : ''}>Room ${escapeHtml(r.name)}${fl ? ` · ${escapeHtml(fl)}` : ''} (${formatTzs(r.priceTzs)}/night)</option>`;
+        }).join('');
+
+        return `
+          <article class="home-room-row" data-home-tier-row="${escapeHtml(tier.slug)}">
+            <div class="home-room-media">
+              <img src="${escapeHtml(toThumbHd(photos[photoIdx]))}" width="400" height="250" alt="${escapeHtml(tier.name)}" loading="lazy" decoding="async" data-home-img="${escapeHtml(tier.slug)}" />
+              <span class="avail-tier-badge">${escapeHtml(tier.categoryLabel || 'SUITE')}</span>
+              <span class="avail-tier-count ${countClass}">${countLabel}</span>
+              ${photos.length > 1 ? `
+                <button type="button" class="home-room-arrow prev" data-home-prev="${escapeHtml(tier.slug)}" aria-label="Previous photo">&lsaquo;</button>
+                <button type="button" class="home-room-arrow next" data-home-next="${escapeHtml(tier.slug)}" aria-label="Next photo">&rsaquo;</button>
+                <span class="home-room-photo-count" data-home-pcount="${escapeHtml(tier.slug)}">${photoIdx + 1} / ${photos.length}</span>
+              ` : ''}
+              <span class="home-room-cat-pill">${escapeHtml(tier.name)}</span>
+            </div>
+            <div class="home-room-body">
+              <div>
+                <div class="home-room-top">
+                  <h3>${escapeHtml(tier.name)}</h3>
+                  <div class="home-room-specs">
+                    <span class="tier-feat-pill">👤 Up to ${tier.maxGuests || 2} Guests</span>
+                    <span class="tier-feat-pill">🏢 ${escapeHtml(floors)}</span>
+                    ${highlights ? `<span class="tier-feat-pill">${escapeHtml(highlights)}</span>` : ''}
+                  </div>
+                </div>
+                <p class="home-room-desc">
+                  ${escapeHtml(tier.description || '')}
+                  <button type="button" class="home-room-more-btn" data-home-inspect="${escapeHtml(tier.slug)}">More Info &#8599;</button>
+                </p>
+              </div>
+              <div class="home-room-bottom">
+                <div class="home-room-select-wrap">
+                  <div class="home-room-rate-title">Direct Nightly Rate &bull; Tax Inclusive</div>
+                  ${avail
+                    ? `<select class="home-room-picker" aria-label="Select room for ${escapeHtml(tier.name)}" data-home-room-select="${escapeHtml(tier.slug)}">${roomOptions}</select>`
+                    : `<span style="font-size:0.78rem;color:#fda4af;">Sold out for ${escapeHtml(data.checkInDate)} &rarr; ${escapeHtml(data.checkOutDate)}</span>`}
+                </div>
+                <div class="home-room-price-cta">
+                  <div class="home-room-price-block">
+                    <div class="home-room-total" data-home-total="${escapeHtml(tier.slug)}">${formatTzs(totalRate)}</div>
+                    <div class="home-room-subrate" data-home-subrate="${escapeHtml(tier.slug)}">Rate for ${data.nights} Night${data.nights > 1 ? 's' : ''} (${formatTzs(nightlyRate)}/night) &bull; Pay at Reception</div>
+                  </div>
+                  <button type="button" class="btn btn-primary home-room-book-btn" data-home-book="${escapeHtml(tier.slug)}" ${!avail ? 'disabled style="opacity:0.45;cursor:not-allowed;"' : ''}>
+                    ${avail ? 'Book' : 'Sold Out'}
+                  </button>
+                </div>
+              </div>
+            </div>
+          </article>
+        `;
+      }).join('');
+
+      roomsListEl.querySelectorAll('[data-home-prev], [data-home-next]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const isPrev = btn.hasAttribute('data-home-prev');
+          const tSlug = btn.getAttribute(isPrev ? 'data-home-prev' : 'data-home-next');
+          const tier = data.tiers.find(t => t.slug === tSlug);
+          if (!tier) return;
+          const photos = Array.isArray(tier.photos) && tier.photos.length ? tier.photos : [data.hotel.heroImage];
+          const key = `${slug}:${tSlug}`;
+          const nextIdx = (((homeCarouselIdx[key] || 0) + (isPrev ? -1 : 1)) % photos.length + photos.length) % photos.length;
+          homeCarouselIdx[key] = nextIdx;
+          const img = roomsListEl.querySelector(`[data-home-img="${CSS.escape(tSlug)}"]`);
+          const cnt = roomsListEl.querySelector(`[data-home-pcount="${CSS.escape(tSlug)}"]`);
+          if (img) {
+            img.src = toThumbHd(photos[nextIdx]);
+            img.removeAttribute('srcset');
+          }
+          if (cnt) cnt.textContent = `${nextIdx + 1} / ${photos.length}`;
+        });
+      });
+
+      roomsListEl.querySelectorAll('[data-home-room-select]').forEach(sel => {
+        sel.addEventListener('change', () => {
+          const tSlug = sel.dataset.homeRoomSelect;
+          const tier = data.tiers.find(t => t.slug === tSlug);
+          if (!tier) return;
+          homeSelectedRoom[`${slug}:${tSlug}`] = sel.value;
+          const room = (tier.availableRooms || []).find(r => r.id === sel.value) || tier.availableRooms?.[0];
+          const rate = room?.priceTzs || tier.priceTzs;
+          const totEl = roomsListEl.querySelector(`[data-home-total="${CSS.escape(tSlug)}"]`);
+          const subEl = roomsListEl.querySelector(`[data-home-subrate="${CSS.escape(tSlug)}"]`);
+          if (totEl) totEl.textContent = formatTzs(rate * data.nights);
+          if (subEl) subEl.textContent = `Rate for ${data.nights} Night${data.nights > 1 ? 's' : ''} (${formatTzs(rate)}/night) · Pay at Reception`;
+        });
+      });
+
+      roomsListEl.querySelectorAll('[data-home-inspect]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const tier = data.tiers.find(t => t.slug === btn.dataset.homeInspect);
+          if (tier) openTierGalleryModal(tier, data.hotel, { ...data, guestsCount });
+        });
+      });
+
+      roomsListEl.querySelectorAll('[data-home-book]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const tSlug = btn.dataset.homeBook;
+          const tier = data.tiers.find(t => t.slug === tSlug);
+          if (!tier || !tier.availableRooms?.length) return;
+          const pickedId = homeSelectedRoom[`${slug}:${tSlug}`] || tier.availableRooms[0].id;
+          const room = tier.availableRooms.find(r => r.id === pickedId) || tier.availableRooms[0];
+          openBookingModal({
+            hotelSlug: data.hotel.slug,
+            hotelName: data.hotel.name,
+            hotelAddress: data.hotel.address,
+            hotelPhone: data.hotel.phone,
+            hotelWhatsapp: data.hotel.whatsapp,
+            roomTypeSlug: tier.slug,
+            roomTypeName: tier.name,
+            roomId: room.id,
+            roomName: room.name,
+            checkInDate: data.checkInDate,
+            checkOutDate: data.checkOutDate,
+            nights: data.nights,
+            guestsCount,
+            pricePerNightTzs: room.priceTzs,
+          });
+        });
+      });
+    }
+
+    let loadSeq = 0;
+    async function loadHomepageRooms() {
+      if (!roomsListEl) return;
+      const seq = ++loadSeq;
+      const slug = branchSel?.value || 'dodoma';
+      const minNow = todayIso();
+      if (checkInEl) {
+        checkInEl.min = minNow;
+        checkInEl.max = addDaysIso(minNow, 540);
+        if (!checkInEl.value || checkInEl.value < minNow) checkInEl.value = minNow;
+      }
+      const ci = checkInEl?.value || minNow;
+      if (checkOutEl && (!checkOutEl.value || checkOutEl.value <= ci)) checkOutEl.value = addDaysIso(ci, 1);
+      const co = checkOutEl?.value || addDaysIso(ci, 1);
+      syncNightsUI();
+      renderHomeLateNightNotice();
+      const stayMs = Date.parse(`${co}T12:00:00Z`) - Date.parse(`${ci}T12:00:00Z`);
+      const nights = Number.isFinite(stayMs) ? Math.round(stayMs / 86_400_000) : 0;
+      if (!nights || nights < 1 || nights > 60) {
+        roomsListEl.innerHTML = `<div class="ilo-alert error" role="alert">Online reservations support 1 to 60 nights. For stays longer than 60 nights, please select up to 60 nights or call 24/7 reception directly.</div>`;
+        return;
+      }
+      roomsListEl.innerHTML = `<div class="home-rooms-loading">Checking room availability for ${escapeHtml(selectedBranchMeta[slug] || slug)}...</div>`;
+      try {
+        const res = await fetch(`/api/hotels/${encodeURIComponent(slug)}/availability?checkIn=${encodeURIComponent(ci)}&checkOut=${encodeURIComponent(co)}`);
+        const data = await res.json();
+        if (seq !== loadSeq) return;
+        if (!res.ok || !data?.ok) throw new Error(data?.error || 'Could not load availability');
+        if (data.businessDayInfo) {
+          syncServerClockFromApi(data.businessDayInfo);
+          if (applyHomeRolloverIfNeeded()) {
+            loadHomepageRooms();
+            return;
+          }
+        }
+        renderHomepageRooms(data);
+      } catch (err) {
+        if (seq !== loadSeq) return;
+        roomsListEl.innerHTML = `<div class="ilo-alert error">${escapeHtml(err.message)}</div>`;
+      }
+    }
+
+    const loadHotelsForHome = async () => {
+      if (!allBranchesGridEl && !document.querySelector('[data-live-branch-price]')) return;
+      try {
+        const res = await fetch('/api/hotels');
+        const data = await res.json();
+        if (!data?.ok || !Array.isArray(data.hotels)) return;
+        if (data.businessDayInfo) {
+          syncServerClockFromApi(data.businessDayInfo);
+          applyHomeRolloverIfNeeded();
+        }
+        for (const h of data.hotels) {
+          const priceEl = document.querySelector(`[data-live-branch-price="${h.slug}"]`);
+          if (priceEl) {
+            priceEl.textContent = `From ${formatTzs(h.minPriceTzs)} / night`;
+          }
+        }
+        if (allBranchesGridEl) {
+          allBranchesGridEl.innerHTML = data.hotels.map(h => `
+            <div class="home-branch-mini-card">
+              <img src="${escapeHtml(withMediaVer(h.heroImage))}" srcset="${escapeHtml(toThumbHd(h.heroImage))} 960w, ${escapeHtml(withMediaVer(h.heroImage))} 2048w" sizes="320px" width="400" height="250" decoding="async" alt="${escapeHtml(h.name)}" loading="lazy" />
+              <div class="home-branch-mini-body">
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+                  <strong style="font-family:var(--font-heading);font-size:1.05rem;">${escapeHtml(h.city)}</strong>
+                </div>
+                <div style="font-size:0.78rem;color:var(--white-muted);">${escapeHtml(h.address)}</div>
+                <div style="font-family:var(--font-brand);color:var(--gold-light);font-size:0.86rem;font-weight:700;margin-top:auto;">From ${formatTzs(h.minPriceTzs)} / night</div>
+                <div class="home-branch-mini-actions">
+                  <button type="button" class="btn btn-primary" data-pick-home-branch="${escapeHtml(h.slug)}">See Rooms &rarr;</button>
+                  <a href="/${escapeHtml(h.slug)}" class="btn btn-outline">Tour</a>
+                </div>
+              </div>
+            </div>
+          `).join('');
+          allBranchesGridEl.querySelectorAll('[data-pick-home-branch]').forEach(btn => {
+            btn.addEventListener('click', () => {
+              setSelectedBranch(btn.dataset.pickHomeBranch, true);
+              setActiveConsoleTab('availability');
+            });
+          });
+        }
+      } catch {}
+    };
+
+    let hotelsLoadedOnce = false;
+    const ensureHomeDataLoaded = () => {
+      if (!homeRoomsLoadedOnce) {
+        homeRoomsLoadedOnce = true;
+        if (roomsListEl) loadHomepageRooms();
+      }
+      if (!hotelsLoadedOnce) {
+        hotelsLoadedOnce = true;
+        loadHotelsForHome();
+      }
+    };
+
+    const openQuickBook = ({ scroll = true } = {}) => {
+      if (quickBookSection) {
+        quickBookSection.hidden = false;
+        quickBookSection.classList.remove('is-collapsed');
+        quickBookSection.classList.add('is-open');
+      }
+      if (heroBookNowBtn) heroBookNowBtn.setAttribute('aria-expanded', 'true');
+      ensureHomeDataLoaded();
+      if (scroll && quickBookSection) {
+        const scrollToConsole = () => {
+          const top = Math.max(0, quickBookSection.offsetTop - 76);
+          const canSmooth = document.visibilityState !== 'hidden' && !window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+          window.scrollTo({ top, behavior: canSmooth ? 'smooth' : 'instant' });
+        };
+        if (document.visibilityState === 'hidden') {
+          scrollToConsole();
+        } else {
+          requestAnimationFrame(scrollToConsole);
+        }
+      }
+    };
+
+    const closeQuickBook = () => {
+      if (!quickBookSection) return;
+      quickBookSection.classList.remove('is-open');
+      quickBookSection.classList.add('is-collapsed');
+      quickBookSection.hidden = true;
+      if (heroBookNowBtn) {
+        heroBookNowBtn.setAttribute('aria-expanded', 'false');
+        heroBookNowBtn.focus?.();
+      }
+    };
+
+    if (heroBookNowBtn) {
+      heroBookNowBtn.addEventListener('click', () => openQuickBook({ scroll: true }));
+    }
+    if (homeBookCloseBtn) {
+      homeBookCloseBtn.addEventListener('click', closeQuickBook);
+    }
+    document.querySelectorAll('a[href="#quick-book"], a[href="/#quick-book"]').forEach(linkEl => {
+      linkEl.addEventListener('click', e => {
+        if (!quickBookSection) return;
+        e.preventDefault();
+        openQuickBook({ scroll: true });
+      });
+    });
+    window.addEventListener('hashchange', () => {
+      if (window.location.hash === '#quick-book') openQuickBook({ scroll: true });
+    });
 
     if (searchForm) {
       searchForm.addEventListener('submit', e => {
         e.preventDefault();
-        const branch = document.getElementById('homeBranchSelect')?.value || 'dodoma';
-        const ci = checkInEl?.value || todayIso();
-        const co = checkOutEl?.value || addDaysIso(ci, 1);
-        const guests = guestsSel?.value || '2';
-        window.location.href = `/${branch}?checkIn=${encodeURIComponent(ci)}&checkOut=${encodeURIComponent(co)}&guests=${encodeURIComponent(guests)}#live-availability`;
+        setActiveConsoleTab('availability');
+        loadHomepageRooms();
+        document.getElementById('homeLiveRoomsWrap')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
       });
     }
 
-    const branchBadges = document.querySelectorAll('[data-live-branch-badge]');
-    if (!branchBadges.length) return;
-    try {
-      const res = await fetch('/api/hotels');
-      const data = await res.json();
-      if (!data?.ok || !Array.isArray(data.hotels)) return;
-      for (const h of data.hotels) {
-        const badge = document.querySelector(`[data-live-branch-badge="${h.slug}"]`);
-        if (badge) {
-          badge.innerHTML = `<span class="live-dot"></span> ${h.availableTonight} / ${h.roomCount} Rooms Open Tonight`;
+    if (roomsListEl) {
+      window.addEventListener('ilongostan:booking-updated', () => {
+        if (!quickBookSection || isQuickBookOpen()) loadHomepageRooms();
+      });
+      const scheduleHomeCutoffTimer = () => {
+        const tId = setTimeout(() => {
+          if (applyHomeRolloverIfNeeded() && (!quickBookSection || isQuickBookOpen())) {
+            loadHomepageRooms();
+          }
+          scheduleHomeCutoffTimer();
+        }, msUntilNextCutoffEat());
+        if (typeof tId?.unref === 'function') tId.unref();
+      };
+      scheduleHomeCutoffTimer();
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible' && applyHomeRolloverIfNeeded() && (!quickBookSection || isQuickBookOpen())) {
+          loadHomepageRooms();
         }
-        const priceEl = document.querySelector(`[data-live-branch-price="${h.slug}"]`);
-        if (priceEl) {
-          priceEl.textContent = `From ${formatTzs(h.minPriceTzs)} / night`;
-        }
-      }
-    } catch {}
+      });
+    }
+
+    if (!quickBookSection || window.location.hash === '#quick-book' || isQuickBookOpen()) {
+      openQuickBook({ scroll: window.location.hash === '#quick-book' });
+    } else if (document.querySelector('[data-live-branch-price]')) {
+      hotelsLoadedOnce = true;
+      loadHotelsForHome();
+    }
   }
 
   /* ========================================
@@ -761,7 +1732,7 @@
         <div class="sticky-book-meta">
           <span class="sticky-book-branch">${escapeHtml(data.hotel.name)}</span>
           <span>${escapeHtml(data.checkInDate)} &rarr; ${escapeHtml(data.checkOutDate)} (${data.nights} night${data.nights > 1 ? 's' : ''})</span>
-          <span style="color:#6ee7b7;font-weight:700;">${data.totalAvailableCount} Open Rooms</span>
+          <span style="color:${minAvailTier ? '#6ee7b7' : '#fda4af'};font-weight:700;">${minAvailTier ? 'Rooms Available' : 'Sold Out'}</span>
           ${minAvailTier ? `<span style="color:var(--gold-light);font-weight:700;">From ${formatTzs(minDisplayPrice)}/night</span>` : ''}
         </div>
         <div class="sticky-book-actions">
@@ -826,7 +1797,6 @@
       const floors = [...new Set((tier.rooms || []).map(r => shortFloorLabel(r.floor)).filter(Boolean))].join(', ') || 'Main';
       const keyFeats = (tier.features || []).slice(0, 3).map(f => `${f.icon || ''} ${f.label}`).join(' · ');
       const avail = tier.availableCount > 0;
-      const lowStock = avail && tier.availableCount <= 2;
       const prices = (tier.rooms || []).map(r => Number(r.priceTzs || 0)).filter(p => p > 0);
       const minP = prices.length ? Math.min(...prices) : tier.priceTzs;
       const maxP = prices.length ? Math.max(...prices) : tier.priceTzs;
@@ -846,13 +1816,13 @@
           <td style="font-family:var(--font-brand);color:var(--gold-light);font-weight:700;white-space:nowrap;">${escapeHtml(rateDisplay)}</td>
           <td style="white-space:nowrap;">${escapeHtml(totalDisplay)} <small style="color:var(--white-muted);">(${data.nights}n)</small></td>
           <td style="white-space:nowrap;">
-            <span style="padding:3px 9px;border-radius:999px;font-size:0.72rem;font-weight:700;background:${avail ? (lowStock ? 'rgba(245,158,11,0.2)' : 'rgba(16,185,129,0.16)') : 'rgba(244,63,94,0.18)'};color:${avail ? (lowStock ? '#fcd34d' : '#6ee7b7') : '#fda4af'};">
-              ${avail ? (lowStock ? `Only ${tier.availableCount} Left` : `${tier.availableCount} Open`) : 'Sold Out'}
+            <span style="padding:3px 9px;border-radius:999px;font-size:0.72rem;font-weight:700;background:${avail ? 'rgba(16,185,129,0.16)' : 'rgba(244,63,94,0.18)'};color:${avail ? '#6ee7b7' : '#fda4af'};">
+              ${avail ? 'Available' : 'Sold Out'}
             </span>
           </td>
           <td>
             <button type="button" class="btn ${avail ? 'btn-primary' : 'btn-outline'}" data-compare-book="${escapeHtml(tier.slug)}" ${!avail ? 'disabled style="opacity:0.45;"' : ''} style="padding:7px 14px;font-size:0.74rem;white-space:nowrap;">
-              ${avail ? 'Select &rarr;' : 'Full'}
+              ${avail ? 'Select &rarr;' : 'Sold Out'}
             </button>
           </td>
         </tr>
@@ -864,9 +1834,9 @@
         <div class="compare-header">
           <div>
             <div style="font-size:0.72rem;color:var(--gold);letter-spacing:1.8px;text-transform:uppercase;">Side-by-Side Overview</div>
-            <h3>Compare All ${escapeHtml(data.hotel.city)} Room Categories</h3>
+            <h2>Compare All ${escapeHtml(data.hotel.city)} Room Categories</h2>
           </div>
-          <div style="font-size:0.8rem;color:var(--white-muted);">All taxes included • Pay TZS 0 online</div>
+          <div style="font-size:0.8rem;color:var(--white-muted);">All taxes included • Pay at reception</div>
         </div>
         <div class="compare-table-wrap">
           <table class="compare-table">
@@ -878,7 +1848,7 @@
                 <th>Max Guests</th>
                 <th>Rate / Night</th>
                 <th>Stay Total</th>
-                <th>Live Status</th>
+                <th>Availability</th>
                 <th>Book Direct</th>
               </tr>
             </thead>
@@ -902,8 +1872,10 @@
     const slug = root.dataset.hotelSlug || 'dodoma';
     const params = new URLSearchParams(window.location.search);
     const prefill = window.IlongostanPass?.getGuestPrefill?.() || null;
-    const guestsCount = Math.max(1, Math.min(3, Number(params.get('guests') || prefill?.defaultGuests || 2) || 2));
-    const defaultCi = params.get('checkIn') || todayIso();
+    const guestsCount = Math.max(1, Math.min(4, Math.round(Number(params.get('guests') || prefill?.defaultGuests || 2) || 2)));
+    const rawCi = params.get('checkIn') || '';
+    const today = todayIso();
+    const defaultCi = rawCi >= today ? rawCi : today;
     const defaultCo = params.get('checkOut') && params.get('checkOut') > defaultCi
       ? params.get('checkOut')
       : addDaysIso(defaultCi, 1);
@@ -912,22 +1884,23 @@
       <div class="avail-widget">
         <div class="avail-widget-header">
           <div class="avail-widget-title">
-            <span class="branch-live-pill" id="branchSyncPill"><span class="live-dot"></span> Loading Live PMS Availability...</span>
-            <h3>Check Dates &amp; Book Instantly</h3>
-            <p id="branchAvailabilitySubtitle">Real-time two-way availability synced directly with reception PMS. No account needed.</p>
+            <span class="branch-live-pill" id="branchSyncPill"><span class="live-dot"></span> Checking Dates...</span>
+            <h2>Check Dates &amp; Reserve Your Room</h2>
+            <p id="branchAvailabilitySubtitle">Select your dates to check availability and rates, then reserve directly and pay on arrival.</p>
           </div>
           <div class="avail-controls">
             <div class="live-search-field">
               <label for="availCheckIn">Check-in</label>
-              <input type="date" id="availCheckIn" value="${escapeHtml(defaultCi)}" min="${escapeHtml(todayIso())}" />
+              <input type="date" id="availCheckIn" value="${escapeHtml(defaultCi)}" min="${escapeHtml(todayIso())}" max="${escapeHtml(addDaysIso(todayIso(), 540))}" />
             </div>
             <div class="live-search-field">
               <label for="availCheckOut">Check-out</label>
-              <input type="date" id="availCheckOut" value="${escapeHtml(defaultCo)}" min="${escapeHtml(addDaysIso(defaultCi, 1))}" />
+              <input type="date" id="availCheckOut" value="${escapeHtml(defaultCo)}" min="${escapeHtml(addDaysIso(defaultCi, 1))}" max="${escapeHtml(addDaysIso(defaultCi, 60))}" />
             </div>
             <button type="button" class="live-search-submit" id="availRefreshBtn">Check Dates</button>
           </div>
         </div>
+        <div id="branchLateNightNotice"></div>
         <div id="availTierGrid" class="avail-tier-grid"></div>
         <div id="availHeatmap" class="heatmap-strip"></div>
       </div>
@@ -936,8 +1909,47 @@
     const ciEl = document.getElementById('availCheckIn');
     const coEl = document.getElementById('availCheckOut');
     const refreshBtn = document.getElementById('availRefreshBtn');
+    const noticeEl = document.getElementById('branchLateNightNotice');
     const selectedRoomByTier = {};
     let lastAvailabilityData = null;
+
+    function renderBranchLateNightNotice() {
+      if (!noticeEl) return;
+      const dayInfo = getHotelBusinessDayInfo();
+      noticeEl.innerHTML = buildLateNightNoticeHtml(dayInfo, ciEl?.value || '');
+      noticeEl.querySelector('[data-use-business-day]')?.addEventListener('click', btnEv => {
+        const picked = btnEv.currentTarget.getAttribute('data-use-business-day');
+        if (!picked || !ciEl || !coEl) return;
+        ciEl.min = picked;
+        ciEl.value = picked;
+        coEl.min = addDaysIso(picked, 1);
+        coEl.value = addDaysIso(picked, 1);
+        load();
+      });
+    }
+
+    function applyBranchRolloverIfNeeded() {
+      if (!ciEl || !coEl) return false;
+      const minNow = todayIso();
+      let changed = false;
+      if (ciEl.min !== minNow) {
+        const prevMin = ciEl.min;
+        ciEl.min = minNow;
+        ciEl.max = addDaysIso(minNow, 540);
+        if (!ciEl.value || ciEl.value < minNow || ciEl.value === prevMin) {
+          ciEl.value = minNow;
+          changed = true;
+        }
+        coEl.min = addDaysIso(ciEl.value, 1);
+        coEl.max = addDaysIso(ciEl.value, 60);
+        if (!coEl.value || coEl.value <= ciEl.value) {
+          coEl.value = addDaysIso(ciEl.value, 1);
+          changed = true;
+        }
+      }
+      renderBranchLateNightNotice();
+      return changed;
+    }
 
     function openCheckoutForTier(data, tierSlug) {
       const tier = data.tiers.find(t => t.slug === tierSlug);
@@ -969,13 +1981,13 @@
       const subtitle = document.getElementById('branchAvailabilitySubtitle');
       const heatmapEl = document.getElementById('availHeatmap');
 
-      pill.innerHTML = `<span class="live-dot"></span> ${data.totalAvailableCount} of ${data.hotel.roomCount} Rooms Available (${data.nights} night${data.nights > 1 ? 's' : ''})`;
-      subtitle.textContent = `Showing live room inventory for ${data.checkInDate} → ${data.checkOutDate}. No account needed — pay TZS 0 online and verify instantly with ${data.hotel.city} reception.`;
+      const anyAvail = (data.totalAvailableCount || 0) > 0;
+      pill.innerHTML = `<span class="live-dot"></span> ${anyAvail ? `Rooms Available (${data.nights} night${data.nights > 1 ? 's' : ''})` : 'Sold Out for Selected Dates'}`;
+      subtitle.textContent = `Showing room availability for ${data.checkInDate} → ${data.checkOutDate} — reserve instantly and pay on arrival.`;
 
       grid.innerHTML = data.tiers.map(tier => {
         const cover = tier.photos[0] || data.hotel.heroImage;
         const avail = tier.availableCount > 0;
-        const lowStock = avail && tier.availableCount <= 2;
         const selectedId = selectedRoomByTier[tier.slug] || (tier.availableRooms[0]?.id || '');
         const chosenRoom = tier.availableRooms.find(r => r.id === selectedId) || tier.availableRooms[0] || null;
 
@@ -994,8 +2006,8 @@
           `;
         }).join('');
 
-        const countBadgeClass = !avail ? 'soldout' : (lowStock ? 'scarcity' : '');
-        const countBadgeText = !avail ? 'Sold Out' : (lowStock ? `Only ${tier.availableCount} Left` : `${tier.availableCount} Open`);
+        const countBadgeClass = !avail ? 'soldout' : '';
+        const countBadgeText = avail ? 'Available' : 'Sold Out';
 
         const roomPrices = (tier.rooms || []).map(r => Number(r.priceTzs || 0)).filter(p => p > 0);
         const minTierP = roomPrices.length ? Math.min(...roomPrices) : tier.priceTzs;
@@ -1005,7 +2017,7 @@
         return `
           <div class="avail-tier-card">
             <div class="avail-tier-photo">
-              <img src="${escapeHtml(cover)}" alt="${escapeHtml(tier.name)}" loading="lazy" />
+              <img src="${escapeHtml(toThumbHd(cover))}" width="400" height="250" decoding="async" alt="${escapeHtml(tier.name)}" loading="lazy" />
               <span class="avail-tier-badge">${escapeHtml(tier.categoryLabel)}</span>
               <span class="avail-tier-count ${countBadgeClass}">${countBadgeText}</span>
               <button type="button" class="avail-tier-photo-btn" data-inspect-tier="${escapeHtml(tier.slug)}">
@@ -1013,7 +2025,7 @@
               </button>
             </div>
             <div class="avail-tier-body">
-              <h4>${escapeHtml(tier.name)}</h4>
+              <h3>${escapeHtml(tier.name)}</h3>
               <div class="avail-tier-price">
                 <span class="nightly">${formatTzs(activeRoomPrice)} <small style="font-size:0.7rem;color:var(--white-muted)">/ night</small></span>
                 <span class="total">${formatTzs(activeRoomPrice * data.nights)} total${minTierP !== maxTierP ? ` · tier ${formatTzs(minTierP)}–${formatTzs(maxTierP)}` : ''}</span>
@@ -1047,54 +2059,79 @@
         btn.addEventListener('click', () => openCheckoutForTier(data, btn.dataset.bookTier));
       });
 
-      renderComparisonMatrix(data, tierSlug => openCheckoutForTier(data, tierSlug));
-      updateStickyBookingBar(data, guestsCount);
+      const token = (renderAvailability._seq = (renderAvailability._seq || 0) + 1);
+      const renderSecondaryPanels = () => {
+        if (renderAvailability._seq !== token) return;
+        renderComparisonMatrix(data, tierSlug => openCheckoutForTier(data, tierSlug));
+        updateStickyBookingBar(data, guestsCount);
 
-      // 21-day interactive calendar occupancy heatmap
-      const baseBookable = Number(data.totalBookableRooms ?? data.hotel.roomCount);
-      const mapByDate = new Map((data.heatmap || []).map(h => [h.date, h]));
-      const cells = [];
-      for (let i = 0; i < 21; i++) {
-        const d = addDaysIso(todayIso(), i);
-        const info = mapByDate.get(d);
-        const open = info ? info.availableCount : baseBookable;
-        const cls = open === 0 ? 'full' : (open <= Math.ceil(baseBookable * 0.35) ? 'busy' : '');
-        const isActive = d === data.checkInDate ? 'active' : '';
-        cells.push(`
-          <button type="button" class="heatmap-cell ${cls} ${isActive}" data-heatmap-date="${d}" title="${d}: ${open} rooms open — click to check this date">
-            <div style="color:var(--white-muted);font-size:0.65rem;">${d.slice(5)}</div>
-            <div style="font-weight:700;color:${open === 0 ? '#fda4af' : '#6ee7b7'};margin-top:2px;">${open} free</div>
-          </button>
-        `);
-      }
-      heatmapEl.innerHTML = `
-        <div class="heatmap-strip-title">Next 21 Days Availability Snapshot (Click any date to select)</div>
-        <div class="heatmap-cells">${cells.join('')}</div>
-      `;
-      heatmapEl.querySelectorAll('[data-heatmap-date]').forEach(cell => {
-        cell.addEventListener('click', () => {
-          const picked = cell.dataset.heatmapDate;
-          if (!picked) return;
-          ciEl.value = picked;
-          coEl.value = addDaysIso(picked, 1);
-          coEl.min = addDaysIso(picked, 1);
-          load();
+        // 21-day binary availability strip (no room counts exposed)
+        const baseBookable = Number(data.totalBookableRooms ?? data.hotel.roomCount);
+        const mapByDate = new Map((data.heatmap || []).map(h => [h.date, h]));
+        const cells = [];
+        for (let i = 0; i < 21; i++) {
+          const d = addDaysIso(todayIso(), i);
+          const info = mapByDate.get(d);
+          const open = info ? info.availableCount : baseBookable;
+          const isAvail = open > 0;
+          const cls = isAvail ? '' : 'full';
+          const isActive = d === data.checkInDate ? 'active' : '';
+          cells.push(`
+            <button type="button" class="heatmap-cell ${cls} ${isActive}" data-heatmap-date="${d}" title="${d}: ${isAvail ? 'Available' : 'Sold Out'} — click to check this date">
+              <div style="color:var(--white-muted);font-size:0.65rem;">${d.slice(5)}</div>
+              <div style="font-weight:700;color:${isAvail ? '#6ee7b7' : '#fda4af'};margin-top:2px;">${isAvail ? 'Avail' : 'Sold Out'}</div>
+            </button>
+          `);
+        }
+        heatmapEl.innerHTML = `
+          <div class="heatmap-strip-title">Next 21 Days Availability (Click any date to select)</div>
+          <div class="heatmap-cells">${cells.join('')}</div>
+        `;
+        heatmapEl.querySelectorAll('[data-heatmap-date]').forEach(cell => {
+          cell.addEventListener('click', () => {
+            const picked = cell.dataset.heatmapDate;
+            if (!picked) return;
+            ciEl.value = picked;
+            coEl.value = addDaysIso(picked, 1);
+            coEl.min = addDaysIso(picked, 1);
+            load();
+          });
         });
-      });
+      };
+      setTimeout(renderSecondaryPanels, 0);
     }
 
     async function load() {
-      const ci = ciEl.value || todayIso();
-      if (coEl.value <= ci) coEl.value = addDaysIso(ci, 1);
+      const minCi = todayIso();
+      ciEl.min = minCi;
+      ciEl.max = addDaysIso(minCi, 540);
+      if (!ciEl.value || ciEl.value < minCi) ciEl.value = minCi;
+      const ci = ciEl.value;
+      if (!coEl.value || coEl.value <= ci) coEl.value = addDaysIso(ci, 1);
       coEl.min = addDaysIso(ci, 1);
+      coEl.max = addDaysIso(ci, 60);
       const co = coEl.value;
+      renderBranchLateNightNotice();
       const grid = document.getElementById('availTierGrid');
+      const stayMs = Date.parse(`${co}T12:00:00Z`) - Date.parse(`${ci}T12:00:00Z`);
+      const nights = Number.isFinite(stayMs) ? Math.round(stayMs / 86_400_000) : 0;
+      if (!nights || nights < 1 || nights > 60) {
+        grid.innerHTML = `<div class="ilo-alert error" role="alert">Online reservations support 1 to 60 nights. Please choose up to 60 nights or call reception directly.</div>`;
+        return;
+      }
 
       try {
         const res = await fetch(`/api/hotels/${encodeURIComponent(slug)}/availability?checkIn=${encodeURIComponent(ci)}&checkOut=${encodeURIComponent(co)}`);
         const data = await res.json();
         if (!res.ok || !data?.ok) throw new Error(data?.error || 'Failed to load availability');
 
+        if (data.businessDayInfo) {
+          syncServerClockFromApi(data.businessDayInfo);
+          if (applyBranchRolloverIfNeeded()) {
+            load();
+            return;
+          }
+        }
         lastAvailabilityData = data;
         window.__LATEST_BRANCH_AVAIL = data;
         window.dispatchEvent(new CustomEvent('ilongostan:branch-availability-loaded', { detail: data }));
@@ -1108,6 +2145,17 @@
     ciEl.addEventListener('change', load);
     coEl.addEventListener('change', load);
     window.addEventListener('ilongostan:booking-updated', load);
+    const scheduleBranchCutoffTimer = () => {
+      const tId = setTimeout(() => {
+        if (applyBranchRolloverIfNeeded()) load();
+        scheduleBranchCutoffTimer();
+      }, msUntilNextCutoffEat());
+      if (typeof tId?.unref === 'function') tId.unref();
+    };
+    scheduleBranchCutoffTimer();
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible' && applyBranchRolloverIfNeeded()) load();
+    });
     load();
   }
 
@@ -1118,5 +2166,28 @@
     window.addEventListener('ilongostan:profile-changed', () => initNavbarGuestPill(false));
     initHomeAvailability();
     initBranchAvailabilityWidget();
+
+    // Resume checkout cleanly if Google Sign-In fell back to redirect
+    const pendingRaw = (() => {
+      try {
+        return window.sessionStorage?.getItem(PENDING_CHECKOUT_STORAGE_KEY) || '';
+      } catch {
+        return '';
+      }
+    })();
+    if (pendingRaw && window.ILONGOSTAN_FIREBASE_GUEST_CONFIG) {
+      try { window.sessionStorage?.removeItem(PENDING_CHECKOUT_STORAGE_KEY); } catch {}
+      Promise.resolve().then(async () => {
+        try {
+          const pendingOpts = JSON.parse(pendingRaw);
+          const { auth, authMod } = await getFirebaseBookingClient();
+          const redirCred = await authMod.getRedirectResult(auth);
+          if (redirCred?.user) {
+            await completeBookingFirebaseAuth(redirCred, authMod);
+            openBookingModal({ ...pendingOpts, skipAccountGate: true, justSignedInWithGmail: true });
+          }
+        } catch {}
+      });
+    }
   });
 })();

@@ -30,6 +30,6 @@ npm test
 - **Dodoma 24/7 Reception**: +255 744 306 626
 - **Mbeya 24/7 Reception**: +255 767 306 626
 - **Dar es Salaam 24/7 Reception**: +255 759 306 656
-- **Email**: ilongo1@yahoo.com
+- **Email**: ilongostanhotels@gmail.com
 
 © 2026 ILONGOSTAN LODGE. All rights reserved.

@@ -5,25 +5,26 @@ compatibility_date = "2026-10-01"
 compatibility_flags = ["nodejs_compat"]
 workers_dev = true
 
+routes = [
+  { pattern = "ilongostan.com", custom_domain = true },
+  { pattern = "www.ilongostan.com", custom_domain = true }
+]
+
 [assets]
 directory = "./public"
 binding = "ASSETS"
 html_handling = "auto-trailing-slash"
-run_worker_first = ["/", "/index.html", "/dodoma", "/dodoma.html", "/mbeya", "/mbeya.html", "/dar", "/dar.html", "/portal", "/portal.html", "/my-bookings", "/dar-es-salaam", "/api/*", "/webhooks/*", "/media/*", "/robots.txt", "/sitemap.xml"]
+run_worker_first = ["/", "/index.html", "/dodoma", "/dodoma.html", "/mbeya", "/mbeya.html", "/dar", "/dar.html", "/portal", "/portal.html", "/privacy", "/privacy.html", "/my-bookings", "/dar-es-salaam", "/api/*", "/webhooks/*", "/media/*", "/robots.txt", "/sitemap.xml"]
 
 [vars]
 PMS_GATEWAY_URL = "https://ilongostan-hotel-gateway.leonardmalaysian.workers.dev"
-STAFF_ALERT_EMAIL = "ilongo1@yahoo.com"
-BOOKING_FROM_EMAIL = "bookings@ilongostanlodge.com"
+STAFF_ALERT_EMAIL = "ilongostanhotels@gmail.com"
+BOOKING_FROM_EMAIL = "bookings@ilongostan.com"
+BOOKING_FROM_NAME = "ILONGOSTAN"
+GMAIL_SENDER_EMAIL = "leonardtrade1@gmail.com"
 FIREBASE_GUEST_PROJECT_ID = "ilongostan-lodge-guests-tz"
-SITE_ORIGIN = "https://ilongostan-lodge-web.ilongostanlodge.workers.dev"
-CANONICAL_DOMAIN = ""
-
-# Cloudflare Registrar .com Custom Domains (populated automatically by `npm run domain:attach -- <yourdomain.com>`):
-# routes = [
-#   { pattern = "ilongostanlodge.com", custom_domain = true },
-#   { pattern = "www.ilongostanlodge.com", custom_domain = true }
-# ]
+SITE_ORIGIN = "https://ilongostan.com"
+CANONICAL_DOMAIN = "ilongostan.com"
 
 [[d1_databases]]
 binding = "DB"
@@ -51,8 +52,11 @@ crons = ["*/5 * * * *"]
 # Optional Cloudflare Email Service binding (attach custom .com domain first):
 # [[send_email]]
 # name = "EMAIL_SENDER"
-# destination_address = "ilongo1@yahoo.com"
+# destination_address = "ilongostanhotels@gmail.com"
 
 # Secrets (set via `npx wrangler secret put <KEY>` — NEVER commit):
 # - WEBSITE_BRIDGE_SECRET (shared 256-bit HMAC secret with ilongostan-hotel-gateway)
-# - RESEND_API_KEY (optional external transactional email API key if PMS doesn't email guests)
+# - GMAIL_CLIENT_ID / GMAIL_CLIENT_SECRET / GMAIL_REFRESH_TOKEN (zero-cost 500/day Gmail REST API on leonardtrade1@gmail.com)
+# - GMAIL_APPS_SCRIPT_URL / GMAIL_APPS_SCRIPT_SECRET (zero-expiry 100/day Apps Script fallback on leonardtrade1@gmail.com)
+# - BREVO_API_KEY (optional 300/day custom-domain email relay)
+# - RESEND_API_KEY (optional 100/day custom-domain transactional email API key)

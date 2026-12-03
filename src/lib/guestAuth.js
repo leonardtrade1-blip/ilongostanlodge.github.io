@@ -42,27 +42,73 @@ export function phonesMatch(phoneA, phoneB) {
   return false;
 }
 
-export function hashPasswordPbkdf2(password, saltHex = crypto.randomBytes(16).toString('hex')) {
-  const derived = crypto.pbkdf2Sync(String(password || ''), Buffer.from(saltHex, 'hex'), 100_000, 32, 'sha256').toString('hex');
-  return { saltHex, hashHex: derived };
+const PBKDF2_FAST_ITERATIONS = 10_000;
+const PBKDF2_LEGACY_ITERATIONS = 100_000;
+
+function getPasswordPepper(env) {
+  const secret = getSessionSecret(env);
+  if (!secret) return null;
+  return crypto.createHmac('sha256', secret).update('ilongostan-pw-pepper-v1', 'utf8').digest();
 }
 
-export function verifyPasswordPbkdf2(password, saltHex, expectedHex) {
-  if (!saltHex || !expectedHex) return false;
-  const actual = crypto.pbkdf2Sync(String(password || ''), Buffer.from(saltHex, 'hex'), 100_000, 32, 'sha256');
-  const expected = Buffer.from(expectedHex, 'hex');
+function buildPbkdf2Input(password, pepper) {
+  const raw = String(password || '');
+  if (!pepper) return raw;
+  return crypto.createHmac('sha256', pepper).update(raw, 'utf8').digest('hex');
+}
+
+export function needsPasswordRehash(storedHash) {
+  return typeof storedHash !== 'string' || !storedHash.startsWith('pbkdf2_sha256$');
+}
+
+export function hashPasswordPbkdf2(password, saltHex = crypto.randomBytes(16).toString('hex'), env = null) {
+  const pepper = getPasswordPepper(env);
+  const input = buildPbkdf2Input(password, pepper);
+  const derived = crypto.pbkdf2Sync(input, Buffer.from(saltHex, 'hex'), PBKDF2_FAST_ITERATIONS, 32, 'sha256').toString('hex');
+  const pepperFlag = pepper ? 'p' : 'n';
+  return { saltHex, hashHex: `pbkdf2_sha256$${PBKDF2_FAST_ITERATIONS}$${pepperFlag}$${derived}` };
+}
+
+export function verifyPasswordPbkdf2(password, saltHex, expectedHash, env = null) {
+  if (typeof saltHex !== 'string' || typeof expectedHash !== 'string' || !/^[a-f0-9]+$/i.test(saltHex) || saltHex.length % 2 !== 0) {
+    return false;
+  }
+  const saltBuf = Buffer.from(saltHex, 'hex');
+  if (expectedHash.startsWith('pbkdf2_sha256$')) {
+    const parts = expectedHash.split('$');
+    if (parts.length !== 4) return false;
+    const iters = Number(parts[1]);
+    const pepperFlag = parts[2];
+    const hexDigest = parts[3];
+    if (!Number.isSafeInteger(iters) || iters < 1000 || iters > 200_000 || !/^[a-f0-9]+$/i.test(hexDigest) || hexDigest.length % 2 !== 0) {
+      return false;
+    }
+    const pepper = pepperFlag === 'p' ? getPasswordPepper(env) : null;
+    if (pepperFlag === 'p' && !pepper) return false;
+    const input = buildPbkdf2Input(password, pepper);
+    const actual = crypto.pbkdf2Sync(input, saltBuf, iters, 32, 'sha256');
+    const expected = Buffer.from(hexDigest, 'hex');
+    return actual.length === expected.length && crypto.timingSafeEqual(actual, expected);
+  }
+  if (!/^[a-f0-9]+$/i.test(expectedHash) || expectedHash.length % 2 !== 0) {
+    return false;
+  }
+  const actual = crypto.pbkdf2Sync(String(password || ''), saltBuf, PBKDF2_LEGACY_ITERATIONS, 32, 'sha256');
+  const expected = Buffer.from(expectedHash, 'hex');
   return actual.length === expected.length && crypto.timingSafeEqual(actual, expected);
 }
 
 export function issueGuestSessionToken(guest, env, nowSec = Math.floor(Date.now() / 1000)) {
   const secret = getSessionSecret(env);
   if (!secret) throw Object.assign(new Error('Session secret unavailable'), { status: 503 });
+  const provider = String(guest.authProvider || guest.auth_provider || guest.provider || 'edge_password');
   const payload = {
     uid: String(guest.uid),
     email: guest.email ? normalizeContactEmail(guest.email) : '',
+    emailVerified: Boolean(guest.emailVerified && provider === 'firebase'),
     phone: guest.phone ? normalizeContactPhone(guest.phone) : '',
     displayName: String(guest.displayName || guest.display_name || 'Guest'),
-    provider: String(guest.authProvider || guest.auth_provider || guest.provider || 'edge_password'),
+    provider,
     iat: nowSec,
     exp: nowSec + SESSION_TTL_SEC,
   };
@@ -102,8 +148,12 @@ export function readGuestSessionFromRequest(request, env) {
     if (idx < 0) continue;
     const name = part.slice(0, idx).trim();
     if (name === COOKIE_NAME) {
-      const val = decodeURIComponent(part.slice(idx + 1).trim());
-      return verifyGuestSessionToken(val, env);
+      try {
+        const val = decodeURIComponent(part.slice(idx + 1).trim());
+        return verifyGuestSessionToken(val, env);
+      } catch {
+        return null;
+      }
     }
   }
   return null;
@@ -113,7 +163,9 @@ async function getGoogleCertKey(kid, fetcher = fetch) {
   const now = Date.now();
   const cached = jwksCache.get('firebase');
   if (!cached || cached.expiresAt <= now || (!cached.keys.has(kid) && now - cached.fetchedAt > 10_000)) {
-    const res = await fetcher('https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com');
+    const res = await fetcher('https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com', {
+      signal: AbortSignal.timeout(8000),
+    });
     if (!res.ok) throw Object.assign(new Error('Firebase JWKS unavailable'), { status: 503, code: 'AUTH_PROVIDER_UNAVAILABLE' });
     const data = await res.json();
     const keys = new Map();

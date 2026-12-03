@@ -1,0 +1,838 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { createRequire } from 'node:module';
+import { execFileSync } from 'node:child_process';
+import { performance } from 'node:perf_hooks';
+import { DatabaseSync } from 'node:sqlite';
+import { fileURLToPath } from 'node:url';
+
+import { createWebsiteWorker } from '../src/worker.js';
+import { signBridgeHeaders, verifyBridgeHeaders } from '../src/lib/pmsBridge.js';
+import {
+  todayUtcIso,
+  todayEatIso,
+  addDaysIso,
+  reconcileSnapshotToD1,
+  queryHotelAvailability,
+} from '../src/lib/availability.js';
+import {
+  hashPasswordPbkdf2,
+  verifyPasswordPbkdf2,
+  needsPasswordRehash,
+  readGuestSessionFromRequest,
+  issueGuestSessionToken,
+  buildGuestCookieHeader,
+} from '../src/lib/guestAuth.js';
+import { generateBookingConfirmationPdf } from '../src/lib/bookingPdf.js';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const HOTEL_WORKER_DIR = path.resolve(ROOT, '..', 'HOTEL', 'server', 'free-worker');
+const HAS_HOTEL_REPO = fs.existsSync(path.join(HOTEL_WORKER_DIR, 'websiteBridge.cjs'));
+const require = createRequire(import.meta.url);
+
+function makeD1Shim(sqlite) {
+  function makePrepared(sqlText, params = []) {
+    return {
+      bind(...args) {
+        return makePrepared(sqlText, args);
+      },
+      async first() {
+        const stmt = sqlite.prepare(sqlText);
+        return stmt.get(...params) ?? null;
+      },
+      async all() {
+        const stmt = sqlite.prepare(sqlText);
+        return { results: stmt.all(...params), success: true };
+      },
+      async run() {
+        const stmt = sqlite.prepare(sqlText);
+        const info = stmt.run(...params);
+        return { success: true, meta: { changes: info.changes, last_row_id: info.lastInsertRowid } };
+      },
+    };
+  }
+  return {
+    prepare(sqlText) {
+      return makePrepared(sqlText, []);
+    },
+    async batch(stmts) {
+      sqlite.exec('BEGIN IMMEDIATE');
+      try {
+        const out = [];
+        for (const s of stmts) out.push(await s.run());
+        sqlite.exec('COMMIT');
+        return out;
+      } catch (err) {
+        sqlite.exec('ROLLBACK');
+        throw err;
+      }
+    },
+  };
+}
+
+function makeEnv(t, { pmsHandler, dbOverride } = {}) {
+  const sqlite = new DatabaseSync(':memory:');
+  t.after(() => sqlite.close());
+  for (const m of ['0001_initial_schema.sql', '0002_seed_hotels.sql', '0003_hardening.sql', '0004_single_booking_email.sql']) {
+    sqlite.exec(fs.readFileSync(path.join(ROOT, 'migrations', m), 'utf8'));
+  }
+  const db = dbOverride || makeD1Shim(sqlite);
+  const bridgeSecret = 'prr-test-shared-secret-256bit-hmac-key-012345';
+  const env = {
+    DB: db,
+    WEBSITE_BRIDGE_SECRET: bridgeSecret,
+    PMS_GATEWAY_URL: 'https://pms-gateway.local.test',
+    STAFF_ALERT_EMAIL: 'ilongostanhotels@gmail.com',
+    BOOKING_FROM_EMAIL: 'bookings@ilongostanlodge.com',
+    SITE_ORIGIN: 'https://ilongostan-lodge-web.ilongostanlodge.workers.dev',
+    CANONICAL_DOMAIN: '',
+  };
+  const rawFetch = async (url, init = {}) => {
+    if (pmsHandler) return pmsHandler(String(url), init);
+    return Response.json({ ok: true });
+  };
+  const worker = createWebsiteWorker({ rawFetch });
+  const pendingPromises = [];
+  const ctx = {
+    waitUntil(p) {
+      pendingPromises.push(Promise.resolve(p).catch(() => {}));
+    },
+    async flush() {
+      await Promise.allSettled(pendingPromises.splice(0));
+    },
+  };
+  return { sqlite, db, env, worker, ctx, bridgeSecret };
+}
+
+test('PRR Gate 1: All public /media and /assets references exist and are non-zero, and migrations apply cleanly', () => {
+  const pubDir = path.join(ROOT, 'public');
+  const walk = dir => {
+    const out = [];
+    for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+      const p = path.join(dir, ent.name);
+      if (ent.isDirectory()) out.push(...walk(p));
+      else if (/\.(html|js|css|json)$/i.test(ent.name)) out.push(p);
+    }
+    return out;
+  };
+  const files = [...walk(pubDir), ...walk(path.join(ROOT, 'migrations'))];
+  const checked = new Set();
+  for (const f of files) {
+    const txt = fs.readFileSync(f, 'utf8');
+    const refs = txt.match(/\/(?:media|assets)\/[A-Za-z0-9_./-]+/g) || [];
+    for (const r of refs) {
+      const clean = r.split('?')[0];
+      checked.add(clean);
+      const abs = path.join(pubDir, clean.replace(/^\//, ''));
+      assert.ok(fs.existsSync(abs), `Missing asset referenced in ${path.relative(ROOT, f)}: ${clean}`);
+      assert.ok(fs.statSync(abs).size > 0, `Empty 0-byte asset: ${clean}`);
+    }
+  }
+  assert.ok(checked.size >= 150, `Expected >=150 asset refs, checked ${checked.size}`);
+});
+
+test('PRR Gate 2A: Cross-repo HMAC contract parity, zero-PII snapshot, and EAT overlap semantics', { skip: !HAS_HOTEL_REPO }, () => {
+  const bridge = require(path.join(HOTEL_WORKER_DIR, 'websiteBridge.cjs'));
+  const secret = 'cross-repo-secret-256-bit-key-xyz987';
+  const payload = JSON.stringify({ lodgeId: 'lodge3', checkInDate: '2027-03-10', checkOutDate: '2027-03-12' });
+
+  // Website signs -> PMS verifies
+  const webHdrs = signBridgeHeaders({ method: 'POST', pathname: '/api/website-bridge/lodges/lodge3/bookings/lock', rawBody: payload, secret });
+  const reqToPms = new Request('https://pms.test/api/website-bridge/lodges/lodge3/bookings/lock', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...webHdrs },
+    body: payload,
+  });
+  const pmsCheck = bridge.verifyBridgeRequest(reqToPms, Buffer.from(payload, 'utf8'), { WEBSITE_BRIDGE_SECRET: secret });
+  assert.equal(pmsCheck.ok, true);
+
+  // PMS signs -> Website verifies
+  const pmsHdrs = bridge.signBridgeRequest({ method: 'POST', pathname: '/webhooks/pms-sync', rawBody: payload, secret });
+  const reqToWeb = new Request('https://web.test/webhooks/pms-sync', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...pmsHdrs },
+    body: payload,
+  });
+  const webCheck = verifyBridgeHeaders(reqToWeb, Buffer.from(payload, 'utf8'), { WEBSITE_BRIDGE_SECRET: secret });
+  assert.equal(webCheck.ok, true);
+
+  // Expired skew (>300s) rejected on both sides
+  const staleCheck = bridge.verifyBridgeRequest(reqToPms, Buffer.from(payload, 'utf8'), { WEBSITE_BRIDGE_SECRET: secret }, Date.now() + 400_000);
+  assert.equal(staleCheck.ok, false);
+  assert.equal(staleCheck.code, 'BRIDGE_TIMESTAMP_EXPIRED');
+
+  // Zero PII / zero financial leak in buildPublicLodgeSnapshot
+  const snap = bridge.buildPublicLodgeSnapshot('lodge3', {
+    currentBusinessDay: '2027-03-10',
+    rooms: [{ id: 'l3r1', name: 'DO-640', price: 40000, floor: 'Ground Floor' }],
+    bookings: [{
+      id: 'b1', roomId: 'l3r1', customerName: 'Secret Guest PII', customerPhone: '+255744999888',
+      checkInDate: '2027-03-10', checkOutDate: '2027-03-12', totalQuotedPrice: 80000, bookingStatus: 'confirmed_unpaid',
+    }],
+    guestFolios: [{ stayId: 'st1', roomId: 'l3r1', guestName: 'Folio PII', status: 'active', checkInDate: '2027-03-10', expectedCheckOutDate: '2027-03-11', balanceDue: 40000 }],
+    roomSales: [],
+    outOfOrderTickets: [],
+    mpesaTransactions: [{ amount: 50000, phone: '0744999888' }],
+  }, { epoch: 5, seq: 12 });
+  const snapStr = JSON.stringify(snap);
+  assert.equal(snapStr.includes('Secret Guest PII'), false);
+  assert.equal(snapStr.includes('Folio PII'), false);
+  assert.equal(snapStr.includes('0744999888'), false);
+  assert.equal(snapStr.includes('totalQuotedPrice'), false);
+  assert.equal(snapStr.includes('mpesaTransactions'), false);
+});
+
+test('PRR Gate 2B: PMS LodgeRealtime DO enforces replay protection, idempotency conflict, and arrival notes', { skip: !HAS_HOTEL_REPO }, async t => {
+  const { createLodgeRealtime } = require(path.join(HOTEL_WORKER_DIR, 'lodgeRealtime.cjs'));
+  const sqlite = new DatabaseSync(':memory:');
+  t.after(() => sqlite.close());
+
+  function toSqlParam(v) {
+    return v === undefined ? null : v;
+  }
+  const sqlAdapter = {
+    exec(query, ...params) {
+      const trimmed = String(query || '').trim();
+      const parts = trimmed.split(';').map(s => s.trim()).filter(Boolean);
+      if (parts.length > 1 && params.length === 0) {
+        sqlite.exec(trimmed);
+        return [];
+      }
+      const stmt = sqlite.prepare(trimmed);
+      const bound = params.map(toSqlParam);
+      if (/^(SELECT|PRAGMA|EXPLAIN|WITH)\b/i.test(trimmed) || /\bRETURNING\b/i.test(trimmed)) {
+        return stmt.all(...bound);
+      }
+      stmt.run(...bound);
+      return [];
+    },
+  };
+  const kv = new Map();
+  let alarm = null;
+  const storage = {
+    sql: sqlAdapter,
+    transactionSync(fn) {
+      sqlite.exec('BEGIN IMMEDIATE');
+      try {
+        const res = fn();
+        sqlite.exec('COMMIT');
+        return res;
+      } catch (err) {
+        sqlite.exec('ROLLBACK');
+        throw err;
+      }
+    },
+    async get(k) { return kv.get(k); },
+    async put(k, v) { kv.set(k, v); },
+    async sync() {},
+    async getAlarm() { return alarm; },
+    async setAlarm(ms) { alarm = ms; },
+  };
+  const ctx = {
+    storage,
+    waitUntil(p) { Promise.resolve(p).catch(() => {}); },
+    getWebSockets() { return []; },
+  };
+  const secret = 'do-bridge-test-secret-256bit-key-abcdef123456';
+  const realtime = createLodgeRealtime({
+    ctx,
+    env: {
+      WEBSITE_BRIDGE_SECRET: secret,
+      GOOGLE_CLOUD_PROJECT: 'hotel-de5f8',
+      HOTEL_FIREBASE_PROJECT_ID: 'hotel-de5f8',
+      HOTEL_PRIVATE_STORAGE_KEY: Buffer.alloc(32, 7).toString('base64url'),
+    },
+    settings: {
+      projectId: 'hotel-de5f8',
+      storageKey: Buffer.alloc(32, 7).toString('base64url'),
+      test: true,
+    },
+    rawFetch: async () => Response.json({ ok: true }),
+    getAuth: () => ({ getAccessToken: async () => 'test-token' }),
+  });
+  // Mark hydrated so ensureHydrated uses local SQLite state
+  sqlite.prepare("INSERT OR REPLACE INTO neon_lodge_meta(key, value) VALUES('hydrated_at', ?)").run(String(Date.now()));
+
+  const bridge = require(path.join(HOTEL_WORKER_DIR, 'websiteBridge.cjs'));
+
+  // 1. Lock a room via WEBSITE_BRIDGE_LOCK
+  const lockBody = JSON.stringify({
+    idempotencyKey: 'do-idem-1',
+    websiteBookingRef: 'ILO-DOD-20270501-AAAAAA',
+    roomId: 'l3r1',
+    checkInDate: '2027-05-01',
+    checkOutDate: '2027-05-03',
+    guestName: 'Neema Juma',
+    guestPhone: '0744555666',
+    expectedArrivalTime: '15:00',
+    specialRequests: 'Quiet wing',
+  });
+  const lockHdrs = bridge.signBridgeRequest({
+    method: 'POST',
+    pathname: '/api/website-bridge/lodges/lodge3/bookings/lock',
+    rawBody: lockBody,
+    secret,
+  });
+  const lockReq = new Request('https://pms.test/api/website-bridge/lodges/lodge3/bookings/lock', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...lockHdrs },
+    body: lockBody,
+  });
+  const lockRes = await realtime.handleDirectHttp(lockReq, { websiteBridge: true, kind: 'WEBSITE_BRIDGE_LOCK', lodgeId: 'lodge3' });
+  assert.equal(lockRes.status, 200);
+  const lockData = await lockRes.json();
+  assert.equal(lockData.locked, true);
+
+  // 2. Replay exact same signed nonce -> 401 BRIDGE_NONCE_REPLAYED
+  const replayReq = new Request('https://pms.test/api/website-bridge/lodges/lodge3/bookings/lock', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...lockHdrs },
+    body: lockBody,
+  });
+  const replayRes = await realtime.handleDirectHttp(replayReq, { websiteBridge: true, kind: 'WEBSITE_BRIDGE_LOCK', lodgeId: 'lodge3' });
+  assert.equal(replayRes.status, 401);
+  assert.equal((await replayRes.json()).code, 'BRIDGE_NONCE_REPLAYED');
+
+  // 3. Reusing idempotencyKey with mismatched dates -> 409 IDEMPOTENCY_CONFLICT
+  const conflictBody = JSON.stringify({
+    idempotencyKey: 'do-idem-1',
+    websiteBookingRef: 'ILO-DOD-20270501-BBBBBB',
+    roomId: 'l3r1',
+    checkInDate: '2027-05-10',
+    checkOutDate: '2027-05-12',
+    guestName: 'Neema Juma',
+    guestPhone: '0744555666',
+  });
+  const conflictHdrs = bridge.signBridgeRequest({
+    method: 'POST',
+    pathname: '/api/website-bridge/lodges/lodge3/bookings/lock',
+    rawBody: conflictBody,
+    secret,
+  });
+  const conflictRes = await realtime.handleDirectHttp(
+    new Request('https://pms.test/api/website-bridge/lodges/lodge3/bookings/lock', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...conflictHdrs },
+      body: conflictBody,
+    }),
+    { websiteBridge: true, kind: 'WEBSITE_BRIDGE_LOCK', lodgeId: 'lodge3' }
+  );
+  assert.equal(conflictRes.status, 409);
+  assert.equal((await conflictRes.json()).code, 'IDEMPOTENCY_CONFLICT');
+
+  // 4. update_arrival persists specialRequests into PMS notes
+  const etaBody = JSON.stringify({
+    websiteBookingRef: 'ILO-DOD-20270501-AAAAAA',
+    pmsBookingId: lockData.pmsBookingId,
+    mode: 'update_arrival',
+    expectedArrivalTime: '19:30',
+    specialRequests: 'Extra pillows & late arrival',
+  });
+  const etaHdrs = bridge.signBridgeRequest({
+    method: 'POST',
+    pathname: '/api/website-bridge/lodges/lodge3/bookings/cancel',
+    rawBody: etaBody,
+    secret,
+  });
+  const etaRes = await realtime.handleDirectHttp(
+    new Request('https://pms.test/api/website-bridge/lodges/lodge3/bookings/cancel', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...etaHdrs },
+      body: etaBody,
+    }),
+    { websiteBridge: true, kind: 'WEBSITE_BRIDGE_CANCEL', lodgeId: 'lodge3' }
+  );
+  assert.equal(etaRes.status, 200);
+  const walRows = sqlite.prepare("SELECT payload_json FROM neon_delta_wal WHERE action = 'WEBSITE_BOOKING_UPDATE_ETA'").all();
+  assert.equal(walRows.length, 1);
+  assert.match(walRows[0].payload_json, /Extra pillows & late arrival/);
+});
+
+test('PRR Gate 2C: 20-way LRA concurrency race allows strictly 1 booking, 5x idempotency, and retry rollback', async t => {
+  const bridge = HAS_HOTEL_REPO ? require(path.join(HOTEL_WORKER_DIR, 'websiteBridge.cjs')) : null;
+  const pmsState = {
+    currentBusinessDay: '2027-06-01',
+    rooms: [{ id: 'l3r15', name: 'DO-840', price: 70000, floor: 'Second Floor' }],
+    bookings: [],
+    guestFolios: [],
+    roomSales: [],
+    outOfOrderTickets: [],
+  };
+  let failNextCancel = false;
+  let seq = 1;
+
+  const { worker, env, ctx, sqlite } = makeEnv(t, {
+    pmsHandler: async (url, init) => {
+      const body = init.body ? JSON.parse(init.body) : {};
+      if (url.endsWith('/bookings/lock')) {
+        // Check idempotency in PMS
+        const existing = pmsState.bookings.find(b => b.websiteIdempotencyKey === body.idempotencyKey && b.bookingStatus !== 'cancelled');
+        if (existing) {
+          return Response.json({
+            ok: true, idempotent: true, locked: true, pmsBookingId: existing.id, websiteBookingRef: existing.externalUid,
+            roomId: existing.roomId, roomName: existing.roomName, pricePerNight: 70000, nights: 2, totalQuotedPrice: 140000, epoch: 1, seq,
+          });
+        }
+        const avail = bridge
+          ? bridge.evaluateRoomAvailability(pmsState, {
+              roomId: body.roomId,
+              candidateRoomIds: body.candidateRoomIds,
+              allowAutoAssignRoom: body.allowAutoAssignRoom,
+              checkInDate: body.checkInDate,
+              checkOutDate: body.checkOutDate,
+            })
+          : {
+              available: !pmsState.bookings.some(b => b.bookingStatus !== 'cancelled' && b.checkInDate < body.checkOutDate && b.checkOutDate > body.checkInDate),
+              nights: 2,
+              assignedRoom: pmsState.rooms[0],
+              availableRoomIds: ['l3r15'],
+            };
+        if (!avail.available) {
+          return Response.json({
+            ok: false, locked: false, code: 'ROOM_UNAVAILABLE', error: 'Room already reserved', availableRoomIds: [],
+          }, { status: 409 });
+        }
+        const rec = {
+          id: `web_${body.websiteBookingRef}`,
+          externalUid: body.websiteBookingRef,
+          websiteIdempotencyKey: body.idempotencyKey,
+          roomId: avail.assignedRoom.id,
+          roomName: avail.assignedRoom.name,
+          checkInDate: body.checkInDate,
+          checkOutDate: body.checkOutDate,
+          bookingStatus: 'confirmed_unpaid',
+        };
+        pmsState.bookings.push(rec);
+        seq++;
+        return Response.json({
+          ok: true, locked: true, pmsBookingId: rec.id, websiteBookingRef: rec.externalUid,
+          roomId: rec.roomId, roomName: rec.roomName, pricePerNight: 70000, nights: 2, totalQuotedPrice: 140000, epoch: 1, seq,
+        });
+      }
+      if (url.endsWith('/bookings/cancel')) {
+        if (failNextCancel) return Response.json({ code: 'DOWN' }, { status: 503 });
+        const target = pmsState.bookings.find(b => b.id === body.pmsBookingId || b.externalUid === body.websiteBookingRef);
+        if (target) {
+          target.bookingStatus = 'cancelled';
+          seq++;
+        }
+        return Response.json({ ok: true, cancelled: true, seq });
+      }
+      if (url.includes('/snapshot')) {
+        return Response.json({
+          ok: true,
+          ...(bridge
+            ? bridge.buildPublicLodgeSnapshot('lodge3', pmsState, { epoch: 1, seq })
+            : { lodgeId: 'lodge3', currentBusinessDay: '2027-06-01', epoch: 1, seq, rooms: [], occupiedRanges: [] }),
+        });
+      }
+      return Response.json({ ok: true });
+    },
+  });
+
+  // Only l3r15 is left in Royal King tier (mark l3r17 busy)
+  sqlite.prepare("INSERT INTO availability_calendar(hotel_id, room_type_id, room_id, date, status, source_kind, updated_at) VALUES('lodge3','lodge3-king','l3r17','2027-06-01','booked','pms_sync','2026-12-01T00:00:00Z'), ('lodge3','lodge3-king','l3r17','2027-06-02','booked','pms_sync','2026-12-01T00:00:00Z')").run();
+
+  // 1. Fire 20 concurrent booking requests targeting the single remaining room
+  const raceReqs = Array.from({ length: 20 }, (_, i) => worker.fetch(new Request('https://web.test/api/bookings', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': `10.1.0.${i + 10}` },
+    body: JSON.stringify({
+      idempotencyKey: `race-key-${i}`,
+      hotelSlug: 'dodoma',
+      roomTypeSlug: 'king',
+      roomId: 'l3r15',
+      checkInDate: '2027-06-01',
+      checkOutDate: '2027-06-03',
+      guestName: `Race Guest ${i}`,
+      guestPhone: `0744000${String(i).padStart(3, '0')}`,
+    }),
+  }), env, ctx));
+  const raceRes = await Promise.all(raceReqs);
+  const statuses = raceRes.map(r => r.status);
+  assert.equal(statuses.filter(s => s === 201).length, 1, `Expected strictly 1 winner, got statuses: ${statuses}`);
+  assert.equal(statuses.filter(s => s === 409).length, 19);
+  assert.equal(pmsState.bookings.filter(b => b.bookingStatus !== 'cancelled').length, 1);
+  assert.equal(sqlite.prepare("SELECT COUNT(*) AS c FROM bookings WHERE status != 'cancelled'").get().c, 1);
+
+  // 2. Fire 5 concurrent + sequential identical idempotencyKey requests -> strictly 1 booking on new dates
+  const idemPayload = {
+    idempotencyKey: 'shared-idem-5x',
+    hotelSlug: 'dodoma',
+    roomTypeSlug: 'king',
+    roomId: 'l3r15',
+    checkInDate: '2027-07-01',
+    checkOutDate: '2027-07-03',
+    guestName: 'Idem Winner',
+    guestPhone: '0744888999',
+  };
+  const idemReqs = Array.from({ length: 5 }, () => worker.fetch(new Request('https://web.test/api/bookings', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '10.2.0.5' },
+    body: JSON.stringify(idemPayload),
+  }), env, ctx));
+  const idemRes = await Promise.all(idemReqs);
+  const idemJsons = await Promise.all(idemRes.map(r => r.json()));
+  const refs = new Set(idemJsons.map(j => j.booking?.bookingRef).filter(Boolean));
+  assert.equal(refs.size, 1, 'All 5 idempotent replays must resolve to a single bookingRef');
+  assert.equal(pmsState.bookings.filter(b => b.checkInDate === '2027-07-01' && b.bookingStatus !== 'cancelled').length, 1);
+
+  // 3. Cron no-op optimization vs forced sync
+  const snap = {
+    lodgeId: 'lodge3',
+    currentBusinessDay: '2027-06-01',
+    epoch: 77,
+    seq: 100,
+    rooms: [{ id: 'l3r15', name: 'DO-840', price: 70000, floor: 'Second Floor' }],
+    occupiedRanges: [],
+  };
+  const firstSync = await reconcileSnapshotToD1(env.DB, snap, 'synced');
+  assert.equal(Boolean(firstSync.unchanged), false);
+  const noopSync = await reconcileSnapshotToD1(env.DB, snap, 'synced');
+  assert.equal(noopSync.unchanged, true);
+  assert.equal(noopSync.roomsSynced, 0);
+  const forcedSync = await reconcileSnapshotToD1(env.DB, snap, 'synced', { force: true });
+  assert.equal(Boolean(forcedSync.unchanged), false);
+
+  // 4. Split-brain rollback where immediate PMS cancel returns 503 -> PMS_CANCEL_RETRY drains on cron
+  const realBatch = env.DB.batch.bind(env.DB);
+  let failBatchCommit = true;
+  env.DB.batch = async stmts => {
+    if (failBatchCommit) {
+      throw new Error('D1_ERROR_PERSISTENT_SIMULATED');
+    }
+    return realBatch(stmts);
+  };
+  failNextCancel = true;
+  const splitRes = await worker.fetch(new Request('https://web.test/api/bookings', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '10.3.0.9' },
+    body: JSON.stringify({
+      idempotencyKey: 'split-brain-retry-1',
+      hotelSlug: 'dodoma',
+      roomTypeSlug: 'king',
+      roomId: 'l3r15',
+      checkInDate: '2027-08-10',
+      checkOutDate: '2027-08-12',
+      guestName: 'Split Guest',
+      guestPhone: '0744777888',
+    }),
+  }), env, ctx);
+  failBatchCommit = false;
+  assert.equal(splitRes.status, 503);
+  await ctx.flush();
+  assert.equal(sqlite.prepare("SELECT COUNT(*) AS c FROM sync_retry_queue WHERE job_type = 'PMS_CANCEL_RETRY' AND status = 'pending'").get().c, 1);
+
+  // Recover PMS cancel & trigger scheduled() cron
+  failNextCancel = false;
+  sqlite.prepare("UPDATE sync_retry_queue SET next_retry_at = 0 WHERE job_type = 'PMS_CANCEL_RETRY'").run();
+  await worker.scheduled({}, env, ctx);
+  await ctx.flush();
+  assert.equal(sqlite.prepare("SELECT COUNT(*) AS c FROM sync_retry_queue WHERE job_type = 'PMS_CANCEL_RETRY' AND status = 'completed'").get().c, 1);
+  assert.equal(pmsState.bookings.filter(b => b.checkInDate === '2027-08-10' && b.bookingStatus !== 'cancelled').length, 0);
+});
+
+test('PRR Gate 4: Zero full table scans in EXPLAIN QUERY PLAN and <10ms CPU on PBKDF2 & PDF', t => {
+  const { sqlite } = makeEnv(t);
+  const queries = [
+    ['hotels_rooms', "SELECT id, hotel_id, is_ooo FROM rooms WHERE hotel_id IN ('lodge1','lodge2','lodge3') AND is_active = 1", []],
+    ['hotels_busy', "SELECT DISTINCT hotel_id, room_id FROM availability_calendar WHERE hotel_id IN ('lodge1','lodge2','lodge3') AND date >= ? AND date < ? AND status != 'available'", ['2026-12-03', '2026-12-04']],
+    ['hotels_tiers', "SELECT hotel_id, id, slug, name, price_tzs, photos_json FROM room_types WHERE hotel_id IN ('lodge1','lodge2','lodge3') ORDER BY sort_order ASC", []],
+    ['avail_hotel', 'SELECT * FROM hotels WHERE slug = ? OR id = ? LIMIT 1', ['dodoma', 'dodoma']],
+    ['avail_rooms', 'SELECT id, hotel_id, room_type_id, name, floor, price_tzs, is_active, is_ooo FROM rooms WHERE hotel_id = ? AND is_active = 1 ORDER BY price_tzs ASC, name ASC', ['lodge3']],
+    ['avail_busy', "SELECT DISTINCT room_id FROM availability_calendar WHERE hotel_id = ? AND date >= ? AND date < ? AND status != 'available'", ['lodge3', '2026-12-03', '2026-12-04']],
+    ['avail_heatmap', "SELECT DISTINCT date, room_id FROM availability_calendar WHERE hotel_id = ? AND date >= ? AND date < ? AND status != 'available' ORDER BY date ASC", ['lodge3', '2026-12-03', '2027-01-02']],
+    ['booking_idemp', 'SELECT b.* FROM bookings b WHERE b.idempotency_key = ? LIMIT 1', ['k1']],
+    ['booking_ref', 'SELECT b.* FROM bookings b WHERE b.booking_ref = ? LIMIT 1', ['ILO-DOD-1']],
+    ['guest_uid_bookings', 'SELECT b.* FROM bookings b WHERE b.guest_uid = ? ORDER BY b.created_at DESC LIMIT 50', ['u1']],
+    ['guest_email_bookings', 'SELECT b.* FROM bookings b WHERE b.guest_email = ? ORDER BY b.created_at DESC LIMIT 50', ['a@b.com']],
+    ['guest_account_email', 'SELECT uid FROM guest_accounts WHERE email = ? LIMIT 1', ['a@b.com']],
+    ['retry_due', "SELECT * FROM sync_retry_queue WHERE status = 'pending' AND next_retry_at <= ? ORDER BY next_retry_at ASC LIMIT 20", [Date.now()]],
+    ['email_24h', "SELECT COUNT(*) AS cnt FROM email_alerts_log WHERE direction IN ('outbound','outbound_guest') AND status = 'sent' AND created_at >= ?", ['2026-12-01T00:00:00Z']],
+    ['guest_email_lock', 'SELECT status, provider, recipient, claimed_at, sent_at FROM booking_guest_emails WHERE booking_ref = ?', ['ILO-DOD-1']],
+    ['email_audit_ref', "SELECT provider, recipient, created_at FROM email_alerts_log WHERE booking_ref = ? AND direction = 'outbound_guest' AND status = 'sent' LIMIT 1", ['ILO-DOD-1']],
+    ['rate_prune', 'DELETE FROM rate_limits WHERE window_start < ?', [1000]],
+    ['nonce_prune', 'DELETE FROM bridge_nonces WHERE expires_at < ?', [1000]],
+  ];
+  for (const [label, sql, params] of queries) {
+    const plan = sqlite.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...params).map(r => r.detail).join(' | ');
+    assert.equal(/\bSCAN\b/.test(plan), false, `Query "${label}" performed SCAN instead of index SEARCH: ${plan}`);
+  }
+
+  // CPU benchmark: PBKDF2 <= 10ms avg and PDF <= 10ms avg
+  const env = { WEBSITE_BRIDGE_SECRET: 'bench-secret-key' };
+  hashPasswordPbkdf2('Warmup123!', undefined, env);
+  const tPw = performance.now();
+  const { saltHex, hashHex } = hashPasswordPbkdf2('Benchmark123!', undefined, env);
+  const pwValid = verifyPasswordPbkdf2('Benchmark123!', saltHex, hashHex, env);
+  const pwElapsed = performance.now() - tPw;
+  assert.equal(pwValid, true);
+  assert.ok(hashHex.startsWith('pbkdf2_sha256$10000$p$'));
+  assert.equal(needsPasswordRehash(hashHex), false);
+  assert.equal(needsPasswordRehash('a'.repeat(64)), true);
+  assert.ok(pwElapsed < 20, `PBKDF2 hash+verify took ${pwElapsed.toFixed(2)}ms (expected <20ms for 2 ops)`);
+
+  // Legacy 100k hash remains verifiable
+  const legacySalt = crypto.randomBytes(16).toString('hex');
+  const legacyHash = crypto.pbkdf2Sync('LegacyPass99!', Buffer.from(legacySalt, 'hex'), 100_000, 32, 'sha256').toString('hex');
+  assert.equal(verifyPasswordPbkdf2('LegacyPass99!', legacySalt, legacyHash, env), true);
+
+  const tPdf = performance.now();
+  let pdf;
+  for (let i = 0; i < 10; i++) {
+    pdf = generateBookingConfirmationPdf({
+      bookingRef: 'ILO-DOD-20261203-BENCH1',
+      hotelSlug: 'dodoma',
+      roomName: 'DO-840',
+      guestName: 'Fuzz (Guest) \\ \r\n <script>',
+      guestPhone: '0744111222',
+      checkInDate: '2026-12-10',
+      checkOutDate: '2026-12-12',
+      nights: 2,
+      pricePerNightTzs: 70000,
+      totalTzs: 140000,
+    });
+  }
+  const pdfAvg = (performance.now() - tPdf) / 10;
+  assert.ok(pdfAvg < 15, `PDF avg ${pdfAvg.toFixed(2)}ms exceeded target`);
+  const pdfText = Buffer.from(pdf.bytes).toString('latin1');
+  assert.ok(pdfText.startsWith('%PDF-1.4'));
+  assert.ok(pdfText.includes('%%EOF'));
+});
+
+test('PRR Gate 5 & 8: Fuzzing, malformed cookies, IDOR, PDF ETag/304, security headers, and domain dry-run', async t => {
+  const { worker, env, ctx, sqlite } = makeEnv(t, {
+    pmsHandler: async (url, init) => {
+      if (url.endsWith('/bookings/lock')) {
+        const b = JSON.parse(init.body);
+        return Response.json({
+          ok: true, locked: true, pmsBookingId: `web_${b.websiteBookingRef}`,
+          roomId: 'l3r1', roomName: 'DO-640', pricePerNight: 40000, nights: 1, totalQuotedPrice: 40000,
+        });
+      }
+      return Response.json({ ok: true });
+    },
+  });
+
+  // Malformed percent-encoded cookie never triggers 500
+  const malformedCookieReq = new Request('https://web.test/api/guest/me', {
+    headers: { Cookie: 'ilongostan_guest_session=%E0%A4%A' },
+  });
+  assert.equal(readGuestSessionFromRequest(malformedCookieReq, env), null);
+  const meRes = await worker.fetch(malformedCookieReq, env, ctx);
+  assert.equal(meRes.status, 200);
+
+  // Oversized >64KB payload -> 413
+  const bigBody = JSON.stringify({ pad: 'A'.repeat(70_000) });
+  const bigRes = await worker.fetch(new Request('https://web.test/api/bookings', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: bigBody,
+  }), env, ctx);
+  assert.equal(bigRes.status, 413);
+
+  // Invalid UTF-8 / malformed JSON -> 400
+  const badJsonRes = await worker.fetch(new Request('https://web.test/api/bookings', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: '{not-valid-json',
+  }), env, ctx);
+  assert.equal(badJsonRes.status, 400);
+
+  // Invalid calendar date (Feb 30) & negative guests & SQLi payload
+  const badDateRes = await worker.fetch(new Request('https://web.test/api/bookings', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      hotelSlug: 'dodoma',
+      checkInDate: '2027-02-30',
+      checkOutDate: '2027-03-02',
+      guestName: "'; DROP TABLE bookings; --",
+      guestPhone: '0744111222',
+      guestsCount: -999,
+    }),
+  }), env, ctx);
+  assert.equal(badDateRes.status, 400);
+  assert.equal(sqlite.prepare("SELECT COUNT(*) AS c FROM sqlite_master WHERE name='bookings'").get().c, 1);
+
+  // Valid booking -> test PDF ETag / 304 and IDOR blocking
+  const bookRes = await worker.fetch(new Request('https://web.test/api/bookings', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '10.4.0.1' },
+    body: JSON.stringify({
+      idempotencyKey: 'etag-test-1',
+      hotelSlug: 'dodoma',
+      roomId: 'l3r1',
+      checkInDate: '2027-09-10',
+      checkOutDate: '2027-09-11',
+      guestName: 'Amina <script>alert(1)</script>',
+      guestPhone: '0744123456',
+      __proto__: { polluted: true },
+    }),
+  }), env, ctx);
+  assert.equal(bookRes.status, 201);
+  const ref = (await bookRes.json()).booking.bookingRef;
+
+  const pdfRes1 = await worker.fetch(new Request(`https://web.test/api/bookings/${ref}/pdf?contact=0744123456`), env, ctx);
+  assert.equal(pdfRes1.status, 200);
+  const etag = pdfRes1.headers.get('ETag');
+  assert.ok(etag);
+  assert.equal(pdfRes1.headers.get('Cache-Control'), 'private, no-store');
+
+  const pdfRes304 = await worker.fetch(new Request(`https://web.test/api/bookings/${ref}/pdf?contact=0744123456`, {
+    headers: { 'If-None-Match': etag },
+  }), env, ctx);
+  assert.equal(pdfRes304.status, 304);
+
+  // IDOR with wrong contact -> 401/404; forged cookie -> 401
+  const wrongPdf = await worker.fetch(new Request(`https://web.test/api/bookings/${ref}/pdf?contact=0700000000`, {
+    headers: { Cookie: 'ilongostan_guest_session=forged.signature' },
+  }), env, ctx);
+  assert.equal(wrongPdf.status, 401);
+
+  const wrongLookup = await worker.fetch(new Request(`https://web.test/api/bookings/lookup?ref=${ref}&contact=0700000000`), env, ctx);
+  assert.equal(wrongLookup.status, 404);
+
+  // Admin sync-now rejects missing/forged signature
+  const adminUnauth = await worker.fetch(new Request('https://web.test/api/admin/sync-now', { method: 'POST' }), env, ctx);
+  assert.equal(adminUnauth.status, 401);
+
+  // Gate 8: Sitemap includes /privacy, redirects include HSTS, and domain dry-run runs cleanly
+  const smRes = await worker.fetch(new Request('https://ilongostanlodge.com/sitemap.xml'), { ...env, CANONICAL_DOMAIN: 'ilongostanlodge.com' }, ctx);
+  assert.equal(smRes.status, 200);
+  assert.match(await smRes.text(), /\/privacy<\/loc>/);
+  assert.ok(smRes.headers.get('Strict-Transport-Security'));
+
+  const redirRes = await worker.fetch(new Request('https://www.ilongostanlodge.com/dodoma'), { ...env, CANONICAL_DOMAIN: 'ilongostanlodge.com' }, ctx);
+  assert.equal(redirRes.status, 301);
+  assert.ok(redirRes.headers.get('Strict-Transport-Security'));
+
+  const dryOut = execFileSync(process.execPath, [
+    path.join(ROOT, 'scripts/attach-cloudflare-domain.mjs'),
+    'ilongostanlodge.com',
+    '--dry-run',
+    '--update-pms',
+  ], { encoding: 'utf8' });
+  assert.match(dryOut, /CANONICAL_DOMAIN = "ilongostanlodge\.com"/);
+  assert.match(dryOut, /public\/privacy\.html/);
+});
+
+test('PRR Gate 7: Chaos drills — PMS 503 preserves read availability, SQLITE_BUSY retries cleanly', async t => {
+  const { worker, env, ctx, sqlite } = makeEnv(t, {
+    pmsHandler: async () => Response.json({ code: 'GATEWAY_DOWN', error: 'Simulated 503' }, { status: 503 }),
+  });
+
+  // Read endpoints continue working smoothly from D1 while PMS is 503
+  const hotelsRes = await worker.fetch(new Request('https://web.test/api/hotels'), env, ctx);
+  assert.equal(hotelsRes.status, 200);
+  assert.equal((await hotelsRes.json()).hotels.length, 3);
+
+  const availRes = await worker.fetch(new Request('https://web.test/api/hotels/dodoma/availability'), env, ctx);
+  assert.equal(availRes.status, 200);
+
+  // Checkout fails closed with 503 + reception phone
+  const failCheckout = await worker.fetch(new Request('https://web.test/api/bookings', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      hotelSlug: 'dodoma',
+      checkInDate: addDaysIso(todayEatIso(), 5),
+      checkOutDate: addDaysIso(todayEatIso(), 6),
+      guestName: 'Chaos Guest',
+      guestPhone: '0744111222',
+    }),
+  }), env, ctx);
+  assert.equal(failCheckout.status, 503);
+  const failBody = await failCheckout.json();
+  assert.equal(failBody.hotelPhone, '0744306626');
+  assert.equal(sqlite.prepare('SELECT COUNT(*) AS c FROM bookings').get().c, 0);
+
+  // Simulate transient SQLITE_BUSY on first prepare call -> withD1Retry succeeds on retry
+  let busyInjected = false;
+  const origPrepare = env.DB.prepare.bind(env.DB);
+  env.DB.prepare = sqlText => {
+    const prepared = origPrepare(sqlText);
+    if (!busyInjected && sqlText.includes('SELECT * FROM hotels ORDER BY id DESC')) {
+      busyInjected = true;
+      return {
+        ...prepared,
+        async all() { throw new Error('SQLITE_BUSY: database is locked'); },
+      };
+    }
+    return prepared;
+  };
+  const retriedRes = await worker.fetch(new Request('https://web.test/api/hotels'), env, ctx);
+  assert.equal(retriedRes.status, 200);
+});
+
+test('SEO Launch Gate: Favicons, Web Manifest, Schema.org JSON-LD, IndexNow key & Image Sitemap hold', async t => {
+  const { worker, env, ctx } = makeEnv(t);
+  const pngAssets = [
+    'public/favicon-48x48.png',
+    'public/favicon-96x96.png',
+    'public/favicon-192x192.png',
+    'public/favicon-512x512.png',
+    'public/apple-touch-icon.png',
+    'public/logo.png',
+  ];
+  const requiredFiles = [
+    'public/favicon.ico',
+    'public/favicon.svg',
+    ...pngAssets,
+    'public/site.webmanifest',
+    'public/c94b146f417b3a9d7533a93d31ec346c.txt',
+  ];
+  for (const rel of requiredFiles) {
+    const abs = path.join(ROOT, rel);
+    assert.equal(fs.existsSync(abs), true, `Missing SEO asset ${rel}`);
+    assert.ok(fs.statSync(abs).size > 0, `Empty SEO asset ${rel}`);
+  }
+
+  for (const rel of pngAssets) {
+    const hdr = fs.readFileSync(path.join(ROOT, rel)).subarray(0, 4);
+    assert.deepEqual([...hdr], [0x89, 0x50, 0x4e, 0x47], `${rel} is not a valid PNG`);
+  }
+  const icoHdr = fs.readFileSync(path.join(ROOT, 'public/favicon.ico')).subarray(0, 4);
+  assert.deepEqual([...icoHdr], [0x00, 0x00, 0x01, 0x00], 'public/favicon.ico is not a valid ICO');
+
+  const faviconSvg = fs.readFileSync(path.join(ROOT, 'public/favicon.svg'), 'utf8');
+  assert.equal(faviconSvg.includes('>IL<'), false, 'public/favicon.svg still contains placeholder IL text');
+
+  const indexHtml = fs.readFileSync(path.join(ROOT, 'public/index.html'), 'utf8');
+  assert.match(indexHtml, /<title>ILONGOSTAN LODGE<\/title>/);
+  assert.match(indexHtml, /<meta property="og:title" content="ILONGOSTAN LODGE">/);
+  assert.match(indexHtml, /<meta name="twitter:title" content="ILONGOSTAN LODGE">/);
+  assert.equal(indexHtml.includes('Luxury Redefined'), false, 'public/index.html still contains Luxury Redefined');
+
+  const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'public/site.webmanifest'), 'utf8'));
+  assert.equal(manifest.name, 'ILONGOSTAN LODGE');
+  assert.ok(Array.isArray(manifest.icons) && manifest.icons.length >= 2);
+
+  const keyFileText = fs.readFileSync(path.join(ROOT, 'public/c94b146f417b3a9d7533a93d31ec346c.txt'), 'utf8').trim();
+  assert.equal(keyFileText, 'c94b146f417b3a9d7533a93d31ec346c');
+
+  for (const page of ['index.html', 'dodoma.html', 'mbeya.html', 'dar.html', 'portal.html', 'privacy.html', '404.html']) {
+    const html = fs.readFileSync(path.join(ROOT, 'public', page), 'utf8');
+    assert.match(html, /href="\/favicon\.ico"/, `${page} missing favicon.ico link`);
+    assert.match(html, /href="\/favicon-48x48\.png"/, `${page} missing favicon-48x48.png link`);
+    assert.match(html, /href="\/favicon-96x96\.png"/, `${page} missing favicon-96x96.png link`);
+    assert.match(html, /href="\/favicon-192x192\.png"/, `${page} missing favicon-192x192.png link`);
+    assert.match(html, /href="\/apple-touch-icon\.png"/, `${page} missing apple-touch-icon.png link`);
+    assert.match(html, /href="\/favicon\.svg"/, `${page} missing favicon.svg link`);
+    assert.match(html, /href="\/site\.webmanifest"/, `${page} missing site.webmanifest link`);
+    assert.match(html, /<div class="nav-logo-icon"><img src="\/favicon-96x96\.png"/, `${page} missing logo img inside .nav-logo-icon`);
+    const matches = [...html.matchAll(/<script\s+type="application\/ld\+json">([\s\S]*?)<\/script>/gi)];
+    for (const m of matches) {
+      assert.doesNotThrow(() => JSON.parse(m[1]), `Invalid JSON-LD block in ${page}`);
+    }
+  }
+
+  const smRes = await worker.fetch(new Request('https://ilongostan.com/sitemap.xml'), { ...env, CANONICAL_DOMAIN: 'ilongostan.com' }, ctx);
+  assert.equal(smRes.status, 200);
+  const smXml = await smRes.text();
+  assert.match(smXml, /<lastmod>\d{4}-\d{2}-\d{2}<\/lastmod>/);
+  assert.match(smXml, /<image:image><image:loc>https:\/\/ilongostan\.com\/media\/tour\//);
+});

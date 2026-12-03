@@ -2,21 +2,68 @@
    ILONGOSTAN LODGE — Core UI, Multi-Branch Room Explorer & Concierge
    ======================================== */
 
+const MEDIA_VER = 'hd2';
+const withMediaVer = src => (src && src.startsWith('/media/') && !src.includes('?') ? `${src}?v=${MEDIA_VER}` : src);
+
 document.addEventListener('DOMContentLoaded', () => {
+  initDynamicYears();
   initNavbar();
   initBackToTop();
   initScrollReveal();
-  initParallax();
-  initParticles();
   initMediaExperience();
   initSmoothScroll();
+  initAboutExploreChooser();
   initCounterAnimation();
   initRoomExplorer();
   initFaqAccordion();
-  initWhatsAppConcierge();
+  initInteractiveDelegation();
   initResponsiveUI();
+  loadDisplayFonts();
   dismissPreloader();
+  const deferIdle = () => {
+    initParticles();
+    initWhatsAppConcierge();
+  };
+  if ('requestIdleCallback' in window) {
+    window.requestIdleCallback(deferIdle, { timeout: 1200 });
+  } else {
+    setTimeout(deferIdle, 700);
+  }
 });
+
+function initDynamicYears() {
+  const currentYear = new Date().getFullYear();
+  document.querySelectorAll('[data-since-year]').forEach(el => {
+    const startYear = Number(el.getAttribute('data-since-year'));
+    if (!Number.isFinite(startYear) || startYear <= 1900) return;
+    const years = Math.max(1, currentYear - startYear);
+    el.textContent = String(years);
+    if (el.hasAttribute('data-count')) {
+      el.setAttribute('data-count', String(years));
+    }
+  });
+  document.querySelectorAll('[data-current-year]').forEach(el => {
+    el.textContent = String(currentYear);
+  });
+}
+
+function loadDisplayFonts() {
+  if (document.querySelector('link[data-ilo-fonts]')) return;
+  let injected = false;
+  const inject = () => {
+    if (injected || document.querySelector('link[data-ilo-fonts]')) return;
+    injected = true;
+    const link = document.createElement('link');
+    link.rel = 'stylesheet';
+    link.dataset.iloFonts = '1';
+    link.href = 'https://fonts.googleapis.com/css2?family=Cinzel:wght@600;700&family=Playfair+Display:wght@600;700&display=optional';
+    document.head.appendChild(link);
+  };
+  ['pointerdown', 'keydown', 'scroll'].forEach(evt => {
+    window.addEventListener(evt, inject, { once: true, passive: true });
+  });
+  window.addEventListener('load', () => setTimeout(inject, 3000), { once: true });
+}
 
 function dismissPreloader() {
   const preloader = document.getElementById('preloader');
@@ -76,14 +123,24 @@ function initMediaExperience() {
     }
   });
 
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      closeLightbox();
+      return;
+    }
+    if (e.key === 'Enter' || e.key === ' ') {
+      const trigger = e.target.closest?.('[data-full-view], [data-lightbox]');
+      if (trigger) {
+        e.preventDefault();
+        trigger.click();
+      }
+    }
+  });
+
   lightbox.addEventListener('click', (e) => {
     if (e.target === lightbox || e.target.classList.contains('lightbox-close')) {
       closeLightbox();
     }
-  });
-
-  document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') closeLightbox();
   });
 }
 
@@ -371,7 +428,7 @@ function initRoomExplorer() {
       };
       heroImage.onload = show;
       heroImage.onerror = show;
-      heroImage.src = targetSrc;
+      heroImage.src = withMediaVer(targetSrc);
       if (heroImage.complete && heroImage.naturalWidth > 0) {
         show();
       } else {
@@ -384,16 +441,13 @@ function initRoomExplorer() {
     if (activeThumb) activeThumb.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'center' });
   }
 
-  function updateDisplay(roomKey) {
+  function updateDisplay(roomKey, immediate = false) {
     const data = roomData[roomKey];
     if (!data) return;
     activeKey = roomKey;
 
     const displayArea = document.querySelector('.explorer-content');
-    displayArea.style.opacity = '0';
-    displayArea.style.transform = 'translateY(12px)';
-
-    setTimeout(() => {
+    const applyRender = () => {
       title.textContent = data.title;
       desc.textContent = data.desc;
       categoryBadge.textContent = data.category;
@@ -418,12 +472,13 @@ function initRoomExplorer() {
 
       const videoContainer = document.getElementById('explorerVideoContainer');
       if (data.ytId && videoContainer) {
-        const posterImg = data.images[0] || '';
+        const posterRaw = withMediaVer(data.images[0] || '');
         videoContainer.classList.remove('playing');
         videoContainer.innerHTML = `
           <div class="yt-responsive-wrap">
-            <div class="video-overlay" onclick="playYoutube('explorerVideoContainer', '${data.ytId}')" style="background-image: url('${posterImg}');">
-              <div class="play-icon-custom">▶</div>
+            <div class="video-overlay" role="button" tabindex="0" aria-label="Play suite video walkthrough" data-yt-play="explorerVideoContainer:${data.ytId}">
+              ${posterRaw ? `<img class="video-poster-img" src="${posterRaw}" loading="lazy" decoding="async" alt="">` : ''}
+              <div class="play-icon-custom" aria-hidden="true">▶</div>
             </div>
             <div class="yt-player-container"></div>
           </div>
@@ -435,11 +490,17 @@ function initRoomExplorer() {
 
       thumbStrip.innerHTML = '';
       data.images.forEach((imgSrc, idx) => {
-        const thumb = document.createElement('div');
+        const thumb = document.createElement('button');
+        thumb.type = 'button';
         thumb.className = 'thumb-item' + (idx === 0 ? ' active' : '');
+        thumb.setAttribute('aria-label', `${data.title} - Photo ${idx + 1}`);
         const img = document.createElement('img');
-        img.src = imgSrc.replace(/\.webp$/, '-thumb.webp');
-        img.onerror = () => { if (img.src !== imgSrc) img.src = imgSrc; };
+        const fullHd = withMediaVer(imgSrc);
+        const thumbHd = withMediaVer(imgSrc.replace(/\.webp$/, '-thumb.webp'));
+        img.src = thumbHd;
+        img.loading = 'lazy';
+        img.decoding = 'async';
+        img.onerror = () => { if (img.src !== fullHd) img.src = fullHd; };
         img.alt = `${data.title} - Photo ${idx + 1}`;
         thumb.appendChild(img);
         thumb.addEventListener('click', () => navigateTo(idx));
@@ -447,7 +508,7 @@ function initRoomExplorer() {
       });
 
       if (data.images.length > 0) {
-        heroImage.src = data.images[0];
+        heroImage.src = withMediaVer(data.images[0]);
         heroImage.style.opacity = '1';
         heroCounter.textContent = `1 / ${data.images.length}`;
       }
@@ -455,7 +516,15 @@ function initRoomExplorer() {
       refreshBookButtonLabel();
       displayArea.style.opacity = '1';
       displayArea.style.transform = 'translateY(0)';
-    }, 220);
+    };
+
+    if (immediate) {
+      applyRender();
+      return;
+    }
+    displayArea.style.opacity = '0';
+    displayArea.style.transform = 'translateY(12px)';
+    setTimeout(applyRender, 220);
   }
 
   function refreshBookButtonLabel() {
@@ -465,8 +534,8 @@ function initRoomExplorer() {
     const data = roomData[activeKey];
     if (tier) {
       bookRoomBtn.textContent = tier.availableCount > 0
-        ? `Book ${data?.title || tier.name} (${tier.availableCount} Open) →`
-        : `${data?.title || tier.name} — Fully Booked for Dates`;
+        ? `Book ${data?.title || tier.name} →`
+        : `${data?.title || tier.name} — Sold Out for Dates`;
       bookRoomBtn.disabled = tier.availableCount <= 0;
       bookRoomBtn.style.opacity = tier.availableCount <= 0 ? '0.5' : '';
     } else {
@@ -498,12 +567,16 @@ function initRoomExplorer() {
       e.preventDefault();
       const liveAvail = window.__LATEST_BRANCH_AVAIL;
       const tier = liveAvail?.tiers?.find(t => t.slug === activeKey);
+      if (tier && tier.availableCount <= 0) return;
       const chosenRoom = tier?.availableRooms?.[0];
       const data = roomData[activeKey];
       const ci = document.getElementById('availCheckIn')?.value || window.IlongostanBooking.todayIso();
       const co = document.getElementById('availCheckOut')?.value || window.IlongostanBooking.addDaysIso(ci, 1);
       const msDiff = Date.parse(`${co}T12:00:00Z`) - Date.parse(`${ci}T12:00:00Z`);
       const nights = Number.isFinite(msDiff) && msDiff > 0 ? Math.max(1, Math.round(msDiff / 86400000)) : 1;
+      const urlParams = new URLSearchParams(window.location.search);
+      const prefill = window.IlongostanPass?.getGuestPrefill?.();
+      const guestsCount = Math.max(1, Math.min(4, Math.round(Number(urlParams.get('guests') || prefill?.defaultGuests || 2) || 2)));
 
       window.IlongostanBooking.openBookingModal({
         hotelSlug: branchSlug,
@@ -518,6 +591,7 @@ function initRoomExplorer() {
         checkInDate: ci,
         checkOutDate: co,
         nights,
+        guestsCount,
         pricePerNightTzs: chosenRoom?.priceTzs || data?.priceTzs || 40000,
       });
     });
@@ -543,7 +617,25 @@ function initRoomExplorer() {
     });
   });
 
-  updateDisplay(activeKey);
+  let explorerHydrated = false;
+  const hydrateExplorer = () => {
+    if (explorerHydrated) return;
+    explorerHydrated = true;
+    updateDisplay(activeKey, true);
+  };
+  ['click', 'pointerdown', 'keydown', 'focusin'].forEach(evt => {
+    explorerContainer.addEventListener(evt, hydrateExplorer, { capture: true, once: true, passive: true });
+  });
+  if ('IntersectionObserver' in window) {
+    const expObs = new IntersectionObserver(entries => {
+      if (entries.some(e => e.isIntersecting)) {
+        hydrateExplorer();
+        expObs.disconnect();
+      }
+    }, { rootMargin: '500px 0px' });
+    expObs.observe(explorerContainer);
+  }
+  window.addEventListener('load', () => setTimeout(hydrateExplorer, 3200), { once: true });
 }
 
 function initFaqAccordion() {
@@ -557,6 +649,37 @@ function initFaqAccordion() {
   });
 }
 
+function initInteractiveDelegation() {
+  const triggerAction = (target) => {
+    const mapBtn = target.closest?.('[data-switch-map]');
+    if (mapBtn) {
+      switchMap(mapBtn.getAttribute('data-switch-map'));
+      return true;
+    }
+    const ytBtn = target.closest?.('[data-yt-play]');
+    if (ytBtn) {
+      const spec = ytBtn.getAttribute('data-yt-play') || '';
+      const sep = spec.indexOf(':');
+      if (sep > 0) {
+        playYoutube(spec.slice(0, sep), spec.slice(sep + 1));
+        return true;
+      }
+    }
+    return false;
+  };
+  document.addEventListener('click', e => {
+    triggerAction(e.target);
+  });
+  document.addEventListener('keydown', e => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      if (e.target.closest?.('[data-switch-map], [data-yt-play]')) {
+        e.preventDefault();
+        triggerAction(e.target);
+      }
+    }
+  });
+}
+
 function initWhatsAppConcierge() {
   if (document.querySelector('.wa-concierge-fab')) return;
   const branchSlug = document.getElementById('liveBranchAvailability')?.dataset?.hotelSlug || '';
@@ -565,16 +688,40 @@ function initWhatsAppConcierge() {
     mbeya: { phone: '255767306626', label: 'Mbeya Reception' },
     dar: { phone: '255759306656', label: 'Dar es Salaam Reception' },
   };
-  const cfg = map[branchSlug] || { phone: '255744306626', label: '24/7 Concierge' };
+  const cfg = map[branchSlug] || { phone: '255744306626', label: 'Reception' };
   const text = encodeURIComponent(`Hello ${cfg.label} at Ilongostan Lodge, I would like assistance with my reservation.`);
   const a = document.createElement('a');
   a.className = 'wa-concierge-fab';
   a.href = `https://wa.me/${cfg.phone}?text=${text}`;
   a.target = '_blank';
   a.rel = 'noopener';
-  a.setAttribute('aria-label', 'Chat with 24/7 WhatsApp Reception');
-  a.innerHTML = `<span>💬</span><span>WhatsApp ${cfg.label}</span>`;
+  a.setAttribute('aria-label', 'Chat on WhatsApp');
+  a.title = 'WhatsApp';
+  a.innerHTML = `<svg aria-hidden="true" viewBox="0 0 32 32" fill="currentColor"><path d="M19.11 17.205c-.372 0-1.088 1.39-1.518 1.39a.63.63 0 0 1-.315-.1c-.802-.402-1.504-.817-2.163-1.447-.545-.516-1.146-1.29-1.46-1.963a.426.426 0 0 1-.073-.215c0-.33.99-.945.99-1.49 0-.143-.73-2.09-.832-2.335-.143-.372-.214-.487-.6-.487-.187 0-.36-.043-.53-.043-.302 0-.53.115-.746.315-.688.645-1.032 1.318-1.06 2.264v.114c-.015.99.472 1.977 1.017 2.78 1.23 1.82 2.506 3.41 4.554 4.34.616.287 2.035.888 2.722.888.817 0 2.15-.515 2.478-1.318.13-.33.244-.73.244-1.088 0-.058 0-.144-.03-.215-.1-.172-2.434-1.39-2.678-1.39zm-2.908 7.593c-1.747 0-3.48-.53-4.942-1.49L7.793 24.41l1.132-3.337a8.955 8.955 0 0 1-1.72-5.272c0-4.955 4.04-8.995 8.997-8.995S25.2 10.845 25.2 15.8c0 4.958-4.04 8.998-8.998 8.998zm0-19.798c-5.96 0-10.8 4.842-10.8 10.8 0 1.964.53 3.898 1.546 5.574L5 27.176l5.974-1.92a10.807 10.807 0 0 0 16.03-9.455c0-5.958-4.842-10.8-10.802-10.8z"/></svg>`;
   document.body.appendChild(a);
+
+  const footer = document.querySelector('footer');
+  let rafPending = false;
+  const syncVisibility = () => {
+    rafPending = false;
+    const docEl = document.documentElement;
+    const scrollH = Math.max(docEl.scrollHeight || 0, document.body.scrollHeight || 0);
+    const viewH = window.innerHeight || docEl.clientHeight || 800;
+    const scrollY = window.scrollY || window.pageYOffset || 0;
+    const scrollable = scrollH > viewH + 40;
+    const nearBottom = (scrollY + viewH) >= (scrollH - 220);
+    const footerVisible = footer ? footer.getBoundingClientRect().top < (viewH - 40) : false;
+    const show = !scrollable || (scrollY > 80 && (nearBottom || footerVisible));
+    a.classList.toggle('is-visible', show);
+  };
+  const scheduleSync = () => {
+    if (rafPending) return;
+    rafPending = true;
+    requestAnimationFrame(syncVisibility);
+  };
+  window.addEventListener('scroll', scheduleSync, { passive: true });
+  window.addEventListener('resize', scheduleSync, { passive: true });
+  syncVisibility();
 }
 
 function switchMap(branch) {
@@ -602,17 +749,7 @@ function switchMap(branch) {
 window.switchMap = switchMap;
 
 function initResponsiveUI() {
-  const detectUI = () => {
-    if (window.innerWidth > window.innerHeight) {
-      document.body.classList.add('landscape');
-      document.body.classList.remove('portrait');
-    } else {
-      document.body.classList.add('portrait');
-      document.body.classList.remove('landscape');
-    }
-  };
-  window.addEventListener('resize', detectUI);
-  detectUI();
+  // Handled cleanly via CSS media queries without triggering full-body class relayout
 }
 
 function initNavbar() {
@@ -660,10 +797,10 @@ function initBackToTop() {
   const btn = document.getElementById('backToTop');
   if (!btn) return;
   const syncVisibility = () => {
-    btn.classList.toggle('visible', window.scrollY > 400);
+    const show = window.scrollY > 400;
+    btn.classList.toggle('visible', show);
   };
   window.addEventListener('scroll', syncVisibility, { passive: true });
-  syncVisibility();
   btn.addEventListener('click', () => {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   });
@@ -686,23 +823,12 @@ function initScrollReveal() {
   revealElements.forEach(el => observer.observe(el));
 }
 
-function initParallax() {
-  const parallaxElements = document.querySelectorAll('[data-parallax]');
-  if (!parallaxElements.length) return;
-  window.addEventListener('scroll', () => {
-    const scrolled = window.pageYOffset;
-    parallaxElements.forEach(el => {
-      const speed = parseFloat(el.dataset.parallax) || 0.3;
-      el.style.transform = `translateY(${scrolled * speed}px)`;
-    });
-  });
-}
-
 function initParticles() {
   const container = document.querySelector('.hero-particles');
   if (!container) return;
+  if (window.matchMedia?.('(max-width: 768px)').matches || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
   const fragment = document.createDocumentFragment();
-  for (let i = 0; i < 15; i++) {
+  for (let i = 0; i < 12; i++) {
     const p = document.createElement('div');
     p.className = 'particle';
     p.style.left = Math.random() * 100 + '%';
@@ -718,6 +844,7 @@ function initSmoothScroll() {
   document.querySelectorAll('a[href^="#"]').forEach(anchor => {
     anchor.addEventListener('click', function (e) {
       const href = this.getAttribute('href');
+      if (href === '#quick-book') return;
       if (href && href.startsWith('#') && href.length > 1) {
         e.preventDefault();
         const target = document.querySelector(href);
@@ -729,32 +856,41 @@ function initSmoothScroll() {
   });
 }
 
+function initAboutExploreChooser() {
+  const btn = document.getElementById('aboutExploreBtn');
+  const menu = document.getElementById('aboutExploreMenu');
+  if (!btn || !menu) return;
+
+  const setOpen = open => {
+    menu.hidden = !open;
+    btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+  };
+
+  btn.addEventListener('click', () => {
+    setOpen(menu.hidden);
+  });
+
+  document.addEventListener('click', e => {
+    if (menu.hidden) return;
+    if (!menu.contains(e.target) && !btn.contains(e.target)) {
+      setOpen(false);
+    }
+  });
+
+  document.addEventListener('keydown', e => {
+    if (e.key === 'Escape' && !menu.hidden) {
+      setOpen(false);
+      btn.focus?.();
+    }
+  });
+}
+
 function initCounterAnimation() {
   const counters = document.querySelectorAll('[data-count]');
-  if (!counters.length) return;
-  if (!('IntersectionObserver' in window)) {
-    counters.forEach(el => { el.textContent = el.dataset.count + (el.dataset.suffix || ''); });
-    return;
-  }
-  const observer = new IntersectionObserver((entries) => {
-    entries.forEach(entry => {
-      if (entry.isIntersecting) {
-        const el = entry.target;
-        const target = parseInt(el.dataset.count, 10);
-        let current = 0;
-        const step = Math.max(1, target / 35);
-        const timer = setInterval(() => {
-          current += step;
-          if (current >= target) {
-            el.textContent = target + (el.dataset.suffix || '');
-            clearInterval(timer);
-          } else {
-            el.textContent = Math.floor(current) + (el.dataset.suffix || '');
-          }
-        }, 30);
-        observer.unobserve(el);
-      }
-    });
-  }, { threshold: 0.4 });
-  counters.forEach(c => observer.observe(c));
+  counters.forEach(el => {
+    const val = (el.dataset.count || '') + (el.dataset.suffix || '');
+    if (val && (!el.textContent || el.textContent.trim() === '0')) {
+      el.textContent = val;
+    }
+  });
 }

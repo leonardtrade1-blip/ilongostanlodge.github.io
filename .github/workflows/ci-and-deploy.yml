@@ -14,16 +14,30 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+          cache: 'npm'
+      - run: npm ci
       - name: Run Automated Availability Index, Double-Booking Lock & Auth Tests
         run: npm test
-      - name: Verify Static Assets & Media Integrity
+      - name: Verify Static Assets, JS Syntax & Media Integrity
         run: |
           test -f public/index.html
           test -f public/dodoma.html
           test -f public/mbeya.html
           test -f public/dar.html
           test -f public/portal.html
+          test -f public/privacy.html
+          test -f public/404.html
+          test -f public/_headers
+          test -f public/favicon.ico
+          test -f public/favicon.svg
+          test -f public/favicon-48x48.png
+          test -f public/favicon-96x96.png
+          test -f public/favicon-192x192.png
+          test -f public/apple-touch-icon.png
+          test -f public/logo.png
+          test -f public/site.webmanifest
           test -f public/media/manifest.json
+          for f in src/*.js src/lib/*.js public/assets/js/*.js scripts/*.mjs; do node --check "$f"; done
 
   deploy:
     needs: test
@@ -41,5 +55,5 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: |
-          npx wrangler d1 migrations apply ilongostan-lodge-db --remote
+          yes | npx wrangler d1 migrations apply ilongostan-lodge-db --remote
           npx wrangler deploy

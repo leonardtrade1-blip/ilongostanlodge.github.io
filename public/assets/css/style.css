@@ -3,8 +3,7 @@
    Futuristic Luxury Dark Theme
    ======================================== */
 
-/* === Google Fonts === */
-@import url('https://fonts.googleapis.com/css2?family=Cinzel:wght@400;500;600;700;800;900&family=Inter:wght@300;400;500;600;700&family=Playfair+Display:ital,wght@0,400;0,500;0,600;0,700;0,800;1,400;1,500&display=swap');
+/* Display fonts are loaded asynchronously via site.js after initial paint */
 
 /* === CSS Custom Properties === */
 :root {
@@ -25,7 +24,7 @@
   --white: #f0efe8;
   --white-pure: #ffffff;
   --white-muted: #9898a8;
-  --white-dim: #606075;
+  --white-dim: #8c8ca6;
   
   /* Glass */
   --glass-bg: rgba(255, 255, 255, 0.04);
@@ -137,10 +136,34 @@ button {
   background: var(--gold);
 }
 
-/* === Selection === */
+/* === Selection & Accessibility Focus === */
 ::selection {
   background: var(--gold);
   color: var(--bg-primary);
+}
+
+:focus-visible {
+  outline: 2px solid var(--gold-light);
+  outline-offset: 2px;
+}
+
+.skip-link {
+  position: fixed;
+  top: -120px;
+  left: 16px;
+  z-index: 12000;
+  padding: 10px 16px;
+  border-radius: 10px;
+  background: var(--gold);
+  color: var(--bg-primary);
+  font-size: 0.85rem;
+  font-weight: 700;
+  box-shadow: var(--shadow-lg);
+  transition: top 0.2s ease;
+}
+
+.skip-link:focus {
+  top: 14px;
 }
 
 /* ========================================
@@ -196,13 +219,23 @@ button {
   height: 36px;
   border: 2px solid var(--gold);
   border-radius: 50%;
+  overflow: hidden;
+  background: #181818;
   display: flex;
   align-items: center;
   justify-content: center;
+  flex-shrink: 0;
   font-family: var(--font-brand);
   font-size: 14px;
   font-weight: 700;
   color: var(--gold);
+}
+
+.nav-logo-icon img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
 }
 
 .nav-links {
@@ -381,7 +414,6 @@ button {
   text-transform: uppercase;
   color: var(--gold-light);
   margin-bottom: 32px;
-  animation: fadeInDown 1s var(--ease-out-expo) 0.2s both;
 }
 
 .hero-badge .dot {
@@ -405,7 +437,6 @@ button {
   text-transform: uppercase;
   line-height: 1.1;
   margin-bottom: 8px;
-  animation: fadeInUp 1s var(--ease-out-expo) 0.4s both;
 }
 
 .hero-title .gold-text {
@@ -423,7 +454,6 @@ button {
   color: var(--white-muted);
   letter-spacing: 2px;
   margin-bottom: 40px;
-  animation: fadeInUp 1s var(--ease-out-expo) 0.6s both;
 }
 
 .hero-actions {
@@ -432,7 +462,6 @@ button {
   justify-content: center;
   gap: 20px;
   flex-wrap: wrap;
-  animation: fadeInUp 1s var(--ease-out-expo) 0.8s both;
 }
 
 /* === Buttons === */
@@ -520,6 +549,7 @@ button {
 .section {
   padding: var(--section-padding) 0;
   position: relative;
+  contain: layout style;
 }
 
 .container {
@@ -580,90 +610,38 @@ button {
    ======================================== */
 .about-grid {
   display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 60px;
-  align-items: center;
-}
-
-.about-image {
-  position: relative;
-  border-radius: var(--radius-lg);
-  overflow: hidden;
-  aspect-ratio: 4/5;
-}
-
-.about-image img {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  transition: transform 0.8s var(--ease-out-expo);
-}
-
-.about-image:hover img {
-  transform: scale(1.05);
-}
-
-.about-image::after {
-  content: '';
-  position: absolute;
-  inset: 0;
-  border: 1px solid var(--glass-border);
-  border-radius: var(--radius-lg);
-  pointer-events: none;
-}
-
-.about-image .experience-badge {
-  position: absolute;
-  bottom: 24px;
-  right: 24px;
-  background: rgba(7, 7, 13, 0.85);
-  backdrop-filter: blur(16px);
-  border: 1px solid var(--glass-border);
-  border-radius: var(--radius-md);
-  padding: 20px 28px;
-  text-align: center;
-}
-
-.experience-badge .number {
-  font-family: var(--font-brand);
-  font-size: 2.5rem;
-  font-weight: 800;
-  color: var(--gold);
-  line-height: 1;
-}
-
-.experience-badge .label {
-  font-size: 0.75rem;
-  letter-spacing: 2px;
-  text-transform: uppercase;
-  color: var(--white-muted);
-  margin-top: 4px;
+  grid-template-columns: 1fr;
+  max-width: 880px;
+  margin: 0 auto;
 }
 
 .about-content {
-  padding: 20px 0;
+  padding: 12px 0;
+  text-align: center;
 }
 
 .about-content .section-tag {
-  justify-content: flex-start;
+  justify-content: center;
 }
 
 .about-content .section-title {
-  text-align: left;
+  text-align: center;
 }
 
 .about-text {
   font-size: 1.05rem;
   color: var(--white-muted);
   line-height: 1.9;
-  margin-bottom: 32px;
+  max-width: 720px;
+  margin: 0 auto 32px;
 }
 
 .about-features {
   display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 20px;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 16px;
   margin-bottom: 36px;
+  text-align: left;
 }
 
 .about-feature {
@@ -690,6 +668,74 @@ button {
 .about-feature .text {
   font-size: 0.9rem;
   font-weight: 500;
+}
+
+.about-actions {
+  display: flex;
+  gap: 14px;
+  flex-wrap: wrap;
+  justify-content: center;
+}
+
+.about-explore-caret {
+  display: inline-block;
+  font-size: 0.78em;
+  transition: transform 0.2s ease;
+}
+
+#aboutExploreBtn[aria-expanded="true"] .about-explore-caret {
+  transform: rotate(180deg);
+}
+
+.about-explore-menu[hidden] {
+  display: none !important;
+}
+
+.about-explore-menu {
+  margin: 18px auto 0;
+  max-width: 560px;
+  padding: 18px 20px;
+  border-radius: 16px;
+  background: rgba(14, 14, 24, 0.96);
+  border: 1px solid rgba(212, 168, 83, 0.38);
+  box-shadow: 0 18px 42px rgba(0, 0, 0, 0.45);
+}
+
+.about-explore-prompt {
+  font-size: 0.78rem;
+  letter-spacing: 1.4px;
+  text-transform: uppercase;
+  color: var(--gold-light);
+  font-weight: 700;
+  margin-bottom: 12px;
+}
+
+.about-explore-options {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 10px;
+}
+
+.about-explore-option {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 18px;
+  border-radius: 999px;
+  background: rgba(212, 168, 83, 0.12);
+  border: 1px solid rgba(212, 168, 83, 0.42);
+  color: var(--white);
+  font-size: 0.88rem;
+  font-weight: 600;
+  transition: all 0.2s ease;
+}
+
+.about-explore-option:hover {
+  background: var(--gold);
+  border-color: var(--gold);
+  color: #07070d;
+  transform: translateY(-1px);
 }
 
 /* ========================================
@@ -918,49 +964,6 @@ button {
   filter: grayscale(0) brightness(1) contrast(1);
 }
 
-/* Branches Contact Cards */
-.branches-contact {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 24px;
-  margin-top: 60px;
-}
-
-.branch-contact-card {
-  background: var(--glass-bg);
-  border: 1px solid var(--glass-border);
-  border-radius: var(--radius-md);
-  padding: 32px;
-  text-align: center;
-  transition: var(--transition-base);
-}
-
-.branch-contact-card:hover {
-  border-color: var(--glass-border-hover);
-  background: var(--glass-bg-hover);
-  transform: translateY(-4px);
-}
-
-.branch-contact-card .city {
-  font-family: var(--font-heading);
-  font-size: 1.3rem;
-  font-weight: 700;
-  margin-bottom: 12px;
-}
-
-.branch-contact-card .address {
-  font-size: 0.9rem;
-  color: var(--white-muted);
-  line-height: 1.6;
-  margin-bottom: 16px;
-}
-
-.branch-contact-card .phone {
-  font-size: 0.95rem;
-  color: var(--gold);
-  font-weight: 500;
-}
-
 /* ========================================
    FOOTER
    ======================================== */
@@ -968,6 +971,7 @@ button {
   background: var(--bg-secondary);
   border-top: 1px solid var(--glass-border);
   padding: 60px 0 30px;
+  contain: layout style;
 }
 
 .footer-grid {
@@ -997,7 +1001,18 @@ button {
 }
 
 .footer-links li {
-  margin-bottom: 12px;
+  margin-bottom: 6px;
+}
+
+.footer-links a,
+.footer-bottom a,
+.contact-item a,
+.footer a,
+a[href^="tel:"],
+a[href^="mailto:"] {
+  display: inline-flex;
+  align-items: center;
+  min-height: 28px;
 }
 
 .footer-links a {
@@ -1148,18 +1163,17 @@ button {
   width: 400px;
   height: 400px;
   border-radius: 50%;
-  filter: blur(120px);
-  opacity: 0.08;
+  opacity: 0.14;
   pointer-events: none;
   z-index: 0;
 }
 
 .ambient-glow.gold {
-  background: var(--gold);
+  background: radial-gradient(circle, rgba(212, 168, 83, 0.55) 0%, transparent 70%);
 }
 
 .ambient-glow.blue {
-  background: #4060ff;
+  background: radial-gradient(circle, rgba(64, 96, 255, 0.55) 0%, transparent 70%);
 }
 
 /* ========================================
@@ -1218,14 +1232,8 @@ button {
    RESPONSIVE
    ======================================== */
 @media (max-width: 1024px) {
-  .about-grid {
-    grid-template-columns: 1fr;
-    gap: 40px;
-  }
-  
-  .about-image {
-    max-width: 500px;
-    margin: 0 auto;
+  .about-features {
+    grid-template-columns: repeat(2, 1fr);
   }
   
   .branches-grid {
@@ -1242,7 +1250,7 @@ button {
   }
 }
 
-@media (max-width: 768px) {
+@media (max-width: 960px) {
   .nav-links {
     position: fixed;
     top: 0;
@@ -1266,8 +1274,38 @@ button {
   
   .nav-toggle {
     display: flex;
+    padding: 4px 0;
   }
-  
+}
+
+@media (max-width: 768px) {
+  .navbar,
+  .navbar.scrolled,
+  .hero-badge,
+  .btn-outline,
+  .glass-card,
+  .branch-card-overlay {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+  }
+  .hero-bg img,
+  .dodoma-hero-bg img {
+    filter: none !important;
+  }
+  .navbar.scrolled {
+    background: rgba(7, 7, 13, 0.97);
+  }
+  .back-to-top {
+    width: 38px;
+    height: 38px;
+    bottom: 14px;
+    right: 10px;
+  }
+
+  .back-to-top.visible {
+    opacity: 0.9;
+  }
+
   .branches-grid {
     grid-template-columns: 1fr;
     gap: 24px;
@@ -1297,10 +1335,6 @@ button {
     grid-template-columns: 1fr;
   }
   
-  .branches-contact {
-    grid-template-columns: 1fr;
-  }
-  
   .footer-grid {
     grid-template-columns: 1fr;
     gap: 30px;
@@ -1321,8 +1355,11 @@ button {
     justify-content: center;
   }
 
-  /* Orientation Specific Adjustments */
-  body.landscape .hero {
+  /* Orientation Specific Adjustments removed from body class toggle */
+}
+
+@media (max-width: 768px) and (orientation: landscape) {
+  .hero {
     min-height: 120vh;
   }
 }
@@ -1441,20 +1478,40 @@ button {
    ======================================== */
 .glass-card {
   background: rgba(255, 255, 255, 0.03) !important;
-  backdrop-filter: blur(12px) !important;
+  backdrop-filter: blur(12px);
   border: 1px solid rgba(255, 255, 255, 0.1) !important;
+}
+
+footer.footer {
+  content-visibility: auto;
+  contain-intrinsic-size: 1px 220px;
 }
 
 .gold-text-glow {
   text-shadow: 0 0 20px rgba(212, 175, 55, 0.4);
 }
 
-/* Image Fade-In: Use animation that plays once when image paints */
-img[loading="lazy"] {
-  animation: imgFadeIn 0.8s var(--ease-out-expo) both;
+.contact-map-trigger {
+  display: inline-flex;
+  align-items: center;
+  min-height: 28px;
+  margin-left: 8px;
+  padding: 4px 12px;
+  border-radius: 999px;
+  border: 1px solid rgba(212, 168, 83, 0.4);
+  background: rgba(212, 168, 83, 0.12);
+  color: var(--gold-light);
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.5px;
+  vertical-align: middle;
+}
+.contact-map-trigger:hover {
+  background: var(--gold);
+  color: var(--bg-primary);
 }
 
-@keyframes imgFadeIn {
-  from { opacity: 0; }
-  to { opacity: 1; }
+/* Image Fade-In removed to eliminate mobile paint/compositing overhead */
+img[loading="lazy"] {
+  opacity: 1;
 }

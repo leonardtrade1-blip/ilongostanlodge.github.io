@@ -12,7 +12,6 @@
   const SAVED_BRANCHES_KEY = 'ilongostan_saved_branches_v1';
   const COMPANIONS_STORAGE_KEY = 'ilongostan_companions_v1';
   const ACTIVITY_STORAGE_KEY = 'ilongostan_vault_activity_v1';
-  const TZS_FMT = new Intl.NumberFormat('en-US');
 
   const BRANCH_META = {
     dodoma: {
@@ -21,6 +20,9 @@
       name: 'Ilongostan Lodge Dodoma',
       shortName: 'Dodoma',
       address: 'Dodoma, Tanzania',
+      swahiliAddress: 'Ilongostan Lodge, Dodoma Mjini, Tanzania',
+      swahiliDriverNote: 'Tafadhali nipeleke Ilongostan Lodge Dodoma. Karibu na huduma za katikati ya jiji — mapokezi yapo wazi saa 24.',
+      landmark: 'Capital City Core · Guarded On-Site Parking',
       phone: '0744306626',
       whatsapp: '255744306626',
       lat: -6.1604759,
@@ -34,6 +36,9 @@
       name: 'Ilongostan Lodge Mbeya',
       shortName: 'Mbeya',
       address: '4C4P+69, Mbeya, Tanzania',
+      swahiliAddress: 'Ilongostan Lodge, 4C4P+69, Mbeya, Tanzania',
+      swahiliDriverNote: 'Tafadhali nipeleke Ilongostan Lodge Mbeya (Plus Code: 4C4P+69 Mbeya). Maegesho salama ya magari yapo ndani ya uzio.',
+      landmark: 'Southern Highlands · 4C4P+69 Mbeya · Guarded Courtyard',
       phone: '0767306626',
       whatsapp: '255767306626',
       lat: -8.89448,
@@ -47,6 +52,9 @@
       name: 'Ilongostan Lodge Dar es Salaam',
       shortName: 'Dar es Salaam',
       address: 'Airport Rd, Dar es Salaam, Tanzania',
+      swahiliAddress: 'Ilongostan Lodge, Barabara ya Uwanja wa Ndege (Airport Rd), Dar es Salaam',
+      swahiliDriverNote: 'Tafadhali nipeleke Ilongostan Lodge, Barabara ya Uwanja wa Ndege (Airport Rd), dakika chache kutoka Uwanja wa Ndege wa JNIA.',
+      landmark: 'Airport Rd Corridor · Minutes from JNIA Terminal',
       phone: '0759306656',
       whatsapp: '255759306656',
       lat: -6.8724553,
@@ -55,6 +63,11 @@
       checkinNote: '24/7 Reception · Minutes from JNIA Airport · Late Flights Welcome',
     },
   };
+
+  function safeSignatureUrl(val) {
+    const s = String(val || '');
+    return s.startsWith('data:image/png;base64,') && s.length <= 45000 ? s : '';
+  }
 
   function esc(val) {
     return String(val ?? '')
@@ -66,7 +79,9 @@
   }
 
   function formatTzs(amount) {
-    return `TZS ${TZS_FMT.format(Number(amount || 0))}`;
+    const n = Math.round(Number(amount || 0));
+    const safe = Number.isFinite(n) ? n : 0;
+    return `TZS ${String(safe).replace(/\B(?=(\d{3})+(?!\d))/g, ',')}`;
   }
 
   function resolveBranchMeta(b) {
@@ -93,13 +108,49 @@
     return `ILONGOSTAN|REF:${ref}|BRANCH:${meta.slug}|ROOM:${room}|IN:${ci}|OUT:${co}|GUEST:${guest}`;
   }
 
+  let qrLibPromise = null;
+  function ensureQrLib() {
+    if (window.IloQRCode && typeof window.IloQRCode.toSvg === 'function') {
+      return Promise.resolve(window.IloQRCode);
+    }
+    if (qrLibPromise) return qrLibPromise;
+    qrLibPromise = new Promise(resolve => {
+      try {
+        const s = document.createElement('script');
+        s.src = '/assets/js/qrcode.min.js?v=10.0';
+        s.async = true;
+        s.onload = () => resolve(window.IloQRCode || null);
+        s.onerror = () => resolve(null);
+        document.head.appendChild(s);
+      } catch {
+        resolve(null);
+      }
+    });
+    return qrLibPromise;
+  }
+
+  function hydratePendingQrSlots() {
+    if (!(window.IloQRCode && typeof window.IloQRCode.toSvg === 'function')) return;
+    document.querySelectorAll('[data-ilo-qr-pending]').forEach(el => {
+      try {
+        const payload = el.getAttribute('data-ilo-qr-pending') || '';
+        const size = Number(el.getAttribute('data-ilo-qr-size') || 152) || 152;
+        if (payload) el.outerHTML = window.IloQRCode.toSvg(payload, size);
+      } catch {}
+    });
+  }
+
   function renderQrSvg(b, sizePx = 152) {
+    const payload = buildQrPayload(b);
     try {
       if (window.IloQRCode && typeof window.IloQRCode.toSvg === 'function') {
-        return window.IloQRCode.toSvg(buildQrPayload(b), sizePx);
+        return window.IloQRCode.toSvg(payload, sizePx);
       }
     } catch {}
-    return `<div style="padding:14px;background:#fff;color:#07070d;border-radius:10px;font-family:monospace;font-weight:700;">${esc(b?.bookingRef || '')}</div>`;
+    ensureQrLib().then(lib => {
+      if (lib) hydratePendingQrSlots();
+    });
+    return `<div data-ilo-qr-pending="${esc(payload)}" data-ilo-qr-size="${Number(sizePx || 152)}" style="padding:14px;background:#fff;color:#07070d;border-radius:10px;font-family:monospace;font-weight:700;">${esc(b?.bookingRef || '')}</div>`;
   }
 
   /* ---- Local Storage Helpers ---- */
@@ -214,7 +265,7 @@
 
   function clampEta(val) {
     const v = String(val || '').trim();
-    return /^([01]\d|2[0-3]):[0-5]\d$/.test(v) ? v : '14:00';
+    return /^([01]\d|2[0-3]):[0-5]\d$/.test(v) ? v : '13:00';
   }
 
   function normalizeProfile(raw = {}) {
@@ -225,7 +276,7 @@
       email: String(raw?.email || '').trim().toLowerCase().slice(0, 160),
       preferredBranch: clampBranch(raw?.preferredBranch),
       preferredTier: String(raw?.preferredTier || '').trim().toLowerCase().slice(0, 40),
-      defaultGuests: Math.max(1, Math.min(6, Number(raw?.defaultGuests || 2) || 2)),
+      defaultGuests: Math.max(1, Math.min(6, Math.round(Number(raw?.defaultGuests || 2) || 2))),
       defaultEta: clampEta(raw?.defaultEta),
       specialRequests: String(raw?.specialRequests || '').trim().slice(0, 400),
       nationality: String(raw?.nationality || '').trim().slice(0, 80),
@@ -238,6 +289,10 @@
       floorPreference: String(raw?.floorPreference || '').trim().slice(0, 40),
       pillowPreference: String(raw?.pillowPreference || '').trim().slice(0, 40),
       climatePreference: String(raw?.climatePreference || '').trim().slice(0, 40),
+      housekeepingPref: String(raw?.housekeepingPref || '').trim().slice(0, 40),
+      checkinTimingPref: String(raw?.checkinTimingPref || '').trim().slice(0, 40),
+      companyName: String(raw?.companyName || '').trim().slice(0, 100),
+      companyTin: String(raw?.companyTin || '').trim().slice(0, 40),
       accessibilityNote: String(raw?.accessibilityNote || '').trim().slice(0, 160),
       dietaryNote: String(raw?.dietaryNote || '').trim().slice(0, 160),
       commPrefs: {
@@ -267,7 +322,8 @@
     const hasMeaningful = Boolean(
       merged.name || merged.phone || merged.email || merged.preferredBranch ||
       merged.nationality || merged.idNumber || merged.bedPreference || merged.floorPreference ||
-      merged.pillowPreference || merged.climatePreference || merged.specialRequests
+      merged.pillowPreference || merged.climatePreference || merged.housekeepingPref ||
+      merged.checkinTimingPref || merged.companyName || merged.specialRequests
     );
     if (!hasMeaningful) return null;
     writeJsonStorage(PREFILL_STORAGE_KEY, merged);
@@ -287,6 +343,8 @@
       profile.floorPreference ? `Floor: ${profile.floorPreference}` : '',
       profile.pillowPreference ? `Pillows: ${profile.pillowPreference}` : '',
       profile.climatePreference ? `Climate: ${profile.climatePreference}` : '',
+      profile.housekeepingPref ? `Housekeeping: ${profile.housekeepingPref}` : '',
+      profile.checkinTimingPref ? `Timing: ${profile.checkinTimingPref}` : '',
       profile.vehiclePlate ? `Parking Vehicle: ${profile.vehiclePlate}` : '',
       profile.dietaryNote ? `Dietary: ${profile.dietaryNote}` : '',
       profile.accessibilityNote ? `Access: ${profile.accessibilityNote}` : '',
@@ -312,22 +370,36 @@
     if (!ref) return null;
     const map = getPreCheckinMap();
     const prev = map[ref] || {};
-    const record = {
+    const nextMerged = {
       ...prev,
       ...data,
       bookingRef: ref,
       updatedAt: data?.updatedAt || new Date().toISOString(),
     };
-    map[ref] = record;
+    if (nextMerged.signatureDataUrl !== undefined) {
+      nextMerged.signatureDataUrl = safeSignatureUrl(nextMerged.signatureDataUrl);
+    }
+    map[ref] = nextMerged;
     writeJsonStorage(PRECHECKIN_STORAGE_KEY, map);
-    emitChange('ilongostan:precheckin-changed', { bookingRef: ref, record });
-    return record;
+    emitChange('ilongostan:precheckin-changed', { bookingRef: ref, record: nextMerged });
+    return nextMerged;
   }
 
   function replacePreCheckinMap(nextMap) {
     if (!nextMap || typeof nextMap !== 'object' || Array.isArray(nextMap)) return;
-    writeJsonStorage(PRECHECKIN_STORAGE_KEY, nextMap);
-    emitChange('ilongostan:precheckin-changed', { count: Object.keys(nextMap).length });
+    const sanitized = {};
+    for (const [k, rec] of Object.entries(nextMap)) {
+      if (!rec || typeof rec !== 'object') continue;
+      const ref = String(rec.bookingRef || k).trim().toUpperCase();
+      if (!ref) continue;
+      sanitized[ref] = {
+        ...rec,
+        bookingRef: ref,
+        signatureDataUrl: safeSignatureUrl(rec.signatureDataUrl),
+      };
+    }
+    writeJsonStorage(PRECHECKIN_STORAGE_KEY, sanitized);
+    emitChange('ilongostan:precheckin-changed', { count: Object.keys(sanitized).length });
   }
 
   /* ---- Saved Branches (Favorites) ---- */
@@ -457,7 +529,7 @@
       `Room: Room ${booking.roomName}${booking.roomFloor ? ` (${booking.roomFloor})` : ''}${booking.roomTypeName ? ` — ${booking.roomTypeName}` : ''}`,
       `Guest: ${booking.guestName || 'Guest'} (${booking.guestPhone || ''})`,
       `Rate Total: ${formatTzs(booking.totalTzs)} (Pay at reception on arrival via Cash / M-Pesa / Yas Mixx / Airtel Money)`,
-      `Check-In From: 14:00 | Check-Out By: 11:00`,
+      `Check-In From: 13:00 EAT (same-day late entry until 06:00 EAT) | Check-Out By: 10:00 EAT`,
       booking.expectedArrivalTime ? `Reported ETA: ${booking.expectedArrivalTime}` : '',
       `Reception 24/7: ${phone}`,
       `Google Maps Directions: ${dirUrl}`,
@@ -471,10 +543,10 @@
       'CALSCALE:GREGORIAN',
       'METHOD:PUBLISH',
       'BEGIN:VEVENT',
-      `UID:${booking.bookingRef}@ilongostanlodge.com`,
+      `UID:${booking.bookingRef}@ilongostan.com`,
       `DTSTAMP:${nowUtc}`,
-      `DTSTART:${ciCompact}T110000Z`,
-      `DTEND:${coCompact}T080000Z`,
+      `DTSTART:${ciCompact}T100000Z`,
+      `DTEND:${coCompact}T070000Z`,
       `SUMMARY:${escapeIcsText(`Stay at ${hotelName} — Room ${booking.roomName} (${booking.bookingRef})`)}`,
       `LOCATION:${escapeIcsText(`${hotelName}, ${address}`)}`,
       `DESCRIPTION:${escapeIcsText(desc)}`,
@@ -504,7 +576,10 @@
     const total = Number(booking.totalTzs || nights * nightly);
     const pre = preCheckin || getPreCheckin(booking.bookingRef);
     const prof = profile || getGuestPrefill();
-    const isPreChecked = Boolean(pre?.completedAt || (pre?.houseRulesAccepted && (pre?.signatureText || pre?.signatureDataUrl)));
+    const isPreChecked = Boolean(pre?.completedAt || (pre?.houseRulesAccepted && (pre?.signatureText || safeSignatureUrl(pre?.signatureDataUrl))));
+    const companyLine = prof?.companyName
+      ? `${prof.companyName}${prof.companyTin ? ` · TIN: ${prof.companyTin}` : ''}`
+      : '';
 
     return `
       <div class="ilo-folio-card">
@@ -513,6 +588,7 @@
             <div class="ilo-meta-k">OFFICIAL TZS RESERVATION FOLIO</div>
             <strong>${esc(booking.hotelName || meta.name)}</strong>
             <div style="font-size:0.78rem;color:var(--white-muted);">${esc(booking.hotelAddress || meta.address)} · Ref ${esc(booking.bookingRef)}</div>
+            ${companyLine ? `<div style="font-size:0.76rem;color:var(--gold-light);margin-top:3px;">Billed To: <strong>${esc(companyLine)}</strong></div>` : ''}
           </div>
           <span class="ilo-folio-badge ${isPreChecked ? 'ready' : ''}">
             ${isPreChecked ? '✓ Express Pre-Check-In Complete' : 'Pre-Check-In Optional'}
@@ -533,8 +609,8 @@
               <td style="text-align:right;">${formatTzs(total)}</td>
             </tr>
             <tr>
-              <td>Online Reservation Lock &amp; PMS Hold</td>
-              <td>Direct Booking Guarantee</td>
+              <td>Online Reservation Guarantee</td>
+              <td>Direct Booking</td>
               <td style="text-align:right;color:#6ee7b7;">TZS 0</td>
             </tr>
             <tr>
@@ -578,7 +654,11 @@
     const companions = Array.isArray(pre?.companions) && pre.companions.length
       ? pre.companions.map(c => c.name || c).filter(Boolean).join(', ')
       : '';
-    const regSigned = Boolean(pre?.houseRulesAccepted && (pre?.signatureText || pre?.signatureDataUrl));
+    const regSigned = Boolean(pre?.houseRulesAccepted && (pre?.signatureText || safeSignatureUrl(pre?.signatureDataUrl)));
+    const safeSigImg = safeSignatureUrl(pre?.signatureDataUrl);
+    const companyLine = prof?.companyName
+      ? `${prof.companyName}${prof.companyTin ? ` (TIN: ${prof.companyTin})` : ''}`
+      : '';
 
     let sheet = document.getElementById('iloPrintPassSheet');
     if (!sheet) {
@@ -604,10 +684,11 @@
             <table class="ilo-print-table">
               <tr><th>Branch &amp; Address</th><td><strong>${esc(hotelName)}</strong><br>${esc(address)}</td></tr>
               <tr><th>Room Assigned</th><td><strong>Room ${esc(booking.roomName)}</strong>${booking.roomFloor ? ` (${esc(booking.roomFloor)})` : ''}${booking.roomTypeName ? ` — ${esc(booking.roomTypeName)}` : ''}</td></tr>
-              <tr><th>Check-In</th><td>${esc(booking.checkInDate)} (from 14:00 EAT)</td></tr>
-              <tr><th>Check-Out</th><td>${esc(booking.checkOutDate)} (by 11:00 EAT) • ${nights} night${nights > 1 ? 's' : ''}</td></tr>
+              <tr><th>Check-In</th><td>${esc(booking.checkInDate)} (from 13:00 EAT; late entry until 06:00 EAT)</td></tr>
+              <tr><th>Check-Out</th><td>${esc(booking.checkOutDate)} (by 10:00 EAT) • ${nights} night${nights > 1 ? 's' : ''}</td></tr>
               <tr><th>Primary Guest</th><td>${esc(booking.guestName || 'Registered Guest')} • ${esc(booking.guestPhone || '')}${booking.guestEmail ? ` • ${esc(booking.guestEmail)}` : ''}</td></tr>
-              ${nationality || idNumber ? `<tr><th>Identity (Guest Vault)</th><td>${esc([nationality, idType ? `${idType}: ${idNumber}` : idNumber].filter(Boolean).join(' · '))}</td></tr>` : ''}
+              ${companyLine ? `<tr><th>Corporate / Business</th><td>${esc(companyLine)}</td></tr>` : ''}
+              ${nationality || idNumber ? `<tr><th>Identity (Guest Profile)</th><td>${esc([nationality, idType ? `${idType}: ${idNumber}` : idNumber].filter(Boolean).join(' · '))}</td></tr>` : ''}
               ${companions ? `<tr><th>Co-Travelers</th><td>${esc(companions)}</td></tr>` : ''}
               ${(pre?.eta || booking.expectedArrivalTime) ? `<tr><th>Expected Arrival</th><td>${esc(pre?.eta || booking.expectedArrivalTime)}${pre?.arrivalMode ? ` · ${esc(pre.arrivalMode)}` : ''}${pre?.flightOrTransit ? ` (${esc(pre.flightOrTransit)})` : ''}</td></tr>` : ''}
               ${vehiclePlate ? `<tr><th>Parking / Vehicle</th><td>${esc(vehiclePlate)}</td></tr>` : ''}
@@ -617,7 +698,7 @@
               <tr><th>Registration Sign-Off</th><td>${regSigned ? `<strong>Digitally Signed Pre-Arrival</strong>${pre?.signatureText ? ` (${esc(pre.signatureText)})` : ''}${pre?.completedAt ? ` on ${esc(String(pre.completedAt).slice(0, 16).replace('T', ' '))} UTC` : ''}` : 'Present ID at front desk on arrival.'}</td></tr>
               <tr><th>24/7 Reception</th><td>${esc(phone)} • Maps: ${esc(dirUrl)}</td></tr>
             </table>
-            ${pre?.signatureDataUrl ? `<div style="margin-top:10px;"><div style="font-size:10px;color:#4b5563;">GUEST SIGNATURE:</div><img src="${esc(pre.signatureDataUrl)}" alt="Guest Signature" style="max-height:48px;border-bottom:1px solid #9ca3af;" /></div>` : ''}
+            ${safeSigImg ? `<div style="margin-top:10px;"><div style="font-size:10px;color:#4b5563;">GUEST SIGNATURE:</div><img src="${esc(safeSigImg)}" alt="Guest Signature" style="max-height:48px;border-bottom:1px solid #9ca3af;" /></div>` : ''}
           </div>
           <div class="ilo-print-qr">
             ${qrSvg}
@@ -630,8 +711,157 @@
     window.print();
   }
 
-  function printPass(booking, preCheckin = null, profile = null) {
-    return printFolioAndRegistrationCard(booking, preCheckin, profile);
+  /* ---- Bilingual Swahili / English Taxi Driver Card & Itinerary Share ---- */
+  function buildTaxiCardHtml(booking) {
+    const meta = resolveBranchMeta(booking);
+    const dirUrl = getDirectionsUrl(booking);
+    const phone = booking?.hotelPhone || meta.phone;
+    const ref = booking?.bookingRef || '';
+    return `
+      <div class="taxi-driver-card">
+        <div class="taxi-card-lang">KISWAHILI · SHOW TO DRIVER (ONYESHA DEREVA)</div>
+        <div class="taxi-sw-headline">${esc(meta.swahiliAddress)}</div>
+        <p class="taxi-sw-note">${esc(meta.swahiliDriverNote)}</p>
+        <div class="taxi-card-divider"></div>
+        <div class="taxi-card-lang">ENGLISH · PROPERTY LOCATION</div>
+        <div class="taxi-en-sub">${esc(meta.name)} — ${esc(meta.address)}</div>
+        <div class="taxi-address-box">
+          <span>📍 ${esc(meta.landmark)}</span>
+          ${ref ? `<span>🎫 Guest Ref: <strong>${esc(ref)}</strong></span>` : ''}
+        </div>
+        <div class="taxi-card-actions">
+          <a href="${esc(dirUrl)}" target="_blank" rel="noopener" class="btn btn-primary" style="flex:1;justify-content:center;">Open Google Maps Navigation &rarr;</a>
+          <a href="tel:${esc(phone)}" class="btn btn-outline" style="justify-content:center;">Call Reception: ${esc(phone)}</a>
+        </div>
+      </div>
+    `;
+  }
+
+  async function shareBookingSummary(booking) {
+    const meta = resolveBranchMeta(booking);
+    const text = [
+      `${booking.hotelName || meta.name} — Stay Confirmation`,
+      `Ref: ${booking.bookingRef}`,
+      `Room: ${booking.roomName}${booking.roomFloor ? ` (${booking.roomFloor})` : ''}`,
+      `Check-In: ${booking.checkInDate} (from 13:00 EAT) | Check-Out: ${booking.checkOutDate} (by 10:00 EAT)`,
+      `Total Due at Reception: ${formatTzs(booking.totalTzs)}`,
+      `24/7 Reception: ${booking.hotelPhone || meta.phone}`,
+      `Directions: ${getDirectionsUrl(booking)}`,
+    ].join('\n');
+    try {
+      if (navigator.share) {
+        await navigator.share({ title: `${meta.name} (${booking.bookingRef})`, text });
+        return 'shared';
+      }
+    } catch {}
+    try {
+      await navigator.clipboard.writeText(text);
+      return 'copied';
+    } catch {
+      return 'failed';
+    }
+  }
+
+  function buildPdfExtrasPayload(booking, preCheckin = null, profile = null) {
+    const pre = preCheckin || getPreCheckin(booking?.bookingRef);
+    const prof = profile || getGuestPrefill();
+    return {
+      companyName: prof?.companyName || '',
+      companyTin: prof?.companyTin || '',
+      vehiclePlate: pre?.vehiclePlate || prof?.vehiclePlate || '',
+      preCheckedIn: Boolean(pre?.completedAt || (pre?.houseRulesAccepted && (pre?.signatureText || safeSignatureUrl(pre?.signatureDataUrl)))),
+      signatureText: pre?.signatureText || '',
+      companions: Array.isArray(pre?.companions)
+        ? pre.companions.map(c => c?.name || c).filter(Boolean).slice(0, 6)
+        : [],
+    };
+  }
+
+  function getBookingPdfDownloadUrl(booking, contactOverride = '') {
+    if (!booking?.bookingRef) return '';
+    const ref = String(booking.bookingRef).trim().toUpperCase();
+    const contact = String(contactOverride || booking.guestPhone || booking.guestEmail || '').trim();
+    return `/api/bookings/${encodeURIComponent(ref)}/pdf${contact ? `?contact=${encodeURIComponent(contact)}` : ''}`;
+  }
+
+  function triggerNativeDownload(href, filename) {
+    if (!document?.createElement || !document?.body) return false;
+    const a = document.createElement('a');
+    a.href = href;
+    a.download = filename;
+    if (a.style) a.style.display = 'none';
+    document.body.appendChild(a);
+    if (typeof a.click === 'function') a.click();
+    document.body.removeChild(a);
+    return true;
+  }
+
+  async function downloadBookingPdf(booking, opts = {}) {
+    if (!booking?.bookingRef) return { ok: false, error: 'Missing booking reference.' };
+    const ref = String(booking.bookingRef).trim().toUpperCase();
+    const isGuest = Boolean(opts.isGuest);
+    const prof = isGuest ? null : (opts.profile || getGuestPrefill());
+    const contact = String(booking.guestPhone || booking.guestEmail || prof?.phone || prof?.email || '').trim();
+    const extras = isGuest ? {} : buildPdfExtrasPayload(booking, opts.preCheckin || null, prof);
+    const safeFileRef = ref.replace(/[^A-Za-z0-9_-]/g, '') || 'pass';
+    const filename = `Ilongostan-${safeFileRef}.pdf`;
+    const directUrl = getBookingPdfDownloadUrl(booking, contact);
+
+    try {
+      let res = await fetch(`/api/bookings/${encodeURIComponent(ref)}/pdf`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ contact, extras }),
+      });
+      if (!res.ok && contact) {
+        res = await fetch(directUrl);
+      }
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const rawBlob = await res.blob();
+      const pdfBlob = typeof Blob === 'function' ? new Blob([rawBlob], { type: 'application/pdf' }) : rawBlob;
+      const url = URL.createObjectURL(pdfBlob);
+      triggerNativeDownload(url, filename);
+      setTimeout(() => URL.revokeObjectURL(url), 30000);
+      return { ok: true, filename, directUrl };
+    } catch (err) {
+      if (directUrl && triggerNativeDownload(directUrl, filename)) {
+        return { ok: true, filename, directUrl, fallbackLink: true };
+      }
+      if (!opts.auto) {
+        printFolioAndRegistrationCard(booking, opts.preCheckin || null, prof);
+      }
+      return { ok: false, error: String(err?.message || err), directUrl };
+    }
+  }
+
+  async function emailBookingPdf(booking, opts = {}) {
+    if (!booking?.bookingRef) return { ok: false, error: 'Missing booking reference.' };
+    const ref = String(booking.bookingRef).trim().toUpperCase();
+    const extras = buildPdfExtrasPayload(booking, opts.preCheckin || null, opts.profile || null);
+    try {
+      const res = await fetch(`/api/bookings/${encodeURIComponent(ref)}/email-pdf`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ extras }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        return {
+          ok: false,
+          code: data?.code || `HTTP_${res.status}`,
+          error: data?.error || 'Could not email booking PDF.',
+        };
+      }
+      appendVaultActivity({
+        kind: 'email',
+        bookingRef: ref,
+        title: `Emailed All-in-One PDF (${ref})`,
+        detail: data?.recipient ? `Sent to ${data.recipient}` : 'Delivered by ILONGOSTAN',
+      });
+      return { ok: true, ...data };
+    } catch {
+      return { ok: false, error: 'Network issue sending PDF email. Download PDF directly below.' };
+    }
   }
 
   /* ---- Interactive Check-In Pass HTML Builder ---- */
@@ -655,13 +885,19 @@
       : isCheckedIn
         ? '✓ CHECKED IN AT RECEPTION'
         : isPreChecked
-          ? '✓ PMS LOCKED & EXPRESS PRE-CHECK-IN COMPLETE'
-          : '✓ CONFIRMED & LOCKED IN RECEPTION PMS';
+          ? '✓ BOOKING CONFIRMED & EXPRESS PRE-CHECK-IN COMPLETE'
+          : '✓ BOOKING CONFIRMED';
 
-    const waText = encodeURIComponent(
-      `Hello ${hotelName}, my online booking reference is ${booking.bookingRef} for Room ${booking.roomName} (${booking.checkInDate} to ${booking.checkOutDate}).`
-    );
-    const waHref = whatsapp ? `https://wa.me/${whatsapp}?text=${waText}` : '#';
+    const emailRec = opts.emailReceipt || null;
+    let emailBannerHtml = '';
+    if (emailRec?.status === 'sent') {
+      emailBannerHtml = `<div class="ilo-email-receipt-banner sent">✓ A single booking confirmation email with your PDF has been automatically sent to <strong>${esc(emailRec.recipient || '')}</strong>.</div>`;
+    } else if (emailRec?.status === 'queued') {
+      emailBannerHtml = `<div class="ilo-email-receipt-banner queued">✓ Your single confirmation email to <strong>${esc(emailRec.recipient || '')}</strong> will be delivered automatically — your device copy is also ready below.</div>`;
+    } else if (opts.autoPdfSaved) {
+      emailBannerHtml = `<div class="ilo-email-receipt-banner info">✓ Booking PDF downloaded to your device.</div>`;
+    }
+
     const qrSvg = renderQrSvg(booking, 148);
     const etaDisplay = pre?.eta || booking.expectedArrivalTime || '';
     const notesDisplay = pre?.specialRequests || booking.specialRequests || '';
@@ -669,6 +905,7 @@
     return `
       <div class="ilo-pass-card ${isCancelled ? 'cancelled' : ''}">
         <div class="ilo-pass-status ${isCancelled ? 'cancelled' : ''}">${statusLabel}</div>
+        ${emailBannerHtml}
         <div class="ilo-pass-top">
           <div class="ilo-pass-top-info">
             <div class="ilo-pass-label">BOOKING REFERENCE &amp; PASS</div>
@@ -690,8 +927,8 @@
         </div>
 
         <div class="ilo-summary-box" style="margin-bottom:14px;">
-          <div><span class="ilo-meta-k">CHECK-IN (FROM 14:00)</span><strong>${esc(booking.checkInDate)}</strong></div>
-          <div><span class="ilo-meta-k">CHECK-OUT (BY 11:00)</span><strong>${esc(booking.checkOutDate)}</strong> (${nights} night${nights > 1 ? 's' : ''})</div>
+          <div><span class="ilo-meta-k">CHECK-IN (FROM 13:00 EAT)</span><strong>${esc(booking.checkInDate)}</strong></div>
+          <div><span class="ilo-meta-k">CHECK-OUT (BY 10:00 EAT)</span><strong>${esc(booking.checkOutDate)}</strong> (${nights} night${nights > 1 ? 's' : ''})</div>
           <div><span class="ilo-meta-k">GUEST DETAILS</span><strong>${esc(booking.guestName || 'Guest')}</strong><br><small style="color:var(--white-muted);">${esc(booking.guestPhone || '')}</small></div>
           <div><span class="ilo-meta-k">ITEMIZED TOTAL</span><strong style="color:var(--gold-light);font-size:1.06rem;">${formatTzs(booking.totalTzs)}</strong><br><small style="color:var(--white-muted);">${nights} &times; ${formatTzs(nightly)} / night</small></div>
           ${etaDisplay ? `<div><span class="ilo-meta-k">EXPECTED ARRIVAL</span><strong>${esc(etaDisplay)}</strong>${pre?.arrivalMode ? ` <small style="color:var(--white-muted);">(${esc(pre.arrivalMode)})</small>` : ''}</div>` : ''}
@@ -701,23 +938,21 @@
         ${notesDisplay ? `<div class="ilo-pass-notes"><strong>Preferences &amp; Notes:</strong> ${esc(notesDisplay)}</div>` : ''}
 
         <div class="ilo-pass-actions">
-          <button type="button" class="btn btn-primary" data-pass-print>Print Pass &amp; Folio</button>
-          <button type="button" class="btn btn-outline" data-pass-ics>Add to Calendar (.ics)</button>
-          ${whatsapp ? `<a href="${waHref}" target="_blank" rel="noopener" class="btn btn-outline">WhatsApp Branch</a>` : ''}
-          ${phone ? `<a href="tel:${esc(phone)}" class="btn btn-outline">Call ${esc(phone)}</a>` : ''}
+          <button type="button" class="btn btn-primary" data-pass-pdf>Download Booking</button>
+          <button type="button" class="btn btn-outline" data-pass-share>Share</button>
         </div>
 
         ${opts.hideHubCta ? '' : `
           <div class="ilo-pass-optional-cta">
-            <span>✓ Saved on this device — complete Express Pre-Check-In or sync passes in your Guest Account anytime.</span>
-            <a href="/portal?ref=${encodeURIComponent(booking.bookingRef)}#guest-hub">Open Guest Account &amp; Express Check-In &rarr;</a>
+            <span>✓ Saved on this device — manage your stay anytime in your Guest Profile.</span>
+            <a href="/portal?ref=${encodeURIComponent(booking.bookingRef)}#guest-hub">Open Guest Profile &rarr;</a>
           </div>
         `}
       </div>
     `;
   }
 
-  function wirePassActions(container, booking) {
+  function wirePassActions(container, booking, opts = {}) {
     if (!container || !booking) return;
     const copyBtn = container.querySelector('[data-pass-copy]');
     if (copyBtn) {
@@ -732,13 +967,144 @@
         }
       });
     }
-    const printBtn = container.querySelector('[data-pass-print]');
-    if (printBtn) {
-      printBtn.addEventListener('click', () => printFolioAndRegistrationCard(booking));
+    const pdfBtn = container.querySelector('[data-pass-pdf]');
+    if (pdfBtn) {
+      pdfBtn.addEventListener('click', async () => {
+        const orig = pdfBtn.textContent;
+        pdfBtn.disabled = true;
+        pdfBtn.textContent = 'Generating PDF...';
+        const res = await downloadBookingPdf(booking, opts);
+        pdfBtn.disabled = false;
+        pdfBtn.textContent = res.ok ? '✓ Downloaded' : orig;
+        if (res.ok) setTimeout(() => { if (pdfBtn.isConnected) pdfBtn.textContent = orig; }, 2200);
+      });
     }
-    const icsBtn = container.querySelector('[data-pass-ics]');
-    if (icsBtn) {
-      icsBtn.addEventListener('click', () => downloadCalendarInvite(booking));
+    const shareBtn = container.querySelector('[data-pass-share]');
+    if (shareBtn) {
+      shareBtn.addEventListener('click', async () => {
+        const res = await shareBookingSummary(booking);
+        if (res === 'copied') {
+          shareBtn.textContent = '✓ Copied';
+          setTimeout(() => { shareBtn.textContent = 'Share'; }, 1800);
+        } else if (res === 'shared') {
+          shareBtn.textContent = '✓ Shared';
+          setTimeout(() => { shareBtn.textContent = 'Share'; }, 1800);
+        }
+      });
+    }
+  }
+
+  /* ---- Pure Guest Confirmation HTML (Zero Account, Auto-Download + Download Booking + Share) ---- */
+  function buildGuestConfirmationHtml(booking) {
+    const meta = resolveBranchMeta(booking);
+    const hotelName = booking.hotelName || meta.name;
+    const nights = Math.max(1, Number(booking.nights || 1) || 1);
+    const nightly = Number(booking.pricePerNightTzs || 0);
+    const ref = String(booking.bookingRef || 'pass').trim().toUpperCase();
+    const safeFileRef = ref.replace(/[^A-Za-z0-9_-]/g, '') || 'pass';
+    const filename = `Ilongostan-${safeFileRef}.pdf`;
+    const directUrl = getBookingPdfDownloadUrl(booking);
+
+    return `
+      <div class="ilo-guest-confirm-card">
+        <div class="ilo-pass-status">&#10003; BOOKING CONFIRMED</div>
+
+        <div class="ilo-guest-pdf-box">
+          <div class="ilo-guest-pdf-status" data-guest-pdf-status>
+            Sending <strong>${esc(filename)}</strong> to your device downloads...
+          </div>
+          <div class="ilo-guest-pdf-actions">
+            <a
+              class="btn btn-primary ilo-guest-pdf-btn"
+              data-guest-pdf-btn
+              href="${esc(directUrl)}"
+              download="${esc(filename)}"
+            >&#11015; Download Booking</a>
+            <button type="button" class="btn btn-outline" data-pass-share>Share</button>
+          </div>
+          <div class="ilo-guest-pdf-note">
+            Didn&apos;t see the automatic download? Tap Download Booking anytime.
+          </div>
+        </div>
+
+        <div class="ilo-pass-ref-row" style="margin:12px 0 10px;">
+          <div>
+            <div class="ilo-pass-label">BOOKING REFERENCE</div>
+            <div class="ilo-receipt-ref">${esc(ref)}</div>
+          </div>
+          <button type="button" class="ilo-copy-btn" data-pass-copy="${esc(ref)}">Copy Ref</button>
+        </div>
+
+        <div class="ilo-summary-box" style="margin-bottom:14px;">
+          <div><span class="ilo-meta-k">PROPERTY &amp; ROOM</span><strong>${esc(hotelName)}</strong><br><small style="color:var(--white-muted);">Room ${esc(booking.roomName)}${booking.roomTypeName ? ` · ${esc(booking.roomTypeName)}` : ''}</small></div>
+          <div><span class="ilo-meta-k">GUEST</span><strong>${esc(booking.guestName || '')}</strong><br><small style="color:var(--white-muted);">${esc(booking.guestPhone || '')}</small></div>
+          <div><span class="ilo-meta-k">CHECK-IN (FROM 13:00 EAT)</span><strong>${esc(booking.checkInDate)}</strong></div>
+          <div><span class="ilo-meta-k">CHECK-OUT (BY 10:00 EAT)</span><strong>${esc(booking.checkOutDate)}</strong> (${nights} night${nights > 1 ? 's' : ''})</div>
+          ${booking.expectedArrivalTime ? `<div><span class="ilo-meta-k">EXPECTED ARRIVAL</span><strong>${esc(booking.expectedArrivalTime)} EAT</strong></div>` : ''}
+          <div><span class="ilo-meta-k">TOTAL DUE AT RECEPTION</span><strong style="color:var(--gold-light);font-size:1.05rem;">${formatTzs(booking.totalTzs)}</strong><br><small style="color:var(--white-muted);">${nights} &times; ${formatTzs(nightly)} · TZS 0 online</small></div>
+        </div>
+
+        <div class="ilo-guest-confirm-foot">
+          <button type="button" class="btn btn-outline" data-guest-done style="width:100%;justify-content:center;">Done</button>
+        </div>
+      </div>
+    `;
+  }
+
+  function wireGuestConfirmationActions(container, booking) {
+    if (!container || !booking) return;
+    const copyBtn = container.querySelector('[data-pass-copy]');
+    if (copyBtn) {
+      copyBtn.addEventListener('click', async () => {
+        const ref = copyBtn.getAttribute('data-pass-copy') || booking.bookingRef;
+        try {
+          await navigator.clipboard.writeText(ref);
+          copyBtn.textContent = '✓ Copied';
+          setTimeout(() => { if (copyBtn.isConnected) copyBtn.textContent = 'Copy Ref'; }, 1800);
+        } catch {
+          copyBtn.textContent = ref;
+        }
+      });
+    }
+    const pdfBtn = container.querySelector('[data-guest-pdf-btn]');
+    if (pdfBtn) {
+      pdfBtn.addEventListener('click', async e => {
+        e.preventDefault();
+        if (pdfBtn.dataset.downloading === '1') return;
+        pdfBtn.dataset.downloading = '1';
+        const orig = '\u2B07 Download Booking';
+        pdfBtn.textContent = 'Downloading...';
+        const res = await downloadBookingPdf(booking, { isGuest: true });
+        pdfBtn.dataset.downloading = '';
+        pdfBtn.textContent = res.ok ? '✓ Downloaded' : orig;
+        const statusEl = container.querySelector('[data-guest-pdf-status]');
+        if (res.ok && statusEl) {
+          const fname = res.filename || `Ilongostan-${String(booking.bookingRef || 'pass').toUpperCase()}.pdf`;
+          statusEl.innerHTML = `&#10003; Downloaded <strong>${esc(fname)}</strong> to your device.`;
+        }
+        if (res.ok) {
+          setTimeout(() => { if (pdfBtn.isConnected) pdfBtn.textContent = orig; }, 2200);
+        }
+      });
+    }
+    const shareBtn = container.querySelector('[data-pass-share]');
+    if (shareBtn) {
+      shareBtn.addEventListener('click', async () => {
+        const res = await shareBookingSummary(booking);
+        if (res === 'copied') {
+          shareBtn.textContent = '✓ Copied';
+          setTimeout(() => { if (shareBtn.isConnected) shareBtn.textContent = 'Share'; }, 1800);
+        } else if (res === 'shared') {
+          shareBtn.textContent = '✓ Shared';
+          setTimeout(() => { if (shareBtn.isConnected) shareBtn.textContent = 'Share'; }, 1800);
+        }
+      });
+    }
+    const doneBtn = container.querySelector('[data-guest-done]');
+    if (doneBtn) {
+      doneBtn.addEventListener('click', () => {
+        window.IlongostanBooking?.closeBookingModal?.();
+      });
     }
   }
 
@@ -746,6 +1112,7 @@
     BRANCH_META,
     esc,
     formatTzs,
+    safeSignatureUrl,
     resolveBranchMeta,
     getDirectionsUrl,
     buildQrPayload,
@@ -777,9 +1144,16 @@
     computeCheckinReadiness,
     downloadCalendarInvite,
     buildFolioHtml,
+    buildTaxiCardHtml,
+    shareBookingSummary,
     printFolioAndRegistrationCard,
-    printPass,
+    buildPdfExtrasPayload,
+    getBookingPdfDownloadUrl,
+    downloadBookingPdf,
+    emailBookingPdf,
     buildPassHtml,
     wirePassActions,
+    buildGuestConfirmationHtml,
+    wireGuestConfirmationActions,
   };
 })();

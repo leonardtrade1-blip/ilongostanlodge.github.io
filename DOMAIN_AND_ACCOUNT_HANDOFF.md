@@ -13,41 +13,28 @@ Your Cloudflare-First 3-Hotel Showcase & Two-Way Booking Platform is **live on i
 ---
 
 ## 2. Current Live Endpoints
-- **Website Worker + Static Assets (`leonardtrade1@gmail.com`)**: `https://ilongostan-lodge-web.ilongostanlodge.workers.dev`
+- **Live Production Website (`leonardtrade1@gmail.com`)**: `https://ilongostan.com` (`www.ilongostan.com` and `ilongostan-lodge-web.ilongostanlodge.workers.dev` -> `301` canonical redirect to `https://ilongostan.com`)
   - `/` — Unified 3-Hotel Showcase + Live Availability Search Bar
-  - `/dodoma.html` — Dodoma Flagship (17 Rooms, Tour Videos, 5-Tier Room Explorer, Live PMS Booking)
-  - `/mbeya.html` — Mbeya Southern Highlands (16 Rooms, Live PMS Booking)
-  - `/dar.html` — Dar es Salaam Airport Rd (13 Rooms, Live PMS Booking)
-  - `/portal.html` (`/my-bookings`) — Returning Guest Portal (Reference Lookup + Guest Account + Cancel)
-  - `/sitemap.xml` & `/robots.txt` — Dynamically mirror whichever domain (`workers.dev` or `.com`) receives the request
+  - `/dodoma` — Dodoma Flagship (17 Rooms, Tour Videos, 5-Tier Room Explorer, Live PMS Booking)
+  - `/mbeya` — Mbeya Southern Highlands (16 Rooms, Live PMS Booking)
+  - `/dar` (`/dar-es-salaam` -> `301`) — Dar es Salaam Airport Rd (13 Rooms, Live PMS Booking)
+  - `/portal` (`/my-bookings` -> `301`) — Returning Guest Portal (Reference Lookup + Guest Account + Cancel)
+  - `/privacy` — Guest Data, Firebase Auth & Transactional Email Privacy Policy
+  - `/sitemap.xml` & `/robots.txt` — Canonical `https://ilongostan.com` image-annotated sitemap & crawler rules
 - **Website D1 SQL Database**: `ilongostan-lodge-db` (`81d32e5b-ad17-4af1-976f-689e55bf1e5a`)
-- **HOTEL PMS Gateway Worker (`leonardmalaysian@gmail.com`)**: `https://ilongostan-hotel-gateway.leonardmalaysian.workers.dev`
+- **HOTEL PMS Gateway Worker (`leonardmalaysian@gmail.com`)**: `https://ilongostan-hotel-gateway.leonardmalaysian.workers.dev` (`WEBSITE_SYNC_WEBHOOK_URL = "https://ilongostan.com/webhooks/pms-sync"`)
 - **Staff PWA / Updater Hosting (`leonardmalaysian@gmail.com`)**: `https://hotel-de5f8.web.app`
 
 ---
 
-## 3. Turnkey `.com` Domain Cutover (Cloudflare Registrar — Zero Downtime)
-Your Worker already supports `CANONICAL_DOMAIN` (`www.` -> apex `301` redirect), dynamic host-aware `/sitemap.xml` + `/robots.txt`, and a one-command cutover script.
+## 3. Custom Domain Configuration (`ilongostan.com` — LIVE)
+`ilongostan.com` and `www.ilongostan.com` are attached as Cloudflare Workers Custom Domains on `ilongostan-lodge-web` (`wrangler.toml`: `CANONICAL_DOMAIN = "ilongostan.com"`, `SITE_ORIGIN = "https://ilongostan.com"`, `BOOKING_FROM_EMAIL = "bookings@ilongostan.com"`), with `HOTEL\server\free-worker\wrangler.toml` `WEBSITE_SYNC_WEBHOOK_URL` pointing to `https://ilongostan.com/webhooks/pms-sync`.
 
-When you are ready to buy your `.com` domain:
-1. Open Cloudflare Registrar under **`leonardtrade1@gmail.com`**:
-   - https://dash.cloudflare.com/162bb8e9ee91cf94c58f149168e03ec4/domains/register
-   - Search and purchase your `.com` domain (e.g., `ilongostanlodge.com`, ~\$10.44/yr).
-2. Run our 1-command cutover script from `C:\Users\MKT\Desktop\WEBSITE`:
-   ```powershell
-   npm run domain:attach -- yourdomain.com --update-pms
-   ```
-   *(Pass `--dry-run` first if you want to preview changes to `wrangler.toml` before deploying.)*
-   That command automatically verifies your active zone on account `162bb8e9ee91cf94c58f149168e03ec4`, sets `SITE_ORIGIN`, `CANONICAL_DOMAIN`, `BOOKING_FROM_EMAIL`, and Custom Domain `routes` (`yourdomain.com` + `www.yourdomain.com`), deploys `ilongostan-lodge-web` with automatic Cloudflare Universal SSL, and updates `HOTEL\server\free-worker\wrangler.toml` `WEBSITE_SYNC_WEBHOOK_URL`.
-3. If `--update-pms` updated the PMS webhook URL, redeploy `ilongostan-hotel-gateway` under **`leonardmalaysian@gmail.com`** (without `CLOUDFLARE_API_TOKEN` set):
-   ```powershell
-   cd C:\Users\MKT\Desktop\HOTEL\server\free-worker
-   node build.cjs
-   npx wrangler deploy
-   ```
-4. Complete the two 1-click dashboard steps for your new `.com` domain:
-   - **Firebase Auth Authorized Domains** (`ilongostan-lodge-guests-tz`): Add `yourdomain.com` at https://console.firebase.google.com/project/ilongostan-lodge-guests-tz/authentication/settings (and enable **Google** / **Email/Password** sign-in at https://console.firebase.google.com/project/ilongostan-lodge-guests-tz/authentication/providers).
-   - **Cloudflare Email Routing**: Enable Email Routing on `yourdomain.com` (`bookings@yourdomain.com` -> `ilongo1@yahoo.com` and/or Worker `email()` handler) at `https://dash.cloudflare.com/162bb8e9ee91cf94c58f149168e03ec4`.
+If you ever need to attach another `.com` domain, run from `C:\Users\MKT\Desktop\WEBSITE`:
+```powershell
+npm run domain:attach -- yourdomain.com --update-pms
+```
+*(Pass `--dry-run` first to preview `wrangler.toml` changes, then redeploy `C:\Users\MKT\Desktop\HOTEL\server\free-worker` under `leonardmalaysian@gmail.com`.)*
 
 ---
 
@@ -55,11 +42,16 @@ When you are ready to buy your `.com` domain:
 - **Cloudflare R2 Bucket** (optional when uploading >25 MB of new photos or enabling nightly R2 SQL backups):
   Enable R2 in `https://dash.cloudflare.com/162bb8e9ee91cf94c58f149168e03ec4/r2/overview`, run `npx wrangler r2 bucket create ilongostan-media` and `npm run media:sync-r2`, uncomment `[[r2_buckets]]` in `wrangler.toml`, and `npx wrangler deploy`.
 - **Cloudflare Queues**: Currently D1 `sync_retry_queue` + `*/5 * * * *` Cron handles retries Free. To add Queue consumer delivery later, run `npx wrangler queues create ilongostan-sync-retry` and uncomment `[[queues.*]]` in `wrangler.toml`.
+- **Zero-Cost Signed-In Guest PDF Email (`ILONGOSTAN` via `leonardtrade1@gmail.com`)**:
+  - Primary: **Gmail REST API v1** (500 emails/day free, Production unverified app status, non-expiring OAuth2 refresh token) sending All-in-One PDFs (`Booking Details + Express Check-In QR + Official TZS Receipt`) as `ILONGOSTAN <leonardtrade1@gmail.com>` with `Reply-To: ilongostanhotels@gmail.com`.
+  - Automatic Fallback: **Google Apps Script Web App (`scripts/google-apps-script-mailer.gs`)** (100 emails/day free, zero token expiry).
+  - Custom Domain Upgrade: Once `CANONICAL_DOMAIN` is attached, optionally set `BREVO_API_KEY` (300/day free) or `RESEND_API_KEY` (100/day free) via `npx wrangler secret put` to switch `From:` to `ILONGOSTAN <bookings@yourdomain.com>` automatically.
 
 ---
 
 ## 5. Secrets & Credential Locations (Never Commit to Git)
 - Website Cloudflare API Token (`162bb8e9ee91cf94c58f149168e03ec4`): `C:\Users\MKT\.hotel-release-secrets\cloudflare-website-api-token.txt`
+- Zero-Cost Gmail Mailer Relay Backup: `C:\Users\MKT\.hotel-release-secrets\gmail-mailer-secrets.json`
 - PMS Cloudflare Wrangler Backup (`a654024ea5840add5e167dbbd7e2ff4f`): `C:\Users\MKT\.hotel-release-secrets\wrangler-pms-leonardmalaysian.toml`
 - Shared Cross-Account HMAC Bridge Secret (`WEBSITE_BRIDGE_SECRET`): `C:\Users\MKT\.hotel-release-secrets\website-bridge-secret.txt`
 - Website repo GitHub push (when ready to sync `leonardtrade1-blip/ilongostanlodge.github.io`):
@@ -68,3 +60,20 @@ When you are ready to buy your `.com` domain:
   git push origin main
   ```
   *(Recommended: set repo visibility to Private in GitHub Settings → Danger Zone, add `CLOUDFLARE_API_TOKEN` & `WEBSITE_BRIDGE_SECRET` to GitHub Actions Secrets, then link GitHub under Cloudflare Workers & Pages → Builds for automatic PR previews + `main` auto-deploy.)*
+
+---
+
+## 6. Disaster Recovery & Rollback Runbook
+- **Backup Remote D1 Database:**
+  ```powershell
+  $env:CLOUDFLARE_API_TOKEN = (Get-Content C:\Users\MKT\.hotel-release-secrets\cloudflare-website-api-token.txt -Raw).Trim()
+  $env:CLOUDFLARE_ACCOUNT_ID = "162bb8e9ee91cf94c58f149168e03ec4"
+  npx wrangler d1 export ilongostan-lodge-db --remote --output .\d1-backup.sql
+  ```
+- **Instant Worker Rollback:**
+  ```powershell
+  npx wrangler deployments list
+  npx wrangler rollback
+  ```
+- **Force Full 3-Lodge PMS Resync:** Trigger signed `POST https://<site-origin>/api/admin/sync-now` with `WEBSITE_BRIDGE_SECRET` HMAC headers, or wait at most 5 minutes for the `*/5 * * * *` Cron trigger.
+- **Front-Desk Manual Fallback:** If Cloudflare or internet connectivity degrades, reception terminals continue working offline-first inside the HOTEL PWA (`https://hotel-de5f8.web.app`), and guests are automatically shown 24/7 branch phone/WhatsApp contacts (`0744 306 626` Dodoma, `0767 306 626` Mbeya, `0759 306 656` Dar es Salaam).

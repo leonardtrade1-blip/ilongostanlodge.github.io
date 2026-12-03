@@ -3,25 +3,42 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta name="description" content="ILONGOSTAN LODGE Guest Account &amp; Express Check-In Hub — Manage bookings, complete pre-arrival check-in, access Digital QR Passes &amp; Folios, save stay preferences, and book faster across Dodoma, Mbeya, and Dar es Salaam.">
+  <meta name="description" content="ILONGOSTAN LODGE Guest Profile &amp; Express Check-In Hub — Manage bookings, complete pre-arrival check-in, access Digital QR Passes, save stay preferences, and reserve faster across Dodoma, Mbeya, and Dar es Salaam.">
+  <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1">
   <meta name="theme-color" content="#07070d">
-  <link rel="canonical" href="https://ilongostan-lodge-web.ilongostanlodge.workers.dev/portal">
-  <meta property="og:title" content="Guest Account, Express Check-In &amp; QR Passes — ILONGOSTAN LODGE">
-  <meta property="og:description" content="Manage your reservations, complete Express Pre-Check-In, print folios &amp; QR passes, or look up any booking without an account.">
+  <link rel="canonical" href="https://ilongostan.com/portal">
+  <meta property="og:site_name" content="ILONGOSTAN LODGE">
+  <meta property="og:locale" content="en_TZ">
+  <meta property="og:title" content="My Bookings &amp; Express Check-In — ILONGOSTAN LODGE">
+  <meta property="og:description" content="Manage your reservations, complete Express Pre-Check-In, view QR passes, or look up any booking without signing in.">
   <meta property="og:type" content="website">
-  <meta property="og:url" content="https://ilongostan-lodge-web.ilongostanlodge.workers.dev/portal">
-  <meta property="og:image" content="https://ilongostan-lodge-web.ilongostanlodge.workers.dev/media/tour/IMG-20260330-WA0016.webp">
-  <title>Guest Account, Express Check-In &amp; QR Passes — ILONGOSTAN LODGE</title>
-  <link rel="stylesheet" href="/assets/css/style.css?v=5.0">
-  <link rel="stylesheet" href="/assets/css/booking.css?v=5.0">
-  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🏨</text></svg>">
+  <meta property="og:url" content="https://ilongostan.com/portal">
+  <meta property="og:image" content="https://ilongostan.com/media/tour/IMG-20260330-WA0016.webp?v=hd2">
+  <meta property="og:image:alt" content="ILONGOSTAN LODGE Guest Profile and Express Check-In">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="My Bookings &amp; Express Check-In — ILONGOSTAN LODGE">
+  <meta name="twitter:description" content="Manage your reservations, complete Express Pre-Check-In, view QR passes, or look up any booking without signing in.">
+  <meta name="twitter:image" content="https://ilongostan.com/media/tour/IMG-20260330-WA0016.webp?v=hd2">
+  <title>My Bookings &amp; Express Check-In — ILONGOSTAN LODGE</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="/assets/css/style.css?v=10.5">
+  <link rel="stylesheet" href="/assets/css/booking.css?v=11.0">
+  <link rel="icon" href="/favicon.ico" sizes="48x48">
+  <link rel="icon" type="image/png" sizes="48x48" href="/favicon-48x48.png">
+  <link rel="icon" type="image/png" sizes="96x96" href="/favicon-96x96.png">
+  <link rel="icon" type="image/png" sizes="192x192" href="/favicon-192x192.png">
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
+  <link rel="manifest" href="/site.webmanifest">
 </head>
 <body>
+  <a class="skip-link" href="#main-content">Skip to main content</a>
   <div class="nav-overlay"></div>
-  <nav class="navbar scrolled" id="navbar">
+  <nav class="navbar scrolled" id="navbar" aria-label="Main navigation">
     <div class="nav-container">
       <a href="/" class="nav-brand">
-        <div class="nav-logo-icon">IL</div>
+        <div class="nav-logo-icon"><img src="/favicon-96x96.png" alt="" width="36" height="36" decoding="async"></div>
         <span class="nav-logo">Ilongostan Lodge</span>
       </a>
       <div class="nav-links" id="navLinks">
@@ -30,18 +47,25 @@
         <a href="/mbeya" class="nav-link">Mbeya</a>
         <a href="/dar" class="nav-link">Dar es Salaam</a>
         <a href="/portal" class="nav-link active">My Bookings</a>
-        <a href="/#branches" class="nav-cta">New Booking</a>
+        <a href="/#quick-book" class="nav-cta">New Booking</a>
       </div>
-      <div class="nav-toggle" id="navToggle"><span></span><span></span><span></span></div>
+      <button type="button" class="nav-toggle" id="navToggle" aria-label="Toggle navigation menu" aria-expanded="false"><span></span><span></span><span></span></button>
     </div>
   </nav>
 
+  <main id="main-content">
+    <noscript>
+      <div class="ilo-alert error" style="margin:92px auto 0;max-width:960px;">
+        JavaScript is required to manage bookings, view QR Passes, or sign into your Guest Profile. Call 24/7 Reception directly: Dodoma <a href="tel:0744306626">0744 306 626</a> · Mbeya <a href="tel:0767306626">0767 306 626</a> · Dar es Salaam <a href="tel:0759306656">0759 306 656</a>.
+      </div>
+    </noscript>
+
   <section class="portal-hero" id="portalHeroSection">
     <div class="container">
-      <div class="section-tag">Guest Account &amp; Express Check-In</div>
-      <h1 class="section-title" style="text-align:left;margin-bottom:10px;">Your Stay <span class="highlight">Command Center</span></h1>
+      <div class="section-tag">Guest Profile &amp; Express Check-In</div>
+      <h1 class="section-title" style="text-align:left;margin-bottom:10px;">Your Stay <span class="highlight">Hub</span></h1>
       <p style="color:var(--white-muted);max-width:780px;">
-        <strong>No account is required to book or check in</strong> — retrieve your QR Check-In Pass below anytime. Sign in with <strong>Gmail / Google</strong> to unlock your personal hotel account: Express Pre-Check-In, Digital Registration Cards, saved room preferences, 1-click rebooking, and private Zero-DB Google Drive sync.
+        Retrieve your booking pass anytime with just your reference, or sign in with <strong>Gmail</strong> to receive one automatic confirmation email per booking, keep your stay history and preferences privately in your Google account, and complete Express Pre-Check-In before arrival.
       </p>
     </div>
   </section>
@@ -74,36 +98,38 @@
           </div>
 
           <div class="portal-card" id="guest-hub" style="margin-bottom:0;">
-            <div style="font-size:0.75rem;color:var(--gold);text-transform:uppercase;letter-spacing:1.8px;margin-bottom:6px;">Returning Guest Account</div>
-            <h2 style="font-family:var(--font-heading);font-size:1.5rem;margin-bottom:12px;">Sign In Via Gmail or Email</h2>
+            <div style="font-size:0.75rem;color:var(--gold);text-transform:uppercase;letter-spacing:1.8px;margin-bottom:6px;">Free Guest Profile &bull; 1-Click Gmail Sign-In</div>
+            <h2 style="font-family:var(--font-heading);font-size:1.5rem;margin-bottom:12px;">Sign In with Gmail</h2>
             <div id="portalAuthBox"></div>
           </div>
         </div>
       </div>
     </div>
   </section>
+  </main>
 
   <footer class="footer">
     <div class="container">
       <div class="footer-bottom">
-        <div class="footer-copyright">&copy; 2026 ILONGOSTAN LODGE.</div>
+        <div class="footer-copyright">&copy; <span data-current-year>2026</span> ILONGOSTAN LODGE.</div>
         <div style="display:flex;gap:18px;font-size:0.85rem;">
           <a href="/">Home</a>
           <a href="/dodoma">Dodoma</a>
           <a href="/mbeya">Mbeya</a>
           <a href="/dar">Dar es Salaam</a>
+          <a href="/privacy">Privacy Policy</a>
         </div>
       </div>
     </div>
   </footer>
 
   <button class="back-to-top" id="backToTop" aria-label="Back to top">&uarr;</button>
-  <script src="/assets/js/firebase-guest-config.js?v=5.0"></script>
-  <script src="/assets/js/qrcode.min.js?v=5.0"></script>
-  <script src="/assets/js/qr-pass.js?v=5.0"></script>
-  <script src="/assets/js/google-vault.js?v=5.0"></script>
-  <script src="/assets/js/booking-engine.js?v=5.0"></script>
-  <script src="/assets/js/guest-portal.js?v=5.0"></script>
-  <script src="/assets/js/site.js?v=5.0"></script>
+  <script defer src="/assets/js/firebase-guest-config.js?v=10.0"></script>
+  <script defer src="/assets/js/qrcode.min.js?v=10.0"></script>
+  <script defer src="/assets/js/qr-pass.js?v=11.0"></script>
+  <script defer src="/assets/js/google-vault.js?v=11.0"></script>
+  <script defer src="/assets/js/booking-engine.js?v=11.0"></script>
+  <script defer src="/assets/js/guest-portal.js?v=11.0"></script>
+  <script defer src="/assets/js/site.js?v=10.4"></script>
 </body>
 </html>

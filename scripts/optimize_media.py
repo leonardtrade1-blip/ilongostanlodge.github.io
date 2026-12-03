@@ -15,8 +15,8 @@ SOURCE_GROUPS = [
     ("rooms/queen", ROOT / "rooms explore" / "DELUXE" / "ROYAL" / "QUEEN" / "ROOM PICS FOR THE QUEEN ROOM"),
 ]
 
-MAX_MAIN_WIDTH = 1600
-THUMB_WIDTH = 400
+MAX_MAIN_EDGE = 2560
+THUMB_WIDTH = 960
 
 
 def optimize_group(rel_group: str, src_dir: Path, manifest: dict):
@@ -32,31 +32,33 @@ def optimize_group(rel_group: str, src_dir: Path, manifest: dict):
         orig_bytes = src.stat().st_size
         with Image.open(src) as im:
             im = ImageOps.exif_transpose(im)
-            if src.name == "20260401_095940.jpg":
-                im = im.rotate(-90, expand=True)
-            if im.mode not in ("RGB", "RGBA"):
-                im = im.convert("RGB")
-            elif im.mode == "RGBA":
+            if im.mode != "RGB":
                 im = im.convert("RGB")
 
             w, h = im.size
-            if w > MAX_MAIN_WIDTH:
-                new_h = max(1, int(round(h * (MAX_MAIN_WIDTH / float(w)))))
-                main_im = im.resize((MAX_MAIN_WIDTH, new_h), Image.Resampling.LANCZOS)
+            longest = max(w, h)
+            if longest > MAX_MAIN_EDGE:
+                scale = MAX_MAIN_EDGE / float(longest)
+                new_w = max(1, int(round(w * scale)))
+                new_h = max(1, int(round(h * scale)))
+                main_im = im.resize((new_w, new_h), Image.Resampling.LANCZOS)
             else:
                 main_im = im.copy()
 
             mw, mh = main_im.size
-            thumb_h = max(1, int(round(mh * (THUMB_WIDTH / float(mw)))))
-            thumb_im = main_im.resize((THUMB_WIDTH, thumb_h), Image.Resampling.LANCZOS)
+            if mw > THUMB_WIDTH:
+                thumb_h = max(1, int(round(mh * (THUMB_WIDTH / float(mw)))))
+                thumb_im = main_im.resize((THUMB_WIDTH, thumb_h), Image.Resampling.LANCZOS)
+            else:
+                thumb_im = main_im.copy()
 
             webp_path = out_dir / f"{stem}.webp"
             avif_path = out_dir / f"{stem}.avif"
             thumb_path = out_dir / f"{stem}-thumb.webp"
 
-            main_im.save(webp_path, format="WEBP", quality=78, method=6)
-            main_im.save(avif_path, format="AVIF", quality=52, speed=6)
-            thumb_im.save(thumb_path, format="WEBP", quality=74, method=6)
+            main_im.save(webp_path, format="WEBP", quality=92, method=6)
+            main_im.save(avif_path, format="AVIF", quality=82, speed=5)
+            thumb_im.save(thumb_path, format="WEBP", quality=88, method=6)
 
             webp_bytes = webp_path.stat().st_size
             avif_bytes = avif_path.stat().st_size
