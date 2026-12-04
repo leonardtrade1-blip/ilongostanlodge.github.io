@@ -3377,15 +3377,41 @@ test('Hotel 06:00 EAT business-day rollover, 13:00 check-in / 10:00 check-out sc
 
   for (const page of ['index.html', 'dodoma.html', 'mbeya.html', 'dar.html', 'portal.html']) {
     const html = fs.readFileSync(path.join(ROOT, 'public', page), 'utf8');
-    assert.match(html, /booking-engine\.js\?v=11\.1/, `${page} missing booking-engine.js?v=11.1`);
-    assert.match(html, /qr-pass\.js\?v=11\.1/, `${page} missing qr-pass.js?v=11.1`);
-    assert.match(html, /booking\.css\?v=11\.1/, `${page} missing booking.css?v=11.1`);
+    assert.match(html, /booking-engine\.js\?v=12\.0/, `${page} missing booking-engine.js?v=12.0`);
+    assert.match(html, /qr-pass\.js\?v=12\.0/, `${page} missing qr-pass.js?v=12.0`);
+    assert.match(html, /booking\.css\?v=12\.0/, `${page} missing booking.css?v=12.0`);
     assert.equal(/\b(?:14:00|11:00)\b/.test(html), false, `${page} still contains stale 14:00 or 11:00`);
     if (page !== 'portal.html') {
       assert.match(html, /"checkinTime":\s*"13:00"/, `${page} JSON-LD checkinTime must be 13:00`);
       assert.match(html, /"checkoutTime":\s*"10:00"/, `${page} JSON-LD checkoutTime must be 10:00`);
     } else {
-      assert.match(html, /guest-portal\.js\?v=11\.1/, 'portal.html missing guest-portal.js?v=11.1');
+      assert.match(html, /guest-portal\.js\?v=12\.0/, 'portal.html missing guest-portal.js?v=12.0');
     }
   }
+
+  // 5. Modern Hotel Dual-Month Date-Range Picker grid helpers & past-day omission
+  assert.equal(vmSandbox.IlongostanBooking.formatShortStayDate('2026-12-03'), 'Thu, Dec 3');
+  assert.equal(vmSandbox.IlongostanBooking.formatFullStayDate('2026-12-04'), 'Fri, 4 Dec 2026');
+
+  const gridBeforeCutoff = vmSandbox.IlongostanBooking.buildCalendarMonthGrid(2026, 3, '2026-04-13', '2027-06-01');
+  const flatBefore = gridBeforeCutoff.weeks.flat();
+  assert.equal(flatBefore.some(c => c.iso === '2026-04-12'), false);
+  assert.equal(flatBefore.some(c => c.type === 'day' && c.iso === '2026-04-13'), true);
+
+  const gridAfterCutoff = vmSandbox.IlongostanBooking.buildCalendarMonthGrid(2026, 3, '2026-04-14', '2027-06-01');
+  const flatAfter = gridAfterCutoff.weeks.flat();
+  assert.equal(flatAfter.some(c => c.iso === '2026-04-13'), false);
+  assert.equal(flatAfter.find(c => c.type === 'day')?.iso, '2026-04-14');
+
+  const lateMonthGrid = vmSandbox.IlongostanBooking.buildCalendarMonthGrid(2026, 3, '2026-04-28', '2027-06-01');
+  assert.equal(lateMonthGrid.weeks.length, 1);
+  assert.equal(lateMonthGrid.weeks[0][0].type, 'blank');
+  assert.equal(lateMonthGrid.weeks[0][1].type, 'blank');
+  assert.equal(lateMonthGrid.weeks[0][2].iso, '2026-04-28');
+  assert.equal(lateMonthGrid.weeks[0][2].type, 'day');
+
+  // attachDateRangePicker degrades safely in non-DOM test sandboxes
+  const safeNoop = vmSandbox.IlongostanBooking.attachDateRangePicker({ checkInEl: homeCiEl, checkOutEl: homeCoEl });
+  assert.equal(typeof safeNoop.sync, 'function');
+  assert.equal(typeof safeNoop.close, 'function');
 });

@@ -91,6 +91,623 @@
     return Math.max(1000, nextCutoffEatMs - eatMs);
   }
 
+  /* ========================================
+     MODERN HOTEL DUAL-MONTH DATE-RANGE PICKER
+     ======================================== */
+  const SHORT_WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+  const SHORT_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  const LONG_MONTHS = [
+    'January', 'February', 'March', 'April', 'May', 'June',
+    'July', 'August', 'September', 'October', 'November', 'December',
+  ];
+
+  function parseIsoNoonUtc(iso) {
+    const clean = String(iso || '').trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(clean)) return null;
+    const dt = new Date(`${clean}T12:00:00Z`);
+    return Number.isFinite(dt.getTime()) ? dt : null;
+  }
+
+  function formatShortStayDate(iso) {
+    const dt = parseIsoNoonUtc(iso);
+    if (!dt) return String(iso || '');
+    return `${SHORT_WEEKDAYS[dt.getUTCDay()]}, ${SHORT_MONTHS[dt.getUTCMonth()]} ${dt.getUTCDate()}`;
+  }
+
+  function formatFullStayDate(iso) {
+    const dt = parseIsoNoonUtc(iso);
+    if (!dt) return String(iso || '');
+    return `${SHORT_WEEKDAYS[dt.getUTCDay()]}, ${dt.getUTCDate()} ${SHORT_MONTHS[dt.getUTCMonth()]} ${dt.getUTCFullYear()}`;
+  }
+
+  function countStayNights(ciIso, coIso) {
+    const ciDt = parseIsoNoonUtc(ciIso);
+    const coDt = parseIsoNoonUtc(coIso);
+    if (!ciDt || !coDt) return 1;
+    const n = Math.round((coDt.getTime() - ciDt.getTime()) / 86_400_000);
+    return Number.isFinite(n) && n >= 1 ? n : 1;
+  }
+
+  function addCalendarMonths(year, monthIndex, delta) {
+    const total = year * 12 + monthIndex + delta;
+    const nextYear = Math.floor(total / 12);
+    const nextMonth = ((total % 12) + 12) % 12;
+    return { year: nextYear, monthIndex: nextMonth };
+  }
+
+  /**
+   * Builds a hotel calendar grid for (year, monthIndex).
+   * Dates before minIso (prior to the active 06:00 EAT hotel business day)
+   * are completely omitted as blank slots so rolled-over days never appear.
+   */
+  function buildCalendarMonthGrid(year, monthIndex, minIso, maxIso) {
+    const minStr = /^\d{4}-\d{2}-\d{2}$/.test(String(minIso || '')) ? String(minIso) : todayIso();
+    const maxStr = /^\d{4}-\d{2}-\d{2}$/.test(String(maxIso || '')) ? String(maxIso) : addDaysIso(minStr, 540);
+    const firstDow = new Date(Date.UTC(year, monthIndex, 1)).getUTCDay();
+    const daysInMonth = new Date(Date.UTC(year, monthIndex + 1, 0)).getUTCDate();
+    const ymPrefix = `${year}-${String(monthIndex + 1).padStart(2, '0')}`;
+    const cells = [];
+
+    for (let i = 0; i < firstDow; i++) {
+      cells.push({ type: 'blank' });
+    }
+    for (let day = 1; day <= daysInMonth; day++) {
+      const iso = `${ymPrefix}-${String(day).padStart(2, '0')}`;
+      if (iso < minStr) {
+        cells.push({ type: 'blank' });
+      } else if (iso > maxStr) {
+        cells.push({ type: 'disabled', iso, day });
+      } else {
+        cells.push({ type: 'day', iso, day });
+      }
+    }
+    while (cells.length % 7 !== 0) {
+      cells.push({ type: 'blank' });
+    }
+
+    const weeks = [];
+    for (let i = 0; i < cells.length; i += 7) {
+      const row = cells.slice(i, i + 7);
+      const isBlankRow = row.every(c => c.type === 'blank');
+      // Omit fully past leading weeks without disturbing weekday column alignment
+      if (weeks.length === 0 && isBlankRow) continue;
+      if (!isBlankRow) weeks.push(row);
+    }
+
+    return {
+      year,
+      monthIndex,
+      label: `${LONG_MONTHS[monthIndex]} ${year}`,
+      weeks,
+      hasSelectable: weeks.some(w => w.some(c => c.type === 'day')),
+    };
+  }
+
+  const CALENDAR_SVG = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>';
+  const drpRegisteredSyncs = new Set();
+  registerCutoffRescheduler(() => {
+    drpRegisteredSyncs.forEach(item => {
+      if (!item.el?.isConnected) {
+        drpRegisteredSyncs.delete(item);
+        return;
+      }
+      try { item.sync(); } catch {}
+    });
+  });
+
+  let drpActiveState = null;
+
+  function ensureDateRangePopover() {
+    let pop = document.getElementById('iloDateRangePopover');
+    let backdrop = document.getElementById('iloDateRangeBackdrop');
+    if (pop && backdrop) return { pop, backdrop };
+
+    if (!backdrop) {
+      backdrop = document.createElement('div');
+      backdrop.id = 'iloDateRangeBackdrop';
+      backdrop.className = 'ilo-drp-backdrop';
+      backdrop.hidden = true;
+      document.body.appendChild(backdrop);
+    }
+    if (!pop) {
+      pop = document.createElement('div');
+      pop.id = 'iloDateRangePopover';
+      pop.className = 'ilo-drp-popover';
+      pop.setAttribute('role', 'dialog');
+      pop.setAttribute('aria-modal', 'false');
+      pop.setAttribute('aria-label', 'Select check-in and check-out dates');
+      pop.hidden = true;
+      document.body.appendChild(pop);
+    }
+
+    if (!window.__iloDrpGlobalBound) {
+      window.__iloDrpGlobalBound = true;
+      document.addEventListener('click', e => {
+        if (!drpActiveState) return;
+        const p = document.getElementById('iloDateRangePopover');
+        const target = e.target;
+        if (p && p.contains(target)) return;
+        if (drpActiveState.triggers.some(t => t && t.contains(target))) return;
+        drpActiveState.close();
+      });
+      document.addEventListener('keydown', e => {
+        if (e.key === 'Escape' && drpActiveState) {
+          drpActiveState.close();
+        }
+      });
+      window.addEventListener('resize', () => {
+        if (drpActiveState) drpActiveState.reposition();
+      });
+    }
+    return { pop, backdrop };
+  }
+
+  function attachDateRangePicker({
+    checkInEl,
+    checkOutEl,
+    nightsBadgeEl = null,
+    maxSpanDays = 60,
+    maxFutureDays = 540,
+    variant = 'field',
+    onRangeApplied = null,
+  } = {}) {
+    const noop = { sync() {}, open() {}, close() {}, destroy() {} };
+    if (
+      typeof document === 'undefined' ||
+      typeof document.createElement !== 'function' ||
+      !checkInEl ||
+      !checkOutEl ||
+      !checkInEl.parentNode ||
+      !checkOutEl.parentNode ||
+      !document.body ||
+      typeof document.body.appendChild !== 'function'
+    ) {
+      return noop;
+    }
+
+    if (checkInEl._iloDrpHandle) {
+      try { checkInEl._iloDrpHandle.destroy(); } catch {}
+    }
+
+    checkInEl.classList.add('ilo-drp-native-hidden');
+    checkOutEl.classList.add('ilo-drp-native-hidden');
+    checkInEl.tabIndex = -1;
+    checkOutEl.tabIndex = -1;
+    checkInEl.setAttribute('aria-hidden', 'true');
+    checkOutEl.setAttribute('aria-hidden', 'true');
+
+    const ciBtn = document.createElement('button');
+    ciBtn.type = 'button';
+    ciBtn.className = variant === 'home' ? 'ilo-drp-trigger ilo-drp-trigger-ci' : 'ilo-drp-field-btn ilo-drp-field-ci';
+    ciBtn.setAttribute('aria-haspopup', 'dialog');
+    ciBtn.setAttribute('aria-expanded', 'false');
+
+    const coBtn = document.createElement('button');
+    coBtn.type = 'button';
+    coBtn.className = variant === 'home' ? 'ilo-drp-trigger ilo-drp-trigger-co' : 'ilo-drp-field-btn ilo-drp-field-co';
+    coBtn.setAttribute('aria-haspopup', 'dialog');
+    coBtn.setAttribute('aria-expanded', 'false');
+
+    checkInEl.parentNode.insertBefore(ciBtn, checkInEl.nextSibling);
+    checkOutEl.parentNode.insertBefore(coBtn, checkOutEl.nextSibling);
+
+    function syncTriggers() {
+      const minNow = todayIso();
+      const maxNow = addDaysIso(minNow, maxFutureDays);
+      let ci = checkInEl.value || minNow;
+      if (ci < minNow) ci = minNow;
+      if (ci > maxNow) ci = maxNow;
+      checkInEl.min = minNow;
+      checkInEl.max = maxNow;
+      if (checkInEl.value !== ci) checkInEl.value = ci;
+
+      const minCo = addDaysIso(ci, 1);
+      const maxCo = addDaysIso(ci, maxSpanDays);
+      let co = checkOutEl.value || minCo;
+      if (co <= ci) co = minCo;
+      if (co > maxCo) co = maxCo;
+      checkOutEl.min = minCo;
+      checkOutEl.max = maxCo;
+      if (checkOutEl.value !== co) checkOutEl.value = co;
+
+      if (variant === 'home') {
+        const ciYear = ci.slice(0, 4);
+        const coYear = co.slice(0, 4);
+        ciBtn.innerHTML = `<span class="ilo-drp-ico">${CALENDAR_SVG}</span><span class="ilo-drp-txt"><span class="ilo-drp-date">${escapeHtml(formatShortStayDate(ci))}</span><span class="ilo-drp-year">${escapeHtml(ciYear)}</span></span>`;
+        coBtn.innerHTML = `<span class="ilo-drp-ico">${CALENDAR_SVG}</span><span class="ilo-drp-txt"><span class="ilo-drp-date">${escapeHtml(formatShortStayDate(co))}</span><span class="ilo-drp-year">${escapeHtml(coYear)}</span></span>`;
+      } else {
+        ciBtn.innerHTML = `<span class="ilo-drp-ico">${CALENDAR_SVG}</span><span class="ilo-drp-date">${escapeHtml(formatFullStayDate(ci))}</span><span class="ilo-drp-caret" aria-hidden="true">▾</span>`;
+        coBtn.innerHTML = `<span class="ilo-drp-ico">${CALENDAR_SVG}</span><span class="ilo-drp-date">${escapeHtml(formatFullStayDate(co))}</span><span class="ilo-drp-caret" aria-hidden="true">▾</span>`;
+      }
+      ciBtn.setAttribute('aria-label', `Check-in date: ${formatFullStayDate(ci)}`);
+      coBtn.setAttribute('aria-label', `Check-out date: ${formatFullStayDate(co)}`);
+
+      if (nightsBadgeEl) {
+        const n = countStayNights(ci, co);
+        nightsBadgeEl.textContent = `${n} Night${n > 1 ? 's' : ''}`;
+      }
+
+      if (drpActiveState && drpActiveState.owner === handle) {
+        if (drpActiveState.draftCi && drpActiveState.draftCi < minNow) {
+          drpActiveState.draftCi = minNow;
+          drpActiveState.draftCo = '';
+          drpActiveState.stage = 'checkout';
+        }
+        drpActiveState.render();
+      }
+    }
+
+    function commitDates(nextCi, nextCo) {
+      const minNow = todayIso();
+      const maxNow = addDaysIso(minNow, maxFutureDays);
+      let ci = nextCi >= minNow ? nextCi : minNow;
+      if (ci > maxNow) ci = maxNow;
+      const minCo = addDaysIso(ci, 1);
+      const spanMaxCo = addDaysIso(ci, maxSpanDays);
+      const effectiveMaxCo = spanMaxCo <= maxNow ? spanMaxCo : maxNow;
+      let co = nextCo > ci ? nextCo : minCo;
+      if (co > effectiveMaxCo && effectiveMaxCo > ci) co = effectiveMaxCo;
+
+      checkInEl.min = minNow;
+      checkInEl.max = maxNow;
+      checkInEl.value = ci;
+      checkOutEl.min = minCo;
+      checkOutEl.max = spanMaxCo;
+      checkOutEl.value = co;
+      syncTriggers();
+      close();
+      if (typeof onRangeApplied === 'function') {
+        onRangeApplied(ci, co, countStayNights(ci, co));
+      }
+    }
+
+    function close() {
+      const pop = document.getElementById('iloDateRangePopover');
+      const backdrop = document.getElementById('iloDateRangeBackdrop');
+      if (pop) pop.hidden = true;
+      if (backdrop) backdrop.hidden = true;
+      ciBtn.classList.remove('is-open-active');
+      coBtn.classList.remove('is-open-active');
+      ciBtn.setAttribute('aria-expanded', 'false');
+      coBtn.setAttribute('aria-expanded', 'false');
+      drpActiveState = null;
+    }
+
+    function open(initialStage = 'checkin') {
+      if (drpActiveState && drpActiveState.owner === handle && drpActiveState.stage === initialStage) {
+        close();
+        return;
+      }
+      if (drpActiveState && drpActiveState.owner !== handle) {
+        drpActiveState.close();
+      }
+      syncTriggers();
+      const { pop, backdrop } = ensureDateRangePopover();
+      const minNow = todayIso();
+      const curCi = checkInEl.value >= minNow ? checkInEl.value : minNow;
+      const curCo = checkOutEl.value > curCi ? checkOutEl.value : addDaysIso(curCi, 1);
+      const ciParts = curCi.split('-').map(Number);
+      const initViewYear = ciParts[0] || Number(minNow.slice(0, 4));
+      const initViewMonth = Math.max(0, (ciParts[1] || 1) - 1);
+
+      const stateObj = {
+        owner: handle,
+        triggers: [ciBtn, coBtn],
+        stage: initialStage === 'checkout' ? 'checkout' : 'checkin',
+        draftCi: curCi,
+        draftCo: curCo,
+        hoverIso: '',
+        viewYear: initViewYear,
+        viewMonth: initViewMonth,
+        close,
+        reposition() {
+          if (pop.hidden) return;
+          const mobile = window.innerWidth <= 720;
+          backdrop.hidden = !mobile;
+          if (mobile) {
+            pop.classList.add('is-mobile-sheet');
+            pop.style.left = '';
+            pop.style.top = '';
+            pop.style.maxHeight = '';
+            return;
+          }
+          pop.classList.remove('is-mobile-sheet');
+          const anchor = stateObj.stage === 'checkout' ? coBtn : ciBtn;
+          const fallbackAnchor = checkInEl.closest('.home-date-pair') || anchor;
+          const rect = (fallbackAnchor || anchor).getBoundingClientRect();
+          const popRect = pop.getBoundingClientRect();
+          const vw = window.innerWidth || 1280;
+          const vh = window.innerHeight || 800;
+          const popW = Math.min(popRect.width || 620, vw - 24);
+          const popH = popRect.height || 410;
+
+          let left = rect.left;
+          if (left + popW > vw - 14) left = vw - popW - 14;
+          if (left < 14) left = 14;
+
+          const spaceBelow = vh - rect.bottom - 12;
+          const spaceAbove = rect.top - 12;
+          let top = rect.bottom + 8;
+          if (spaceBelow < popH && spaceAbove > spaceBelow) {
+            top = Math.max(12, rect.top - popH - 8);
+          } else if (top + popH > vh - 12) {
+            top = Math.max(12, vh - popH - 12);
+          }
+          pop.style.left = `${Math.round(left)}px`;
+          pop.style.top = `${Math.round(top)}px`;
+        },
+        applyHoverPreview() {
+          const endPreview = stateObj.stage === 'checkout' && !stateObj.draftCo && stateObj.hoverIso > stateObj.draftCi
+            ? stateObj.hoverIso
+            : stateObj.draftCo;
+          const nightsPreviewEl = pop.querySelector('#iloDrpNightsPill');
+          if (nightsPreviewEl) {
+            if (stateObj.stage === 'checkout' && !stateObj.draftCo) {
+              if (endPreview > stateObj.draftCi) {
+                const n = countStayNights(stateObj.draftCi, endPreview);
+                nightsPreviewEl.textContent = `${n} Night${n > 1 ? 's' : ''}`;
+              } else {
+                nightsPreviewEl.textContent = 'Select Check-Out';
+              }
+            } else if (stateObj.draftCi && stateObj.draftCo) {
+              const n = countStayNights(stateObj.draftCi, stateObj.draftCo);
+              nightsPreviewEl.textContent = `${n} Night${n > 1 ? 's' : ''}`;
+            }
+          }
+          const coLabelEl = pop.querySelector('[data-drp-stage="checkout"] .ilo-drp-stage-val');
+          if (coLabelEl) {
+            coLabelEl.textContent = endPreview ? formatShortStayDate(endPreview) : 'Pick date';
+          }
+          pop.querySelectorAll('.ilo-cal-day[data-drp-date]').forEach(btn => {
+            const d = btn.dataset.drpDate;
+            btn.classList.toggle('is-start', Boolean(stateObj.draftCi && d === stateObj.draftCi));
+            btn.classList.toggle('is-end', Boolean(stateObj.draftCo && d === stateObj.draftCo));
+            btn.classList.toggle('is-hover-end', Boolean(!stateObj.draftCo && endPreview && d === endPreview));
+            const inRange = Boolean(stateObj.draftCi && endPreview && d > stateObj.draftCi && d < endPreview);
+            btn.classList.toggle('is-in-range', inRange);
+          });
+        },
+        render() {
+          const dayInfo = getHotelBusinessDayInfo();
+          const minStr = dayInfo.businessDay;
+          const maxStr = addDaysIso(minStr, maxFutureDays);
+          const minYear = Number(minStr.slice(0, 4));
+          const minMonth = Number(minStr.slice(5, 7)) - 1;
+          const maxYear = Number(maxStr.slice(0, 4));
+          const maxMonth = Number(maxStr.slice(5, 7)) - 1;
+
+          if (stateObj.viewYear * 12 + stateObj.viewMonth < minYear * 12 + minMonth) {
+            stateObj.viewYear = minYear;
+            stateObj.viewMonth = minMonth;
+          }
+          const maxViewIdx = maxYear * 12 + maxMonth;
+          if (stateObj.viewYear * 12 + stateObj.viewMonth > maxViewIdx) {
+            stateObj.viewYear = maxYear;
+            stateObj.viewMonth = maxMonth;
+          }
+
+          const showTwoMonths = window.innerWidth >= 720;
+          const curMonthIdx = stateObj.viewYear * 12 + stateObj.viewMonth;
+          const canPrev = curMonthIdx > minYear * 12 + minMonth;
+          const nextLimitIdx = showTwoMonths ? maxViewIdx - 1 : maxViewIdx;
+          const canNext = curMonthIdx < nextLimitIdx;
+
+          const monthSpecs = [{ year: stateObj.viewYear, monthIndex: stateObj.viewMonth }];
+          if (showTwoMonths) {
+            const second = addCalendarMonths(stateObj.viewYear, stateObj.viewMonth, 1);
+            if (second.year * 12 + second.monthIndex <= maxViewIdx) {
+              monthSpecs.push(second);
+            }
+          }
+
+          const monthsHtml = monthSpecs.map((spec, mIdx) => {
+            const grid = buildCalendarMonthGrid(spec.year, spec.monthIndex, minStr, maxStr);
+            const weeksHtml = grid.weeks.map(week => week.map(cell => {
+              if (cell.type === 'blank') {
+                return '<span class="ilo-cal-empty" aria-hidden="true"></span>';
+              }
+              if (cell.type === 'disabled') {
+                return `<span class="ilo-cal-day is-disabled" aria-disabled="true">${cell.day}</span>`;
+              }
+              const d = cell.iso;
+              const isStart = Boolean(stateObj.draftCi && d === stateObj.draftCi);
+              const endRef = stateObj.draftCo || (stateObj.stage === 'checkout' && stateObj.hoverIso > stateObj.draftCi ? stateObj.hoverIso : '');
+              const isEnd = Boolean(stateObj.draftCo && d === stateObj.draftCo);
+              const isHoverEnd = Boolean(!stateObj.draftCo && endRef && d === endRef);
+              const inRange = Boolean(stateObj.draftCi && endRef && d > stateObj.draftCi && d < endRef);
+              const isToday = d === minStr;
+              let spanLockedOut = false;
+              if (stateObj.stage === 'checkout' && stateObj.draftCi && d > stateObj.draftCi) {
+                spanLockedOut = countStayNights(stateObj.draftCi, d) > maxSpanDays;
+              }
+              const cls = [
+                'ilo-cal-day',
+                isStart ? 'is-start' : '',
+                isEnd ? 'is-end' : '',
+                isHoverEnd ? 'is-hover-end' : '',
+                inRange ? 'is-in-range' : '',
+                isToday ? 'is-today' : '',
+                spanLockedOut ? 'is-disabled' : '',
+              ].filter(Boolean).join(' ');
+              return `<button type="button" class="${cls}" ${spanLockedOut ? 'disabled aria-disabled="true"' : ''} data-drp-date="${d}" aria-label="${escapeHtml(formatFullStayDate(d))}">${cell.day}</button>`;
+            }).join('')).join('');
+
+            return `
+              <div class="ilo-drp-month">
+                <div class="ilo-drp-month-head">
+                  ${mIdx === 0
+                    ? `<button type="button" class="ilo-drp-nav-btn" data-drp-nav="-1" ${canPrev ? '' : 'disabled'} aria-label="Previous month">&lsaquo;</button>`
+                    : '<span class="ilo-drp-nav-spacer"></span>'}
+                  <span class="ilo-drp-month-title">${escapeHtml(grid.label)}</span>
+                  ${mIdx === monthSpecs.length - 1
+                    ? `<button type="button" class="ilo-drp-nav-btn" data-drp-nav="1" ${canNext ? '' : 'disabled'} aria-label="Next month">&rsaquo;</button>`
+                    : '<span class="ilo-drp-nav-spacer"></span>'}
+                </div>
+                <div class="ilo-cal-weekdays" aria-hidden="true">
+                  <span>Su</span><span>Mo</span><span>Tu</span><span>We</span><span>Th</span><span>Fr</span><span>Sa</span>
+                </div>
+                <div class="ilo-cal-grid">${weeksHtml}</div>
+              </div>
+            `;
+          }).join('');
+
+          const activeEnd = stateObj.draftCo || (stateObj.stage === 'checkout' && stateObj.hoverIso > stateObj.draftCi ? stateObj.hoverIso : '');
+          const nLabel = activeEnd && activeEnd > stateObj.draftCi
+            ? `${countStayNights(stateObj.draftCi, activeEnd)} Night${countStayNights(stateObj.draftCi, activeEnd) > 1 ? 's' : ''}`
+            : 'Select Check-Out';
+          const curCiVal = checkInEl.value || minStr;
+          const curCoVal = checkOutEl.value || addDaysIso(curCiVal, 1);
+          const curN = countStayNights(curCiVal, curCoVal);
+
+          pop.innerHTML = `
+            <div class="ilo-drp-head">
+              <div class="ilo-drp-stages">
+                <button type="button" class="ilo-drp-stage ${stateObj.stage === 'checkin' ? 'active' : ''}" data-drp-stage="checkin">
+                  <span class="ilo-drp-stage-k">Check-In</span>
+                  <span class="ilo-drp-stage-val">${escapeHtml(stateObj.draftCi ? formatShortStayDate(stateObj.draftCi) : 'Pick date')}</span>
+                </button>
+                <span class="ilo-drp-stage-arrow" aria-hidden="true">&rarr;</span>
+                <button type="button" class="ilo-drp-stage ${stateObj.stage === 'checkout' ? 'active' : ''}" data-drp-stage="checkout">
+                  <span class="ilo-drp-stage-k">Check-Out</span>
+                  <span class="ilo-drp-stage-val">${escapeHtml(activeEnd ? formatShortStayDate(activeEnd) : 'Pick date')}</span>
+                </button>
+              </div>
+              <div class="ilo-drp-head-right">
+                <span class="ilo-drp-nights-pill" id="iloDrpNightsPill">${escapeHtml(nLabel)}</span>
+                <button type="button" class="ilo-drp-close" data-drp-close aria-label="Close calendar">&times;</button>
+              </div>
+            </div>
+            <div class="ilo-drp-months ${showTwoMonths ? 'two-up' : 'one-up'}">${monthsHtml}</div>
+            <div class="ilo-drp-foot">
+              <div class="ilo-drp-presets" role="group" aria-label="Quick stay duration">
+                ${[1, 2, 3, 5, 7].map(n => `<button type="button" class="ilo-drp-preset ${stateObj.draftCo && curN === n ? 'active' : ''}" data-drp-nights="${n}">${n === 1 ? '1 Night' : `${n} Nights`}</button>`).join('')}
+              </div>
+              <span class="ilo-drp-eat-clock">Hotel Time: ${escapeHtml(dayInfo.eatTime)} EAT</span>
+            </div>
+          `;
+
+          ciBtn.classList.toggle('is-open-active', stateObj.stage === 'checkin');
+          coBtn.classList.toggle('is-open-active', stateObj.stage === 'checkout');
+          ciBtn.setAttribute('aria-expanded', stateObj.stage === 'checkin' ? 'true' : 'false');
+          coBtn.setAttribute('aria-expanded', stateObj.stage === 'checkout' ? 'true' : 'false');
+
+          stateObj.reposition();
+        },
+      };
+
+      pop.onclick = e => {
+        if (drpActiveState !== stateObj) return;
+        const closeBtnEl = e.target.closest('[data-drp-close]');
+        if (closeBtnEl) {
+          close();
+          return;
+        }
+        const stageBtnEl = e.target.closest('[data-drp-stage]');
+        if (stageBtnEl) {
+          stateObj.stage = stageBtnEl.dataset.drpStage === 'checkout' ? 'checkout' : 'checkin';
+          stateObj.hoverIso = '';
+          if (stateObj.stage === 'checkout' && !stateObj.draftCi) {
+            stateObj.draftCi = checkInEl.value || todayIso();
+          }
+          stateObj.render();
+          return;
+        }
+        const navBtnEl = e.target.closest('[data-drp-nav]');
+        if (navBtnEl && !navBtnEl.disabled) {
+          const delta = Number(navBtnEl.dataset.drpNav || 0);
+          const moved = addCalendarMonths(stateObj.viewYear, stateObj.viewMonth, delta);
+          stateObj.viewYear = moved.year;
+          stateObj.viewMonth = moved.monthIndex;
+          stateObj.render();
+          return;
+        }
+        const presetBtnEl = e.target.closest('[data-drp-nights]');
+        if (presetBtnEl) {
+          const minNow = todayIso();
+          const n = Math.max(1, Math.min(maxSpanDays, Number(presetBtnEl.dataset.drpNights || 1) || 1));
+          const baseCi = stateObj.draftCi && stateObj.draftCi >= minNow ? stateObj.draftCi : minNow;
+          commitDates(baseCi, addDaysIso(baseCi, n));
+          return;
+        }
+        const dayBtnEl = e.target.closest('.ilo-cal-day[data-drp-date]');
+        if (dayBtnEl && !dayBtnEl.disabled) {
+          const picked = dayBtnEl.dataset.drpDate;
+          const minNow = todayIso();
+          if (!picked || picked < minNow) {
+            stateObj.render();
+            return;
+          }
+          if (stateObj.stage === 'checkin' || !stateObj.draftCi) {
+            stateObj.draftCi = picked;
+            stateObj.draftCo = '';
+            stateObj.hoverIso = '';
+            stateObj.stage = 'checkout';
+            stateObj.render();
+          } else if (picked <= stateObj.draftCi) {
+            stateObj.draftCi = picked;
+            stateObj.draftCo = '';
+            stateObj.hoverIso = '';
+            stateObj.stage = 'checkout';
+            stateObj.render();
+          } else {
+            commitDates(stateObj.draftCi, picked);
+          }
+        }
+      };
+
+      pop.onmouseover = e => {
+        if (drpActiveState !== stateObj || stateObj.stage !== 'checkout' || stateObj.draftCo) return;
+        const dayBtnEl = e.target.closest('.ilo-cal-day[data-drp-date]');
+        const hoverD = dayBtnEl && !dayBtnEl.disabled ? dayBtnEl.dataset.drpDate : '';
+        if (hoverD === stateObj.hoverIso) return;
+        stateObj.hoverIso = hoverD;
+        stateObj.applyHoverPreview();
+      };
+
+      pop.onmouseleave = () => {
+        if (drpActiveState !== stateObj || !stateObj.hoverIso) return;
+        stateObj.hoverIso = '';
+        stateObj.applyHoverPreview();
+      };
+
+      backdrop.onclick = () => close();
+
+      drpActiveState = stateObj;
+      pop.hidden = false;
+      stateObj.render();
+    }
+
+    const handleCiClick = () => open('checkin');
+    const handleCoClick = () => open('checkout');
+    ciBtn.addEventListener('click', handleCiClick);
+    coBtn.addEventListener('click', handleCoClick);
+
+    const syncEntry = { el: checkInEl, sync: syncTriggers };
+    drpRegisteredSyncs.add(syncEntry);
+
+    const handle = {
+      sync: syncTriggers,
+      open,
+      close,
+      destroy() {
+        if (drpActiveState && drpActiveState.owner === handle) close();
+        drpRegisteredSyncs.delete(syncEntry);
+        ciBtn.removeEventListener('click', handleCiClick);
+        coBtn.removeEventListener('click', handleCoClick);
+        ciBtn.remove?.();
+        coBtn.remove?.();
+        checkInEl.classList.remove('ilo-drp-native-hidden');
+        checkOutEl.classList.remove('ilo-drp-native-hidden');
+        checkInEl.removeAttribute('aria-hidden');
+        checkOutEl.removeAttribute('aria-hidden');
+        if (checkInEl._iloDrpHandle === handle) delete checkInEl._iloDrpHandle;
+      },
+    };
+    checkInEl._iloDrpHandle = handle;
+    syncTriggers();
+    return handle;
+  }
+
   function getBookingLateNightInfo(booking) {
     if (!booking || typeof booking !== 'object') return null;
     if (booking.lateNightNotice !== undefined) {
@@ -1009,6 +1626,10 @@
     syncServerClockFromApi,
     msUntilNextCutoffEat,
     registerCutoffRescheduler,
+    formatShortStayDate,
+    formatFullStayDate,
+    buildCalendarMonthGrid,
+    attachDateRangePicker,
     STANDARD_CHECK_IN_TIME,
     STANDARD_CHECK_OUT_TIME,
     BUSINESS_DAY_CUTOFF_HOUR_EAT,
@@ -1229,6 +1850,8 @@
       });
     }
 
+    let homeDatePicker = { sync() {} };
+
     const syncNightsUI = () => {
       if (!checkInEl || !checkOutEl) return;
       const ms = Date.parse(`${checkOutEl.value}T12:00:00Z`) - Date.parse(`${checkInEl.value}T12:00:00Z`);
@@ -1265,6 +1888,7 @@
         changed = true;
       }
       if (changed) syncNightsUI();
+      homeDatePicker.sync();
       return changed;
     };
 
@@ -1285,6 +1909,7 @@
           checkOutEl.value = addDaysIso(checkInEl.value, 1);
         }
         syncNightsUI();
+        homeDatePicker.sync();
       };
 
       checkInEl.addEventListener('input', handleHomeCheckInEdit);
@@ -1297,7 +1922,20 @@
           checkOutEl.value = addDaysIso(checkInEl.value, 1);
         }
         syncNightsUI();
+        homeDatePicker.sync();
         loadHomepageRooms();
+      });
+
+      homeDatePicker = attachDateRangePicker({
+        checkInEl,
+        checkOutEl,
+        nightsBadgeEl: nightsLabelEl,
+        variant: 'home',
+        onRangeApplied: () => {
+          syncNightsUI();
+          setActiveConsoleTab('availability');
+          loadHomepageRooms();
+        },
       });
     }
 
@@ -1348,6 +1986,7 @@
         checkOutEl.min = addDaysIso(checkInEl.value, 1);
         checkOutEl.value = addDaysIso(checkInEl.value, n);
         syncNightsUI();
+        homeDatePicker.sync();
         loadHomepageRooms();
       });
     });
@@ -1369,6 +2008,7 @@
           checkOutEl.max = addDaysIso(data.checkInDate, 60);
           checkOutEl.value = data.checkOutDate;
           syncNightsUI();
+          homeDatePicker.sync();
         }
       }
       const slug = data.hotel?.slug || branchSel?.value || 'dodoma';
@@ -1929,6 +2569,7 @@
     const refreshBtn = document.getElementById('availRefreshBtn');
     const selectedRoomByTier = {};
     let lastAvailabilityData = null;
+    let branchDatePicker = { sync() {} };
 
     function applyBranchRolloverIfNeeded() {
       if (!ciEl || !coEl) return false;
@@ -1957,7 +2598,17 @@
         coEl.value = addDaysIso(ciEl.value, preservedNights);
         changed = true;
       }
+      branchDatePicker.sync();
       return changed;
+    }
+
+    if (ciEl && coEl) {
+      branchDatePicker = attachDateRangePicker({
+        checkInEl: ciEl,
+        checkOutEl: coEl,
+        variant: 'field',
+        onRangeApplied: () => load(),
+      });
     }
 
     function openCheckoutForTier(data, tierSlug) {
@@ -1994,6 +2645,7 @@
           coEl.min = addDaysIso(data.checkInDate, 1);
           coEl.max = addDaysIso(data.checkInDate, 60);
           coEl.value = data.checkOutDate;
+          branchDatePicker.sync();
         }
       }
       const grid = document.getElementById('availTierGrid');
@@ -2114,6 +2766,7 @@
             ciEl.value = picked;
             coEl.value = addDaysIso(picked, 1);
             coEl.min = addDaysIso(picked, 1);
+            branchDatePicker.sync();
             load();
           });
         });

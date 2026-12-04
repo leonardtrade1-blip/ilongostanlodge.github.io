@@ -935,13 +935,29 @@
 
       const ciInput = document.getElementById('modCi');
       const coInput = document.getElementById('modCo');
-      ciInput?.addEventListener('change', () => {
-        if (ciInput.value < minCi) ciInput.value = minCi;
+      let modDatePicker = { sync() {} };
+      const syncModDates = () => {
+        if (!ciInput || !coInput) return;
+        const minNow = todayIso();
+        ciInput.min = minNow;
+        if (!ciInput.value || ciInput.value < minNow) ciInput.value = minNow;
         coInput.min = addDaysIso(ciInput.value, 1);
-        if (coInput.value <= ciInput.value) coInput.value = addDaysIso(ciInput.value, 1);
-      });
+        if (!coInput.value || coInput.value <= ciInput.value) coInput.value = addDaysIso(ciInput.value, 1);
+        modDatePicker.sync();
+      };
+      ciInput?.addEventListener('input', syncModDates);
+      ciInput?.addEventListener('change', syncModDates);
+      if (ciInput && coInput) {
+        modDatePicker = bookingApi.attachDateRangePicker?.({
+          checkInEl: ciInput,
+          checkOutEl: coInput,
+          variant: 'field',
+          onRangeApplied: () => searchReplacement(),
+        }) || { sync() {} };
+      }
 
       async function searchReplacement() {
+        syncModDates();
         const branch = document.getElementById('modBranch').value;
         const ci = ciInput.value;
         const co = coInput.value;
@@ -2267,6 +2283,7 @@
       const ovCi = document.getElementById('ovCi');
       const ovCo = document.getElementById('ovCo');
       if (ovCi && ovCo) {
+        let ovDatePicker = { sync() {} };
         const syncOvDates = () => {
           const minIso = todayIso();
           ovCi.min = minIso;
@@ -2275,6 +2292,7 @@
           if (ovCo.value <= ovCi.value) ovCo.value = addDaysIso(ovCi.value, 1);
           state.quickBookCi = ovCi.value;
           state.quickBookCo = ovCo.value;
+          ovDatePicker.sync();
         };
         ovCi.addEventListener('input', syncOvDates);
         ovCi.addEventListener('change', syncOvDates);
@@ -2284,7 +2302,17 @@
           if (ovCo.value <= ovCi.value) ovCo.value = addDaysIso(ovCi.value, 1);
           state.quickBookCi = ovCi.value;
           state.quickBookCo = ovCo.value;
+          ovDatePicker.sync();
         });
+        ovDatePicker = bookingApi.attachDateRangePicker?.({
+          checkInEl: ovCi,
+          checkOutEl: ovCo,
+          variant: 'field',
+          onRangeApplied: (ci, co) => {
+            state.quickBookCi = ci;
+            state.quickBookCo = co;
+          },
+        }) || { sync() {} };
         workspace.querySelectorAll('[data-ov-nights]').forEach(chip => {
           chip.addEventListener('click', () => {
             const minIso = todayIso();
@@ -2296,6 +2324,7 @@
             ovCo.value = addDaysIso(ci, n);
             state.quickBookCi = ci;
             state.quickBookCo = ovCo.value;
+            ovDatePicker.sync();
             workspace.querySelectorAll('[data-ov-nights]').forEach(b => b.classList.toggle('active', b === chip));
           });
         });
@@ -2530,6 +2559,7 @@
       const qbCi = document.getElementById('qbCi');
       const qbCo = document.getElementById('qbCo');
       if (qbCi && qbCo) {
+        let qbDatePicker = { sync() {} };
         const syncQbDates = () => {
           const minIso = todayIso();
           qbCi.min = minIso;
@@ -2538,6 +2568,7 @@
           qbCo.min = addDaysIso(state.quickBookCi, 1);
           if (qbCo.value <= state.quickBookCi) qbCo.value = addDaysIso(state.quickBookCi, 1);
           state.quickBookCo = qbCo.value;
+          qbDatePicker.sync();
         };
         qbCi.addEventListener('input', syncQbDates);
         qbCi.addEventListener('change', syncQbDates);
@@ -2546,7 +2577,18 @@
           if (state.quickBookCi < minIso) state.quickBookCi = minIso;
           if (qbCo.value <= state.quickBookCi) qbCo.value = addDaysIso(state.quickBookCi, 1);
           state.quickBookCo = qbCo.value;
+          qbDatePicker.sync();
         });
+        qbDatePicker = bookingApi.attachDateRangePicker?.({
+          checkInEl: qbCi,
+          checkOutEl: qbCo,
+          variant: 'field',
+          onRangeApplied: (ci, co) => {
+            state.quickBookCi = ci;
+            state.quickBookCo = co;
+            loadQuickBookAvailability();
+          },
+        }) || { sync() {} };
         workspace.querySelectorAll('[data-qb-nights]').forEach(chip => {
           chip.addEventListener('click', () => {
             const minIso = todayIso();
@@ -2558,6 +2600,7 @@
             qbCo.value = addDaysIso(ci, n);
             state.quickBookCi = ci;
             state.quickBookCo = qbCo.value;
+            qbDatePicker.sync();
             loadQuickBookAvailability();
           });
         });

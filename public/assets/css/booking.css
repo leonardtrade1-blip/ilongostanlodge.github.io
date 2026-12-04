@@ -3582,3 +3582,427 @@ button.readiness-pill:hover {
     justify-content: center;
   }
 }
+
+/* ========================================
+   MODERN DUAL-MONTH DATE-RANGE PICKER
+   ======================================== */
+input[type="date"] {
+  color-scheme: dark;
+}
+
+.ilo-drp-native-hidden {
+  position: absolute !important;
+  width: 1px !important;
+  height: 1px !important;
+  padding: 0 !important;
+  margin: -1px !important;
+  overflow: hidden !important;
+  clip: rect(0 0 0 0) !important;
+  white-space: nowrap !important;
+  border: 0 !important;
+  opacity: 0 !important;
+  pointer-events: none !important;
+}
+
+.ilo-drp-trigger {
+  flex: 1 1 0;
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--white);
+  font-family: var(--font-body);
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.18s ease, border-color 0.18s ease;
+}
+
+.ilo-drp-trigger:hover,
+.ilo-drp-trigger.is-open-active {
+  background: rgba(212, 168, 83, 0.12);
+  border-color: rgba(212, 168, 83, 0.36);
+}
+
+.ilo-drp-trigger:focus-visible,
+.ilo-drp-field-btn:focus-visible {
+  outline: 2px solid var(--gold-light);
+  outline-offset: 2px;
+}
+
+.ilo-drp-ico {
+  color: var(--gold);
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.ilo-drp-txt {
+  display: flex;
+  flex-direction: column;
+  line-height: 1.15;
+  min-width: 0;
+}
+
+.ilo-drp-date {
+  font-size: 0.85rem;
+  font-weight: 700;
+  color: var(--white);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ilo-drp-year {
+  font-size: 0.67rem;
+  color: var(--white-muted);
+  letter-spacing: 0.6px;
+}
+
+.ilo-drp-field-btn {
+  width: 100%;
+  min-height: 43px;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(7, 7, 13, 0.85);
+  color: var(--white);
+  font-family: var(--font-body);
+  font-size: 0.86rem;
+  font-weight: 600;
+  cursor: pointer;
+  text-align: left;
+  transition: border-color 0.2s ease, background 0.2s ease;
+}
+
+.ilo-drp-field-btn:hover,
+.ilo-drp-field-btn.is-open-active {
+  border-color: var(--gold);
+  background: rgba(212, 168, 83, 0.08);
+}
+
+.ilo-drp-field-btn .ilo-drp-date {
+  flex: 1;
+}
+
+.ilo-drp-caret {
+  color: var(--gold-light);
+  font-size: 0.72rem;
+  opacity: 0.85;
+  margin-left: auto;
+}
+
+.ilo-drp-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(3, 3, 8, 0.72);
+  backdrop-filter: blur(4px);
+  z-index: 9998;
+}
+
+.ilo-drp-backdrop[hidden],
+.ilo-drp-popover[hidden] {
+  display: none !important;
+}
+
+.ilo-drp-popover {
+  position: fixed;
+  z-index: 9999;
+  width: min(650px, calc(100vw - 24px));
+  background: linear-gradient(180deg, rgba(16, 16, 28, 0.99), rgba(10, 10, 19, 0.99));
+  border: 1px solid rgba(212, 168, 83, 0.45);
+  border-radius: 18px;
+  box-shadow: 0 28px 75px rgba(0, 0, 0, 0.8);
+  padding: 16px 18px;
+  color: var(--white);
+  user-select: none;
+}
+
+.ilo-drp-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.09);
+  margin-bottom: 14px;
+}
+
+.ilo-drp-stages {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.ilo-drp-stage {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  padding: 6px 12px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  color: var(--white);
+  cursor: pointer;
+  transition: all 0.18s ease;
+}
+
+.ilo-drp-stage.active {
+  background: rgba(212, 168, 83, 0.16);
+  border-color: var(--gold);
+}
+
+.ilo-drp-stage-k {
+  font-size: 0.62rem;
+  text-transform: uppercase;
+  letter-spacing: 1.2px;
+  color: var(--gold);
+  font-weight: 700;
+}
+
+.ilo-drp-stage-val {
+  font-size: 0.85rem;
+  font-weight: 700;
+  color: var(--white);
+}
+
+.ilo-drp-stage-arrow {
+  color: var(--gold);
+  font-weight: 700;
+}
+
+.ilo-drp-head-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ilo-drp-nights-pill {
+  padding: 5px 11px;
+  border-radius: 999px;
+  background: rgba(212, 168, 83, 0.16);
+  border: 1px solid rgba(212, 168, 83, 0.36);
+  color: var(--gold-light);
+  font-size: 0.74rem;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.ilo-drp-close {
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--white);
+  font-size: 1.15rem;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.ilo-drp-close:hover {
+  border-color: var(--gold);
+  color: var(--gold-light);
+}
+
+.ilo-drp-months {
+  display: grid;
+  gap: 20px;
+}
+
+.ilo-drp-months.two-up {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.ilo-drp-months.one-up {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.ilo-drp-month-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 10px;
+}
+
+.ilo-drp-month-title {
+  font-family: var(--font-heading);
+  font-size: 1.02rem;
+  font-weight: 700;
+  color: var(--gold-light);
+  letter-spacing: 0.3px;
+}
+
+.ilo-drp-nav-btn,
+.ilo-drp-nav-spacer {
+  width: 30px;
+  height: 30px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.ilo-drp-nav-btn {
+  border-radius: 8px;
+  border: 1px solid rgba(212, 168, 83, 0.28);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--gold-light);
+  font-size: 1.1rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all 0.16s ease;
+}
+
+.ilo-drp-nav-btn:hover:not(:disabled) {
+  background: rgba(212, 168, 83, 0.2);
+  border-color: var(--gold);
+}
+
+.ilo-drp-nav-btn:disabled {
+  opacity: 0.28;
+  cursor: not-allowed;
+}
+
+.ilo-cal-weekdays,
+.ilo-cal-grid {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 3px;
+}
+
+.ilo-cal-weekdays {
+  margin-bottom: 6px;
+}
+
+.ilo-cal-weekdays span {
+  text-align: center;
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.6px;
+  color: var(--white-muted);
+  text-transform: uppercase;
+  padding: 2px 0;
+}
+
+.ilo-cal-empty {
+  height: 36px;
+}
+
+.ilo-cal-day {
+  height: 36px;
+  border-radius: 9px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--white);
+  font-family: var(--font-body);
+  font-size: 0.84rem;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+
+.ilo-cal-day:hover:not(.is-disabled):not(.is-start):not(.is-end) {
+  background: rgba(212, 168, 83, 0.2);
+  border-color: rgba(212, 168, 83, 0.45);
+}
+
+.ilo-cal-day.is-today:not(.is-start):not(.is-end) {
+  border-color: rgba(212, 168, 83, 0.55);
+  color: var(--gold-light);
+}
+
+.ilo-cal-day.is-in-range {
+  background: rgba(212, 168, 83, 0.18);
+  color: var(--gold-light);
+  border-radius: 5px;
+}
+
+.ilo-cal-day.is-hover-end {
+  background: rgba(212, 168, 83, 0.42);
+  border-color: var(--gold);
+  color: var(--white);
+}
+
+.ilo-cal-day.is-start,
+.ilo-cal-day.is-end {
+  background: var(--gradient-gold);
+  color: #07070d;
+  font-weight: 800;
+  border-color: var(--gold);
+  box-shadow: 0 4px 14px rgba(212, 168, 83, 0.35);
+}
+
+.ilo-cal-day.is-disabled {
+  opacity: 0.26;
+  cursor: not-allowed;
+}
+
+.ilo-drp-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid rgba(255, 255, 255, 0.09);
+}
+
+.ilo-drp-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.ilo-drp-preset {
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(212, 168, 83, 0.28);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--white-muted);
+  font-size: 0.72rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all 0.16s ease;
+}
+
+.ilo-drp-preset:hover,
+.ilo-drp-preset.active {
+  background: rgba(212, 168, 83, 0.2);
+  border-color: var(--gold);
+  color: var(--gold-light);
+}
+
+.ilo-drp-eat-clock {
+  font-size: 0.72rem;
+  color: var(--white-muted);
+  letter-spacing: 0.4px;
+}
+
+@media (max-width: 720px) {
+  .ilo-drp-popover.is-mobile-sheet {
+    left: 50% !important;
+    top: 50% !important;
+    transform: translate(-50%, -50%);
+    width: min(390px, calc(100vw - 20px));
+    max-height: calc(100vh - 28px);
+    overflow-y: auto;
+    padding: 14px;
+  }
+  .ilo-drp-months.two-up {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
