@@ -3377,15 +3377,15 @@ test('Hotel 06:00 EAT business-day rollover, 13:00 check-in / 10:00 check-out sc
 
   for (const page of ['index.html', 'dodoma.html', 'mbeya.html', 'dar.html', 'portal.html']) {
     const html = fs.readFileSync(path.join(ROOT, 'public', page), 'utf8');
-    assert.match(html, /booking-engine\.js\?v=12\.0/, `${page} missing booking-engine.js?v=12.0`);
-    assert.match(html, /qr-pass\.js\?v=12\.0/, `${page} missing qr-pass.js?v=12.0`);
-    assert.match(html, /booking\.css\?v=12\.0/, `${page} missing booking.css?v=12.0`);
+    assert.match(html, /booking-engine\.js\?v=12\.1/, `${page} missing booking-engine.js?v=12.1`);
+    assert.match(html, /qr-pass\.js\?v=12\.1/, `${page} missing qr-pass.js?v=12.1`);
+    assert.match(html, /booking\.css\?v=12\.1/, `${page} missing booking.css?v=12.1`);
     assert.equal(/\b(?:14:00|11:00)\b/.test(html), false, `${page} still contains stale 14:00 or 11:00`);
     if (page !== 'portal.html') {
       assert.match(html, /"checkinTime":\s*"13:00"/, `${page} JSON-LD checkinTime must be 13:00`);
       assert.match(html, /"checkoutTime":\s*"10:00"/, `${page} JSON-LD checkoutTime must be 10:00`);
     } else {
-      assert.match(html, /guest-portal\.js\?v=12\.0/, 'portal.html missing guest-portal.js?v=12.0');
+      assert.match(html, /guest-portal\.js\?v=12\.1/, 'portal.html missing guest-portal.js?v=12.1');
     }
   }
 

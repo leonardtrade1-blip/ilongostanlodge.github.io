@@ -223,7 +223,7 @@
     if (!window.__iloDrpGlobalBound) {
       window.__iloDrpGlobalBound = true;
       document.addEventListener('click', e => {
-        if (!drpActiveState) return;
+        if (!drpActiveState || e.__iloDrpInternal) return;
         const p = document.getElementById('iloDateRangePopover');
         const target = e.target;
         if (p && p.contains(target)) return;
@@ -310,14 +310,23 @@
       checkOutEl.max = maxCo;
       if (checkOutEl.value !== co) checkOutEl.value = co;
 
-      if (variant === 'home') {
-        const ciYear = ci.slice(0, 4);
-        const coYear = co.slice(0, 4);
-        ciBtn.innerHTML = `<span class="ilo-drp-ico">${CALENDAR_SVG}</span><span class="ilo-drp-txt"><span class="ilo-drp-date">${escapeHtml(formatShortStayDate(ci))}</span><span class="ilo-drp-year">${escapeHtml(ciYear)}</span></span>`;
-        coBtn.innerHTML = `<span class="ilo-drp-ico">${CALENDAR_SVG}</span><span class="ilo-drp-txt"><span class="ilo-drp-date">${escapeHtml(formatShortStayDate(co))}</span><span class="ilo-drp-year">${escapeHtml(coYear)}</span></span>`;
-      } else {
-        ciBtn.innerHTML = `<span class="ilo-drp-ico">${CALENDAR_SVG}</span><span class="ilo-drp-date">${escapeHtml(formatFullStayDate(ci))}</span><span class="ilo-drp-caret" aria-hidden="true">▾</span>`;
-        coBtn.innerHTML = `<span class="ilo-drp-ico">${CALENDAR_SVG}</span><span class="ilo-drp-date">${escapeHtml(formatFullStayDate(co))}</span><span class="ilo-drp-caret" aria-hidden="true">▾</span>`;
+      const ciKey = `${ci}|${variant}`;
+      const coKey = `${co}|${variant}`;
+      if (ciBtn.dataset.drpKey !== ciKey) {
+        ciBtn.dataset.drpKey = ciKey;
+        if (variant === 'home') {
+          ciBtn.innerHTML = `<span class="ilo-drp-ico">${CALENDAR_SVG}</span><span class="ilo-drp-txt"><span class="ilo-drp-date">${escapeHtml(formatShortStayDate(ci))}</span><span class="ilo-drp-year">${escapeHtml(ci.slice(0, 4))}</span></span>`;
+        } else {
+          ciBtn.innerHTML = `<span class="ilo-drp-ico">${CALENDAR_SVG}</span><span class="ilo-drp-date">${escapeHtml(formatFullStayDate(ci))}</span><span class="ilo-drp-caret" aria-hidden="true">▾</span>`;
+        }
+      }
+      if (coBtn.dataset.drpKey !== coKey) {
+        coBtn.dataset.drpKey = coKey;
+        if (variant === 'home') {
+          coBtn.innerHTML = `<span class="ilo-drp-ico">${CALENDAR_SVG}</span><span class="ilo-drp-txt"><span class="ilo-drp-date">${escapeHtml(formatShortStayDate(co))}</span><span class="ilo-drp-year">${escapeHtml(co.slice(0, 4))}</span></span>`;
+        } else {
+          coBtn.innerHTML = `<span class="ilo-drp-ico">${CALENDAR_SVG}</span><span class="ilo-drp-date">${escapeHtml(formatFullStayDate(co))}</span><span class="ilo-drp-caret" aria-hidden="true">▾</span>`;
+        }
       }
       ciBtn.setAttribute('aria-label', `Check-in date: ${formatFullStayDate(ci)}`);
       coBtn.setAttribute('aria-label', `Check-out date: ${formatFullStayDate(co)}`);
@@ -596,6 +605,7 @@
       };
 
       pop.onclick = e => {
+        e.__iloDrpInternal = true;
         if (drpActiveState !== stateObj) return;
         const closeBtnEl = e.target.closest('[data-drp-close]');
         if (closeBtnEl) {
@@ -677,8 +687,14 @@
       stateObj.render();
     }
 
-    const handleCiClick = () => open('checkin');
-    const handleCoClick = () => open('checkout');
+    const handleCiClick = e => {
+      e.__iloDrpInternal = true;
+      open('checkin');
+    };
+    const handleCoClick = e => {
+      e.__iloDrpInternal = true;
+      open('checkout');
+    };
     ciBtn.addEventListener('click', handleCiClick);
     coBtn.addEventListener('click', handleCoClick);
 

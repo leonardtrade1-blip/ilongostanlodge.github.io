@@ -3621,6 +3621,11 @@ input[type="date"] {
   transition: background 0.18s ease, border-color 0.18s ease;
 }
 
+.ilo-drp-trigger *,
+.ilo-drp-field-btn * {
+  pointer-events: none;
+}
+
 .ilo-drp-trigger:hover,
 .ilo-drp-trigger.is-open-active {
   background: rgba(212, 168, 83, 0.12);
