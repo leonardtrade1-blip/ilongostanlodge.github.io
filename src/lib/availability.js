@@ -1,4 +1,7 @@
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const HHMM_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
+const PAYMENT_STATES = new Set(['unpaid', 'partial', 'paid']);
+const CANCEL_SOURCES = new Set(['guest_online', 'guest_via_reception', 'hotel_cancel', 'hotel_delete']);
 
 export const HOTEL_TIMEZONE_OFFSET_HOURS = 3;
 export const BUSINESS_DAY_CUTOFF_HOUR_EAT = 6;
@@ -401,8 +404,30 @@ export async function reconcileSnapshotToD1(db, snapshot, statusLabel = 'synced'
     );
   }
 
+  const policy = snapshot.policy && typeof snapshot.policy === 'object' ? snapshot.policy : null;
+  if (policy) {
+    const holdUntil = HHMM_RE.test(String(policy.unpaidHoldUntil || '')) ? String(policy.unpaidHoldUntil) : '';
+    const checkOutTime = HHMM_RE.test(String(policy.checkOutTime || '')) ? String(policy.checkOutTime) : '';
+    if (holdUntil || checkOutTime) {
+      statements.push(
+        db.prepare(
+          `UPDATE hotels
+           SET unpaid_hold_until = CASE WHEN ? != '' THEN ? ELSE unpaid_hold_until END,
+               check_out_time = CASE WHEN ? != '' THEN ? ELSE check_out_time END
+           WHERE id = ?`
+        ).bind(holdUntil, holdUntil, checkOutTime, checkOutTime, hotelId)
+      );
+    }
+  }
+
+  const transitions = [];
   const hasWebsiteBookingStatuses = Array.isArray(snapshot.websiteBookingStatuses);
   if (hasWebsiteBookingStatuses) {
+    const existingRes = await db.prepare(
+      'SELECT booking_ref, status, cancel_source FROM bookings WHERE hotel_id = ?'
+    ).bind(hotelId).all().catch(() => ({ results: [] }));
+    const existingByRef = new Map((existingRes?.results || []).map(r => [String(r.booking_ref).toUpperCase(), r]));
+
     for (const statusEntry of snapshot.websiteBookingStatuses) {
       if (!statusEntry || typeof statusEntry !== 'object') continue;
       const bookingRef = String(statusEntry.ref || '').trim().toUpperCase();
@@ -410,38 +435,85 @@ export async function reconcileSnapshotToD1(db, snapshot, statusLabel = 'synced'
       const pmsStatus = String(statusEntry.status || '').trim().toLowerCase();
       const nextRoomId = String(statusEntry.roomId || '').trim();
       const nextRoomName = String(statusEntry.roomName || '').trim();
+      const paymentState = PAYMENT_STATES.has(String(statusEntry.paymentState || '').toLowerCase())
+        ? String(statusEntry.paymentState).toLowerCase()
+        : '';
+      const cancelSource = CANCEL_SOURCES.has(String(statusEntry.cancelSource || '').toLowerCase())
+        ? String(statusEntry.cancelSource).toLowerCase()
+        : '';
+      const cancelNote = String(statusEntry.cancelNote || '').replace(/[\u0000-\u001f]+/g, ' ').trim().slice(0, 300);
+      const eventIso = (raw) => {
+        const ms = Date.parse(String(raw || ''));
+        return Number.isFinite(ms) ? new Date(ms).toISOString() : '';
+      };
+      const cancelledAtIso = eventIso(statusEntry.cancelledAt) || nowIso;
+      const checkedInAtIso = eventIso(statusEntry.checkedInAt) || nowIso;
+      const checkedOutAtIso = eventIso(statusEntry.checkedOutAt) || nowIso;
+      const prev = existingByRef.get(bookingRef);
 
       if (pmsStatus === 'cancelled') {
+        if (prev && prev.status !== 'cancelled') {
+          transitions.push({ bookingRef, hotelId, kind: 'cancelled', cancelSource, cancelNote });
+        }
         statements.push(
           db.prepare(
             `UPDATE bookings
              SET status = 'cancelled',
                  cancelled_at = COALESCE(cancelled_at, ?),
+                 cancel_source = CASE WHEN ? != '' THEN ? ELSE cancel_source END,
+                 cancel_note = CASE WHEN ? != '' THEN ? ELSE cancel_note END,
                  updated_at = ?
-             WHERE hotel_id = ? AND booking_ref = ? AND status != 'cancelled'`
-          ).bind(nowIso, nowIso, hotelId, bookingRef)
+             WHERE hotel_id = ? AND booking_ref = ?
+               AND (status != 'cancelled'
+                    OR (? != '' AND COALESCE(cancel_source, '') != ?)
+                    OR (? != '' AND COALESCE(cancel_note, '') != ?))`
+          ).bind(
+            cancelledAtIso, cancelSource, cancelSource, cancelNote, cancelNote, nowIso, hotelId, bookingRef,
+            cancelSource, cancelSource, cancelNote, cancelNote
+          )
+        );
+      } else if (pmsStatus === 'checked_out') {
+        statements.push(
+          db.prepare(
+            `UPDATE bookings
+             SET status = 'checked_out',
+                 checked_in_at = COALESCE(checked_in_at, ?),
+                 checked_out_at = COALESCE(checked_out_at, ?),
+                 payment_state = CASE WHEN ? != '' THEN ? ELSE payment_state END,
+                 room_id = CASE WHEN ? != '' THEN ? ELSE room_id END,
+                 room_name = CASE WHEN ? != '' THEN ? ELSE room_name END,
+                 updated_at = ?
+             WHERE hotel_id = ? AND booking_ref = ? AND status NOT IN ('cancelled', 'checked_out')`
+          ).bind(
+            eventIso(statusEntry.checkedInAt) || null, checkedOutAtIso, paymentState, paymentState,
+            nextRoomId, nextRoomId, nextRoomName, nextRoomName, nowIso, hotelId, bookingRef
+          )
         );
       } else if (pmsStatus === 'checked_in') {
         statements.push(
           db.prepare(
             `UPDATE bookings
              SET status = 'checked_in',
+                 checked_in_at = COALESCE(checked_in_at, ?),
+                 payment_state = CASE WHEN ? != '' THEN ? ELSE payment_state END,
                  room_id = CASE WHEN ? != '' THEN ? ELSE room_id END,
                  room_name = CASE WHEN ? != '' THEN ? ELSE room_name END,
                  updated_at = ?
-             WHERE hotel_id = ? AND booking_ref = ? AND status != 'cancelled'`
-          ).bind(nextRoomId, nextRoomId, nextRoomName, nextRoomName, nowIso, hotelId, bookingRef)
+             WHERE hotel_id = ? AND booking_ref = ? AND status NOT IN ('cancelled', 'checked_out')`
+          ).bind(checkedInAtIso, paymentState, paymentState, nextRoomId, nextRoomId, nextRoomName, nextRoomName, nowIso, hotelId, bookingRef)
         );
       } else if (pmsStatus === 'deposit_paid' || pmsStatus === 'guaranteed_deposit') {
+        const pay = paymentState || 'partial';
         statements.push(
           db.prepare(
             `UPDATE bookings
              SET status = 'deposit_paid',
+                 payment_state = ?,
                  room_id = CASE WHEN ? != '' THEN ? ELSE room_id END,
                  room_name = CASE WHEN ? != '' THEN ? ELSE room_name END,
                  updated_at = ?
              WHERE hotel_id = ? AND booking_ref = ? AND status IN ('confirmed_unpaid', 'deposit_paid', 'guaranteed_deposit')`
-          ).bind(nextRoomId, nextRoomId, nextRoomName, nextRoomName, nowIso, hotelId, bookingRef)
+          ).bind(pay, nextRoomId, nextRoomId, nextRoomName, nextRoomName, nowIso, hotelId, bookingRef)
         );
       } else if (pmsStatus === 'confirmed_unpaid') {
         statements.push(
@@ -449,9 +521,10 @@ export async function reconcileSnapshotToD1(db, snapshot, statusLabel = 'synced'
             `UPDATE bookings
              SET room_id = CASE WHEN ? != '' THEN ? ELSE room_id END,
                  room_name = CASE WHEN ? != '' THEN ? ELSE room_name END,
+                 payment_state = CASE WHEN ? != '' THEN ? ELSE payment_state END,
                  updated_at = ?
              WHERE hotel_id = ? AND booking_ref = ? AND status IN ('confirmed_unpaid', 'deposit_paid', 'guaranteed_deposit')`
-          ).bind(nextRoomId, nextRoomId, nextRoomName, nextRoomName, nowIso, hotelId, bookingRef)
+          ).bind(nextRoomId, nextRoomId, nextRoomName, nextRoomName, paymentState, paymentState, nowIso, hotelId, bookingRef)
         );
       }
     }
@@ -545,5 +618,5 @@ export async function reconcileSnapshotToD1(db, snapshot, statusLabel = 'synced'
 
   await runBatchWithRetry(db, statements);
 
-  return { ok: true, hotelId, roomsSynced: pmsRooms.length, busyCells: seenCell.size };
+  return { ok: true, hotelId, roomsSynced: pmsRooms.length, busyCells: seenCell.size, transitions };
 }

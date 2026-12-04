@@ -1014,14 +1014,22 @@
     return { auth, authMod };
   }
 
-  function buildGoogleBookingProvider(authMod) {
+  function buildGoogleBookingProvider(authMod, includeDriveScope = true) {
     const provider = new authMod.GoogleAuthProvider();
+    if (includeDriveScope) {
+      provider.addScope('https://www.googleapis.com/auth/drive.appdata');
+    }
     provider.setCustomParameters({ prompt: 'select_account' });
     return provider;
   }
 
   async function completeBookingFirebaseAuth(cred, authMod) {
     const idToken = await cred.user.getIdToken();
+    const oauthCred = authMod.GoogleAuthProvider.credentialFromResult(cred);
+    const accessToken = oauthCred?.accessToken || '';
+    if (accessToken && window.IlongostanGoogleVault?.saveAccessToken) {
+      window.IlongostanGoogleVault.saveAccessToken(accessToken, cred.user.email || '');
+    }
     const res = await fetch('/api/guest/auth/firebase', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -1036,6 +1044,24 @@
         name: data.guest.displayName || undefined,
         email: data.guest.email || undefined,
       });
+    }
+    if (data?.guest?.email && window.IlongostanPass?.saveAccountHistoryItem) {
+      for (const item of [...(data.bookings || []), ...(data.history || [])]) {
+        if (item?.bookingRef) window.IlongostanPass.saveAccountHistoryItem(data.guest.email, item);
+      }
+    }
+    if (accessToken && window.IlongostanGoogleVault?.syncWithGoogleAccount) {
+      try {
+        const syncRes = await window.IlongostanGoogleVault.syncWithGoogleAccount({
+          accessToken,
+          guest: data.guest,
+          serverBookings: data.bookings || [],
+          relayHistory: data.history || [],
+        });
+        if (syncRes?.ok && syncRes.acknowledgedRelayRefs?.length) {
+          await window.IlongostanGoogleVault.acknowledgeRelayHistory(syncRes.acknowledgedRelayRefs);
+        }
+      } catch {}
     }
     window.IlongostanPass?.appendVaultActivity?.({
       kind: 'auth',
@@ -1052,8 +1078,14 @@
     }
     try {
       const { auth, authMod } = await getFirebaseBookingClient();
-      const provider = buildGoogleBookingProvider(authMod);
-      const cred = await authMod.signInWithPopup(auth, provider);
+      let cred;
+      try {
+        cred = await authMod.signInWithPopup(auth, buildGoogleBookingProvider(authMod, true));
+      } catch (scopeErr) {
+        const scCode = String(scopeErr?.code || scopeErr?.message || '');
+        if (scCode.includes('popup-closed-by-user') || scCode.includes('popup-blocked')) throw scopeErr;
+        cred = await authMod.signInWithPopup(auth, buildGoogleBookingProvider(authMod, false));
+      }
       const session = await completeBookingFirebaseAuth(cred, authMod);
       return { ok: true, session };
     } catch (err) {
@@ -1064,7 +1096,7 @@
             window.sessionStorage?.setItem(PENDING_CHECKOUT_STORAGE_KEY, JSON.stringify(checkoutCtx));
           }
           const { auth, authMod } = await getFirebaseBookingClient();
-          await authMod.signInWithRedirect(auth, buildGoogleBookingProvider(authMod));
+          await authMod.signInWithRedirect(auth, buildGoogleBookingProvider(authMod, true));
           return { ok: false, redirecting: true, message: 'Redirecting to Google sign-in...' };
         } catch {}
       }
@@ -1380,21 +1412,27 @@
             guestEmail: data.booking.guestEmail || payload.guestEmail,
           };
 
-          if (!isGuestMode && rememberChecked && window.IlongostanPass) {
-            window.IlongostanPass.saveDevicePass(b);
-            window.IlongostanPass.appendVaultActivity?.({
-              kind: 'book',
-              bookingRef: b.bookingRef,
-              title: `Reserved Room ${b.roomName} (${b.checkInDate})`,
-              detail: `${b.hotelName} · ${formatTzs(b.totalTzs)}`,
-            });
-            if (data?.emailReceipt?.status === 'sent') {
+          const ownerEmail = String(signedGuest?.email || b.guestEmail || '').trim().toLowerCase();
+          if (!isGuestMode && window.IlongostanPass) {
+            if (ownerEmail) {
+              window.IlongostanPass.saveAccountHistoryItem?.(ownerEmail, { ...b, ownerEmail });
+            }
+            if (rememberChecked || signedGuest) {
+              window.IlongostanPass.saveDevicePass({ ...b, ownerEmail });
               window.IlongostanPass.appendVaultActivity?.({
-                kind: 'email',
+                kind: 'book',
                 bookingRef: b.bookingRef,
-                title: `Emailed All-in-One PDF (${b.bookingRef})`,
-                detail: `Sent from ILONGOSTAN to ${data.emailReceipt.recipient || ''}`,
+                title: `Reserved Room ${b.roomName} (${b.checkInDate})`,
+                detail: `${b.hotelName} · ${formatTzs(b.totalTzs)}`,
               });
+              if (data?.emailReceipt?.status === 'sent') {
+                window.IlongostanPass.appendVaultActivity?.({
+                  kind: 'email',
+                  bookingRef: b.bookingRef,
+                  title: `Emailed All-in-One PDF (${b.bookingRef})`,
+                  detail: `Sent from ILONGOSTAN to ${data.emailReceipt.recipient || ''}`,
+                });
+              }
             }
           }
 
@@ -1413,7 +1451,11 @@
                 }),
               });
               if (cancelRes.ok) {
-                window.IlongostanPass?.updateDevicePass?.(prevRef, { status: 'cancelled' });
+                const cancelPatch = { status: 'cancelled', cancelSource: 'guest_online', cancelledAt: new Date().toISOString() };
+                window.IlongostanPass?.updateDevicePass?.(prevRef, cancelPatch);
+                if (ownerEmail) {
+                  window.IlongostanPass?.saveAccountHistoryItem?.(ownerEmail, { bookingRef: prevRef, ...cancelPatch });
+                }
                 replacedNote = `<div class="ilo-alert success" style="margin-top:0;margin-bottom:12px;">✓ Previous reservation <strong>${escapeHtml(prevRef)}</strong> was automatically released.</div>`;
               } else {
                 replaceCancelFailed = true;
@@ -1431,8 +1473,10 @@
             }
           }
 
-          if (!isGuestMode && rememberChecked) {
-            window.IlongostanGoogleVault?.syncLatestLocalChangesInBackground?.();
+          if (!isGuestMode && (rememberChecked || signedGuest)) {
+            window.IlongostanGoogleVault?.syncLatestLocalChangesInBackground?.(signedGuest || null, {
+              serverBookings: [b],
+            });
           }
 
           if (isGuestMode) {
@@ -1489,7 +1533,11 @@
                   body: JSON.stringify({ contact: prevContact, reason: `Replaced by ${b.bookingRef}` }),
                 });
                 if (!rr.ok) throw new Error('Release failed');
-                window.IlongostanPass?.updateDevicePass?.(prevRef, { status: 'cancelled' });
+                const retryCancelPatch = { status: 'cancelled', cancelSource: 'guest_online', cancelledAt: new Date().toISOString() };
+                window.IlongostanPass?.updateDevicePass?.(prevRef, retryCancelPatch);
+                if (ownerEmail) {
+                  window.IlongostanPass?.saveAccountHistoryItem?.(ownerEmail, { bookingRef: prevRef, ...retryCancelPatch });
+                }
                 const warnEl = document.getElementById('iloReplaceWarn');
                 if (warnEl) {
                   warnEl.className = 'ilo-alert success';

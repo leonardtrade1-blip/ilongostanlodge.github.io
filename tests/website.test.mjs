@@ -30,6 +30,7 @@ import {
   sendStaffBookingEmail,
   handleInboundEmailMessage,
 } from '../src/lib/emailService.js';
+import { computeBookingLifecycle, nextTransitionMs, mergeBookingRecords } from '../src/lib/bookingLifecycle.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -87,6 +88,7 @@ function makeTestEnv(t, { pmsHandler } = {}) {
   sqlite.exec(fs.readFileSync(path.join(ROOT, 'migrations/0002_seed_hotels.sql'), 'utf8'));
   sqlite.exec(fs.readFileSync(path.join(ROOT, 'migrations/0003_hardening.sql'), 'utf8'));
   sqlite.exec(fs.readFileSync(path.join(ROOT, 'migrations/0004_single_booking_email.sql'), 'utf8'));
+  sqlite.exec(fs.readFileSync(path.join(ROOT, 'migrations/0005_guest_history_lifecycle.sql'), 'utf8'));
 
   const db = makeD1Shim(sqlite);
   const bridgeSecret = 'test-bridge-secret-32-bytes-long-abc123';
@@ -1057,7 +1059,7 @@ test('Pre-Check-In arrival notes, roomFloor, and Vault v2 / Digital Pass Engine 
       localActivity: [{ title: 'Test Event', timestamp: '2026-12-02T01:00:00Z' }],
     }
   );
-  assert.equal(mergedV2.version, 2);
+  assert.equal(mergedV2.version, 3);
   assert.equal(mergedV2.profile.bedPreference, 'King Bed');
   assert.equal(mergedV2.companions.length, 1);
   assert.deepEqual(Array.from(mergedV2.savedBranches), ['dodoma']);
@@ -2552,16 +2554,25 @@ test('Gmail-only sign-in and automatic post-check-in / post-checkout D1 cleanup 
 
   assert.equal(sqlite.prepare("SELECT status FROM bookings WHERE booking_ref = 'ILO-DOD-CHECKEDIN'").get().status, 'checked_in');
 
-  const pruneStats = await pruneUnusedServerData(env.DB, Date.now());
-  assert.ok(pruneStats.prunedBookings >= 3);
+  // Checked-in booking stays in D1 until checkout; past-checkout and >1h cancelled rows prune immediately
+  const pruneStats1 = await pruneUnusedServerData(env.DB, Date.now());
+  assert.ok(pruneStats1.prunedBookings >= 2);
 
-  // Checked-in, past, and >24h cancelled booking rows are wiped from server D1
-  const remainingRefs = sqlite.prepare('SELECT booking_ref FROM bookings ORDER BY booking_ref').all().map(r => r.booking_ref);
-  assert.deepEqual(remainingRefs, ['ILO-DOD-FUTURE']);
+  const remainingWhileCheckedIn = sqlite.prepare('SELECT booking_ref FROM bookings ORDER BY booking_ref').all().map(r => r.booking_ref);
+  assert.deepEqual(remainingWhileCheckedIn, ['ILO-DOD-CHECKEDIN', 'ILO-DOD-FUTURE']);
 
   // Double-booking prevention remains intact in availability_calendar for today/future while past dates are pruned
   assert.equal(sqlite.prepare('SELECT COUNT(*) AS c FROM availability_calendar WHERE date < ?').get(todayEat).c, 0);
   assert.ok(sqlite.prepare("SELECT COUNT(*) AS c FROM availability_calendar WHERE room_id = 'l3r1' AND date = ?").get(todayEat).c >= 1);
+  assert.ok(sqlite.prepare("SELECT COUNT(*) AS c FROM availability_calendar WHERE room_id = 'l3r12' AND date = ?").get(futureStart).c >= 1);
+
+  // Once checked out and past checkout grace, checked-in booking prunes too while upcoming stays stay
+  const postCheckoutNowMs = Date.parse(`${checkinEnd}T10:00:00+03:00`) + 3 * 3600_000;
+  const pruneStats2 = await pruneUnusedServerData(env.DB, postCheckoutNowMs);
+  assert.ok(pruneStats2.prunedBookings >= 1);
+
+  const remainingRefs = sqlite.prepare('SELECT booking_ref FROM bookings ORDER BY booking_ref').all().map(r => r.booking_ref);
+  assert.deepEqual(remainingRefs, ['ILO-DOD-FUTURE']);
   assert.ok(sqlite.prepare("SELECT COUNT(*) AS c FROM availability_calendar WHERE room_id = 'l3r12' AND date = ?").get(futureStart).c >= 1);
 
   // Email locks: orphaned >24h lock wiped, active booking lock kept
@@ -3377,15 +3388,16 @@ test('Hotel 06:00 EAT business-day rollover, 13:00 check-in / 10:00 check-out sc
 
   for (const page of ['index.html', 'dodoma.html', 'mbeya.html', 'dar.html', 'portal.html']) {
     const html = fs.readFileSync(path.join(ROOT, 'public', page), 'utf8');
-    assert.match(html, /booking-engine\.js\?v=12\.1/, `${page} missing booking-engine.js?v=12.1`);
-    assert.match(html, /qr-pass\.js\?v=12\.1/, `${page} missing qr-pass.js?v=12.1`);
-    assert.match(html, /booking\.css\?v=12\.1/, `${page} missing booking.css?v=12.1`);
+    assert.match(html, /booking-lifecycle\.js\?v=13\.0/, `${page} missing booking-lifecycle.js?v=13.0`);
+    assert.match(html, /booking-engine\.js\?v=13\.0/, `${page} missing booking-engine.js?v=13.0`);
+    assert.match(html, /qr-pass\.js\?v=13\.0/, `${page} missing qr-pass.js?v=13.0`);
+    assert.match(html, /booking\.css\?v=13\.0/, `${page} missing booking.css?v=13.0`);
     assert.equal(/\b(?:14:00|11:00)\b/.test(html), false, `${page} still contains stale 14:00 or 11:00`);
     if (page !== 'portal.html') {
       assert.match(html, /"checkinTime":\s*"13:00"/, `${page} JSON-LD checkinTime must be 13:00`);
       assert.match(html, /"checkoutTime":\s*"10:00"/, `${page} JSON-LD checkoutTime must be 10:00`);
     } else {
-      assert.match(html, /guest-portal\.js\?v=12\.1/, 'portal.html missing guest-portal.js?v=12.1');
+      assert.match(html, /guest-portal\.js\?v=13\.0/, 'portal.html missing guest-portal.js?v=13.0');
     }
   }
 
@@ -3414,4 +3426,442 @@ test('Hotel 06:00 EAT business-day rollover, 13:00 check-in / 10:00 check-out sc
   const safeNoop = vmSandbox.IlongostanBooking.attachDateRangePicker({ checkInEl: homeCiEl, checkOutEl: homeCoEl });
   assert.equal(typeof safeNoop.sync, 'function');
   assert.equal(typeof safeNoop.close, 'function');
+});
+
+test('Lifecycle Engine Parity: server and browser enforce 21:00 EAT unpaid hold, late-night 06:00 EAT grace, paid checkout hold, checked-in stays, and all cancel sources', () => {
+  const lifecycleSrc = fs.readFileSync(path.join(ROOT, 'public/assets/js/booking-lifecycle.js'), 'utf8');
+  const vmCtx = { Math, Date, String, Number, Boolean, Array, Object, Set, Map, JSON };
+  vm.createContext(vmCtx);
+  vm.runInContext(lifecycleSrc, vmCtx);
+  const browserApi = vmCtx.IlongostanLifecycle;
+  assert.ok(browserApi && typeof browserApi.computeBookingLifecycle === 'function');
+
+  const baseUnpaid = {
+    bookingRef: 'ILO-DOD-LC-1',
+    status: 'confirmed_unpaid',
+    paymentState: 'unpaid',
+    checkInDate: '2027-07-10',
+    checkOutDate: '2027-07-12',
+    createdAt: '2027-07-10T09:00:00+03:00',
+    unpaidHoldUntil: '21:00',
+    checkOutTime: '10:00',
+  };
+
+  const cases = [
+    {
+      name: 'unpaid before 21:00 EAT -> upcoming',
+      booking: baseUnpaid,
+      nowMs: Date.parse('2027-07-10T20:59:00+03:00'),
+      phase: 'upcoming',
+      isTerminal: false,
+      tone: 'confirmed',
+    },
+    {
+      name: 'unpaid at 21:00 EAT -> expired',
+      booking: baseUnpaid,
+      nowMs: Date.parse('2027-07-10T21:00:00+03:00'),
+      phase: 'expired',
+      isTerminal: true,
+      tone: 'expired',
+    },
+    {
+      name: 'late unpaid created >= 21:00 EAT holds until 06:00 EAT rollover',
+      booking: { ...baseUnpaid, bookingRef: 'ILO-DOD-LC-LATE', createdAt: '2027-07-10T22:15:00+03:00' },
+      nowMs: Date.parse('2027-07-11T05:45:00+03:00'),
+      phase: 'upcoming',
+      isTerminal: false,
+      tone: 'confirmed',
+    },
+    {
+      name: 'late unpaid after 06:00 EAT next morning -> expired',
+      booking: { ...baseUnpaid, bookingRef: 'ILO-DOD-LC-LATE2', createdAt: '2027-07-10T22:15:00+03:00' },
+      nowMs: Date.parse('2027-07-11T06:05:00+03:00'),
+      phase: 'expired',
+      isTerminal: true,
+      tone: 'expired',
+    },
+    {
+      name: 'partial deposit still expires at 21:00 EAT',
+      booking: { ...baseUnpaid, bookingRef: 'ILO-DOD-LC-PART', status: 'deposit_paid', paymentState: 'partial' },
+      nowMs: Date.parse('2027-07-10T21:10:00+03:00'),
+      phase: 'expired',
+      isTerminal: true,
+      tone: 'expired',
+    },
+    {
+      name: 'full paid holds past 21:00 EAT until checkOutDate 10:00 EAT',
+      booking: { ...baseUnpaid, bookingRef: 'ILO-DOD-LC-PAID', status: 'deposit_paid', paymentState: 'paid' },
+      nowMs: Date.parse('2027-07-12T09:30:00+03:00'),
+      phase: 'upcoming',
+      isTerminal: false,
+      tone: 'confirmed',
+    },
+    {
+      name: 'full paid expires after checkOutDate 10:00 EAT if never checked in',
+      booking: { ...baseUnpaid, bookingRef: 'ILO-DOD-LC-PAIDEXP', status: 'deposit_paid', paymentState: 'paid' },
+      nowMs: Date.parse('2027-07-12T10:05:00+03:00'),
+      phase: 'expired',
+      isTerminal: true,
+      tone: 'expired',
+    },
+    {
+      name: 'checked_in stays in_house even after 21:00 EAT',
+      booking: { ...baseUnpaid, bookingRef: 'ILO-DOD-LC-IN', status: 'checked_in', checkedInAt: '2027-07-10T14:00:00+03:00' },
+      nowMs: Date.parse('2027-07-11T22:00:00+03:00'),
+      phase: 'in_house',
+      isTerminal: false,
+      tone: 'active',
+    },
+    {
+      name: 'checked_in becomes completed after checkout time or early checked_out',
+      booking: { ...baseUnpaid, bookingRef: 'ILO-DOD-LC-OUT', status: 'checked_out', checkedInAt: '2027-07-10T14:00:00+03:00', checkedOutAt: '2027-07-11T09:15:00+03:00' },
+      nowMs: Date.parse('2027-07-11T09:20:00+03:00'),
+      phase: 'completed',
+      isTerminal: true,
+      tone: 'completed',
+    },
+  ];
+
+  for (const c of cases) {
+    const srv = computeBookingLifecycle(c.booking, c.nowMs);
+    const brw = browserApi.computeBookingLifecycle(c.booking, c.nowMs);
+    assert.deepEqual(JSON.parse(JSON.stringify(brw)), JSON.parse(JSON.stringify(srv)), `Server/browser lifecycle parity mismatch for ${c.name}`);
+    assert.equal(srv.phase, c.phase, `${c.name} phase mismatch`);
+    assert.equal(srv.isTerminal, c.isTerminal, `${c.name} isTerminal mismatch`);
+    assert.equal(srv.tone, c.tone, `${c.name} tone mismatch`);
+  }
+
+  for (const src of ['guest_online', 'guest_via_reception', 'hotel_cancel', 'hotel_delete']) {
+    const canBooking = { ...baseUnpaid, bookingRef: `ILO-CAN-${src}`, status: 'cancelled', cancelSource: src };
+    const srv = computeBookingLifecycle(canBooking, Date.parse('2027-07-10T18:00:00+03:00'));
+    const brw = browserApi.computeBookingLifecycle(canBooking, Date.parse('2027-07-10T18:00:00+03:00'));
+    assert.deepEqual(JSON.parse(JSON.stringify(brw)), JSON.parse(JSON.stringify(srv)));
+    assert.equal(srv.phase, src === 'hotel_delete' ? 'removed' : 'cancelled');
+    assert.equal(srv.group, 'history');
+    assert.equal(srv.cancelSource, src);
+    assert.equal(srv.isTerminal, true);
+  }
+
+  // Deterministic transition timestamp & merge preference ordering
+  const nextMs = nextTransitionMs([baseUnpaid], Date.parse('2027-07-10T20:00:00+03:00'));
+  assert.equal(nextMs, Date.parse('2027-07-10T21:00:00+03:00'));
+  const merged = mergeBookingRecords(
+    { bookingRef: 'ILO-MERGE-1', status: 'confirmed_unpaid', guestEmail: 'a@gmail.com' },
+    { bookingRef: 'ILO-MERGE-1', status: 'checked_in', checkedInAt: '2027-07-10T14:00:00Z' }
+  );
+  assert.equal(merged.status, 'checked_in');
+  assert.equal(merged.guestEmail, 'a@gmail.com');
+});
+
+test('Zero-Permanent-DB Relay, Ack & Cross-User Security: completed stays relay phone-free, ack isolates owners, and >90d relay rows purge', async t => {
+  const { worker, env, ctx, sqlite } = makeTestEnv(t);
+  const guestSession = {
+    uid: 'fb:owner-guest',
+    email: 'owner.guest@gmail.com',
+    phone: '+255744111222',
+    displayName: 'Owner Guest',
+    authProvider: 'firebase',
+    emailVerified: true,
+  };
+  const ownerCookie = buildGuestCookieHeader(issueGuestSessionToken(guestSession, env), 3600).split(';')[0];
+  const otherCookie = buildGuestCookieHeader(issueGuestSessionToken({
+    uid: 'fb:other-guest',
+    email: 'other.guest@gmail.com',
+    displayName: 'Other Guest',
+    authProvider: 'firebase',
+    emailVerified: true,
+  }, env), 3600).split(';')[0];
+
+  const todayEat = hotelBusinessDayEatIso();
+  const pastIn = addDaysIso(todayEat, -5);
+  const pastOut = addDaysIso(todayEat, -3);
+  const pastIso = new Date(Date.now() - 4 * 86400_000).toISOString();
+
+  // Seed checked_out stay, past unpaid expired stay, and hotel_cancelled stay owned by Owner Guest
+  sqlite.prepare(
+    `INSERT INTO bookings(id, booking_ref, idempotency_key, hotel_id, room_type_id, room_id, room_name, guest_name, guest_phone, guest_email, guest_uid, check_in_date, check_out_date, nights, price_per_night_tzs, total_tzs, status, payment_state, checked_in_at, checked_out_at, created_at, updated_at)
+     VALUES('b_rel_1', 'ILO-DOD-RELAY1', 'kr1', 'lodge3', 'lodge3-standard', 'l3r1', 'DO-640', 'Owner Guest', '+255744111222', 'owner.guest@gmail.com', 'fb:owner-guest', ?, ?, 2, 40000, 80000, 'checked_out', 'paid', ?, ?, ?, ?)`
+  ).run(pastIn, pastOut, pastIso, pastIso, pastIso, pastIso);
+  sqlite.prepare(
+    `INSERT INTO bookings(id, booking_ref, idempotency_key, hotel_id, room_type_id, room_id, room_name, guest_name, guest_phone, guest_email, guest_uid, check_in_date, check_out_date, nights, price_per_night_tzs, total_tzs, status, payment_state, cancel_source, cancel_note, created_at, updated_at)
+     VALUES('b_rel_2', 'ILO-DOD-RELAY2', 'kr2', 'lodge3', 'lodge3-standard', 'l3r2', 'DO-J9', 'Owner Guest', '+255744111222', 'owner.guest@gmail.com', 'fb:owner-guest', ?, ?, 2, 50000, 100000, 'cancelled', 'unpaid', 'hotel_cancel', 'Water maintenance in wing', ?, ?)`
+  ).run(addDaysIso(todayEat, 4), addDaysIso(todayEat, 6), pastIso, pastIso);
+  // Seed expired >90d relay row that must purge
+  sqlite.prepare(
+    `INSERT INTO guest_history_relay(booking_ref, guest_uid, guest_email_hash, final_phase, record_json, created_at, expires_at)
+     VALUES('ILO-DOD-OLDRELAY', 'fb:owner-guest', NULL, 'completed', '{"bookingRef":"ILO-DOD-OLDRELAY"}', '2020-01-01T00:00:00Z', '2020-04-01T00:00:00Z')`
+  ).run();
+
+  const pruneStats = await pruneUnusedServerData(env.DB, Date.now());
+  assert.equal(pruneStats.prunedBookings, 2);
+  assert.equal(pruneStats.relayedBookings, 2);
+  assert.equal(pruneStats.prunedRelay, 1);
+
+  // Server bookings table is clean; relay stores zero guest_phone
+  assert.equal(sqlite.prepare('SELECT COUNT(*) AS c FROM bookings').get().c, 0);
+  const relayRows = sqlite.prepare('SELECT booking_ref, final_phase, record_json FROM guest_history_relay ORDER BY booking_ref').all();
+  assert.deepEqual(relayRows.map(r => r.booking_ref), ['ILO-DOD-RELAY1', 'ILO-DOD-RELAY2']);
+  for (const rr of relayRows) {
+    const parsed = JSON.parse(rr.record_json);
+    assert.equal(parsed.guestPhone, undefined, 'Relay record must omit guestPhone');
+  }
+
+  // Owner sees relayed history via /api/guest/me
+  const meRes = await worker.fetch(new Request('https://web.test/api/guest/me', {
+    headers: { Cookie: ownerCookie },
+  }), env, ctx);
+  assert.equal(meRes.status, 200);
+  const meJson = await meRes.json();
+  assert.equal(meJson.history.length, 2);
+  const h1 = meJson.history.find(h => h.bookingRef === 'ILO-DOD-RELAY1');
+  const h2 = meJson.history.find(h => h.bookingRef === 'ILO-DOD-RELAY2');
+  assert.equal(h1.lifecycle.phase, 'completed');
+  assert.equal(h2.lifecycle.phase, 'cancelled');
+  assert.equal(h2.cancelSource, 'hotel_cancel');
+  assert.equal(h2.cancelNote, 'Water maintenance in wing');
+
+  // Different signed-in guest CANNOT ack (delete) owner's relay rows
+  const badAckRes = await worker.fetch(new Request('https://web.test/api/guest/history/ack', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: otherCookie, Origin: 'https://web.test' },
+    body: JSON.stringify({ bookingRefs: ['ILO-DOD-RELAY1', 'ILO-DOD-RELAY2'] }),
+  }), env, ctx);
+  assert.equal(badAckRes.status, 200);
+  assert.equal((await badAckRes.json()).acknowledged, 0);
+  assert.equal(sqlite.prepare('SELECT COUNT(*) AS c FROM guest_history_relay').get().c, 2);
+
+  // Owner acknowledging ONLY deletes owner's acknowledged refs after client confirms Google Drive write
+  const ackRes = await worker.fetch(new Request('https://web.test/api/guest/history/ack', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: ownerCookie, Origin: 'https://web.test' },
+    body: JSON.stringify({ bookingRefs: ['ILO-DOD-RELAY1'] }),
+  }), env, ctx);
+  assert.equal(ackRes.status, 200);
+  assert.equal((await ackRes.json()).acknowledged, 1);
+  assert.deepEqual(
+    sqlite.prepare('SELECT booking_ref FROM guest_history_relay').all().map(r => r.booking_ref),
+    ['ILO-DOD-RELAY2']
+  );
+});
+
+test('PMS Cancellation/Deletion Provenance & Deduped Status Email: webhook transitions update D1 and email guest exactly once per hotel/reception cancel', async t => {
+  const sentEmails = [];
+  const sqliteRef = { sqlite: null };
+  const sqlite = new DatabaseSync(':memory:');
+  t.after(() => sqlite.close());
+  for (const m of [
+    '0001_initial_schema.sql',
+    '0002_seed_hotels.sql',
+    '0003_hardening.sql',
+    '0004_single_booking_email.sql',
+    '0005_guest_history_lifecycle.sql',
+  ]) {
+    sqlite.exec(fs.readFileSync(path.join(ROOT, 'migrations', m), 'utf8'));
+  }
+  sqliteRef.sqlite = sqlite;
+
+  const db = makeD1Shim(sqlite);
+  const bridgeSecret = 'test-bridge-secret-32-bytes-long-abc123';
+  const env = {
+    DB: db,
+    WEBSITE_BRIDGE_SECRET: bridgeSecret,
+    PMS_GATEWAY_URL: 'https://pms-gateway.example.test',
+    STAFF_ALERT_EMAIL: 'ilongostanhotels@gmail.com',
+    BOOKING_FROM_EMAIL: 'bookings@ilongostanlodge.com',
+    BOOKING_FROM_NAME: 'ILONGOSTAN',
+    CANONICAL_DOMAIN: 'ilongostanlodge.com',
+    RESEND_API_KEY: 're_test_status_emails',
+  };
+  const worker = createWebsiteWorker({
+    rawFetch: async (url, init = {}) => {
+      if (String(url).includes('api.resend.com/emails')) {
+        sentEmails.push(JSON.parse(init.body));
+        return Response.json({ id: `em_${sentEmails.length}` });
+      }
+      return Response.json({ ok: true });
+    },
+  });
+  const pendingBg = [];
+  const ctx = { waitUntil(p) { pendingBg.push(Promise.resolve(p).catch(() => {})); } };
+
+  const futureIn = addDaysIso(hotelBusinessDayEatIso(), 6);
+  const futureOut = addDaysIso(futureIn, 2);
+  const nowIso = new Date().toISOString();
+
+  for (const [id, ref, rid, rname] of [
+    ['bk_hc', 'ILO-DOD-HCANC', 'l3r1', 'DO-640'],
+    ['bk_hd', 'ILO-DOD-HDEL', 'l3r2', 'DO-J9'],
+    ['bk_rc', 'ILO-DOD-RREQ', 'l3r3', 'DO-740'],
+    ['bk_on', 'ILO-DOD-GONLINE', 'l3r4', 'DO-750'],
+  ]) {
+    sqlite.prepare(
+      `INSERT INTO bookings(id, booking_ref, idempotency_key, hotel_id, room_type_id, room_id, room_name, guest_name, guest_phone, guest_email, check_in_date, check_out_date, nights, price_per_night_tzs, total_tzs, status, created_at, updated_at)
+       VALUES(?, ?, ?, 'lodge3', 'lodge3-standard', ?, ?, 'Status Guest', '0744555666', 'status.guest@gmail.com', ?, ?, 2, 40000, 80000, 'confirmed_unpaid', ?, ?)`
+    ).run(id, ref, `idem_${id}`, rid, rname, futureIn, futureOut, nowIso, nowIso);
+  }
+
+  async function postWebhook(seq, statuses) {
+    const rawBody = JSON.stringify({
+      snapshot: {
+        lodgeId: 'lodge3',
+        currentBusinessDay: hotelBusinessDayEatIso(),
+        epoch: 9,
+        seq,
+        serverTimestamp: new Date().toISOString(),
+        policy: { unpaidHoldUntil: '20:30', checkOutTime: '10:30', timezone: 'Africa/Dar_es_Salaam' },
+        rooms: [{ id: 'l3r1', name: 'DO-640', price: 40000, floor: 'Ground Floor' }],
+        occupiedRanges: [],
+        websiteBookingStatuses: statuses,
+      },
+    });
+    const headers = signBridgeHeaders({ method: 'POST', pathname: '/webhooks/pms-sync', rawBody, secret: bridgeSecret });
+    const res = await worker.fetch(new Request('https://web.test/webhooks/pms-sync', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...headers },
+      body: rawBody,
+    }), env, ctx);
+    await Promise.all(pendingBg.splice(0));
+    return res;
+  }
+
+  const statusesPayload = [
+    { ref: 'ILO-DOD-HCANC', status: 'cancelled', paymentState: 'unpaid', cancelSource: 'hotel_cancel', cancelNote: 'Scheduled generator upgrade', cancelledAt: nowIso },
+    { ref: 'ILO-DOD-HDEL', status: 'cancelled', paymentState: 'unpaid', cancelSource: 'hotel_delete', cancelNote: 'Duplicate reservation cleared', cancelledAt: nowIso },
+    { ref: 'ILO-DOD-RREQ', status: 'cancelled', paymentState: 'unpaid', cancelSource: 'guest_via_reception', cancelNote: 'Cancelled per phone request', cancelledAt: nowIso },
+    { ref: 'ILO-DOD-GONLINE', status: 'cancelled', paymentState: 'unpaid', cancelSource: 'guest_online', cancelledAt: nowIso },
+  ];
+
+  const r1 = await postWebhook(1, statusesPayload);
+  assert.equal(r1.status, 200);
+  // Policy fields synced from snapshot.policy
+  const policyRow = sqlite.prepare("SELECT unpaid_hold_until, check_out_time FROM hotels WHERE id = 'lodge3'").get();
+  assert.equal(policyRow.unpaid_hold_until, '20:30');
+  assert.equal(policyRow.check_out_time, '10:30');
+  // 3 emails sent (hotel_cancel, hotel_delete, guest_via_reception), guest_online skipped (self-initiated in portal)
+  assert.equal(sentEmails.length, 3);
+  assert.ok(sentEmails.some(e => e.subject.includes('ILO-DOD-HCANC') && e.text.includes('Scheduled generator upgrade')));
+  assert.ok(sentEmails.some(e => e.subject.includes('ILO-DOD-HDEL') && e.text.includes('Duplicate reservation cleared')));
+  assert.ok(sentEmails.some(e => e.subject.includes('ILO-DOD-RREQ') && e.text.includes('Cancelled per phone request')));
+  assert.equal(sentEmails.some(e => e.subject.includes('ILO-DOD-GONLINE')), false);
+
+  // Replay with higher seq sends 0 duplicate emails due to email_alerts_log dedup
+  const r2 = await postWebhook(2, statusesPayload);
+  assert.equal(r2.status, 200);
+  assert.equal(sentEmails.length, 3);
+
+  const rowHc = sqlite.prepare("SELECT status, cancel_source, cancel_note FROM bookings WHERE booking_ref = 'ILO-DOD-HCANC'").get();
+  assert.equal(rowHc.status, 'cancelled');
+  assert.equal(rowHc.cancel_source, 'hotel_cancel');
+  assert.equal(rowHc.cancel_note, 'Scheduled generator upgrade');
+});
+
+test('Expired Booking Guard & Online Cancel Provenance: expired reservations reject cancel/arrival with 409 BOOKING_EXPIRED while active online cancel stamps guest_online', async t => {
+  const { worker, env, ctx, sqlite } = makeTestEnv(t, {
+    pmsHandler: async () => Response.json({ ok: true, cancelled: true }),
+  });
+
+  const owner = {
+    uid: 'fb:guard-guest',
+    email: 'guard.guest@gmail.com',
+    displayName: 'Guard Guest',
+    authProvider: 'firebase',
+    emailVerified: true,
+  };
+  const cookie = buildGuestCookieHeader(issueGuestSessionToken(owner, env), 3600).split(';')[0];
+
+  // Yesterday's unpaid booking -> past 21:00 EAT deadline (expired)
+  const yesterdayEat = addDaysIso(hotelBusinessDayEatIso(), -1);
+  const todayEat = hotelBusinessDayEatIso();
+  const futureIn = addDaysIso(todayEat, 7);
+  const futureOut = addDaysIso(todayEat, 9);
+  const oldCreated = `${yesterdayEat}T10:00:00+03:00`;
+
+  sqlite.prepare(
+    `INSERT INTO bookings(id, booking_ref, idempotency_key, hotel_id, room_type_id, room_id, room_name, guest_name, guest_phone, guest_email, guest_uid, check_in_date, check_out_date, nights, price_per_night_tzs, total_tzs, status, payment_state, created_at, updated_at)
+     VALUES('b_exp_1', 'ILO-DOD-EXPIRED1', 'kexp1', 'lodge3', 'lodge3-standard', 'l3r1', 'DO-640', 'Guard Guest', '0744111333', 'guard.guest@gmail.com', 'fb:guard-guest', ?, ?, 1, 40000, 40000, 'confirmed_unpaid', 'unpaid', ?, ?)`
+  ).run(yesterdayEat, todayEat, oldCreated, oldCreated);
+  sqlite.prepare(
+    `INSERT INTO bookings(id, booking_ref, idempotency_key, hotel_id, room_type_id, room_id, room_name, guest_name, guest_phone, guest_email, guest_uid, check_in_date, check_out_date, nights, price_per_night_tzs, total_tzs, status, payment_state, created_at, updated_at)
+     VALUES('b_act_1', 'ILO-DOD-ACTIVE1', 'kact1', 'lodge3', 'lodge3-standard', 'l3r2', 'DO-J9', 'Guard Guest', '0744111333', 'guard.guest@gmail.com', 'fb:guard-guest', ?, ?, 2, 50000, 100000, 'confirmed_unpaid', 'unpaid', ?, ?)`
+  ).run(futureIn, futureOut, new Date().toISOString(), new Date().toISOString());
+
+  for (const endpoint of ['cancel', 'arrival']) {
+    const res = await worker.fetch(new Request(`https://web.test/api/bookings/ILO-DOD-EXPIRED1/${endpoint}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie, Origin: 'https://web.test' },
+      body: JSON.stringify(endpoint === 'arrival' ? { expectedArrivalTime: '20:00' } : { reason: 'Too late' }),
+    }), env, ctx);
+    assert.equal(res.status, 409, `${endpoint} on expired booking should return 409`);
+    assert.equal((await res.json()).code, 'BOOKING_EXPIRED');
+  }
+
+  // Active online cancel stamps cancel_source = 'guest_online'
+  const cancelOk = await worker.fetch(new Request('https://web.test/api/bookings/ILO-DOD-ACTIVE1/cancel', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: cookie, Origin: 'https://web.test' },
+    body: JSON.stringify({ reason: 'Trip rescheduled' }),
+  }), env, ctx);
+  assert.equal(cancelOk.status, 200);
+  const cancelledRow = sqlite.prepare("SELECT status, cancel_source FROM bookings WHERE booking_ref = 'ILO-DOD-ACTIVE1'").get();
+  assert.equal(cancelledRow.status, 'cancelled');
+  assert.equal(cancelledRow.cancel_source, 'guest_online');
+});
+
+test('Portal History UI, Vault v3 (200 cap + ack), and per-account history helpers render cleanly without banned jargon', () => {
+  const vaultJs = fs.readFileSync(path.join(ROOT, 'public/assets/js/google-vault.js'), 'utf8');
+  const qrPassJs = fs.readFileSync(path.join(ROOT, 'public/assets/js/qr-pass.js'), 'utf8');
+  const portalJs = fs.readFileSync(path.join(ROOT, 'public/assets/js/guest-portal.js'), 'utf8');
+  const portalHtml = fs.readFileSync(path.join(ROOT, 'public/portal.html'), 'utf8');
+
+  assert.match(vaultJs, /MAX_HISTORY_PASSES\s*=\s*200/);
+  assert.match(vaultJs, /acknowledgeRelayHistory/);
+  assert.match(qrPassJs, /ilongostan_acct_hist_v1:/);
+  assert.match(qrPassJs, /saveAccountHistoryItem/);
+  assert.match(qrPassJs, /replaceAccountHistory/);
+  assert.match(portalJs, /Load Full History from Google/);
+  assert.match(portalJs, /Export History \(\.json\)/);
+  assert.match(portalHtml, /booking-lifecycle\.js\?v=13\.0/);
+
+  const vmCtx = {
+    Math,
+    Date,
+    String,
+    Number,
+    Boolean,
+    Array,
+    Object,
+    Set,
+    Map,
+    JSON,
+    URLSearchParams,
+    console,
+    encodeURIComponent,
+    decodeURIComponent,
+    localStorage: (() => {
+      const m = new Map();
+      return { getItem: k => (m.has(k) ? m.get(k) : null), setItem: (k, v) => m.set(k, String(v)), removeItem: k => m.delete(k) };
+    })(),
+    sessionStorage: (() => {
+      const m = new Map();
+      return { getItem: k => (m.has(k) ? m.get(k) : null), setItem: (k, v) => m.set(k, String(v)), removeItem: k => m.delete(k) };
+    })(),
+    window: {},
+    document: { createElement: () => ({ textContent: '', innerHTML: '' }), getElementById: () => null },
+  };
+  vmCtx.window = vmCtx;
+  vm.createContext(vmCtx);
+  vm.runInContext(fs.readFileSync(path.join(ROOT, 'public/assets/js/booking-lifecycle.js'), 'utf8'), vmCtx);
+  vm.runInContext(qrPassJs, vmCtx);
+
+  const histRec = { bookingRef: 'ILO-DOD-HIST1', status: 'checked_out', guestEmail: 'guest@gmail.com', checkInDate: '2026-01-01', checkOutDate: '2026-01-03' };
+  vmCtx.IlongostanPass.saveAccountHistoryItem('guest@gmail.com', histRec);
+  assert.equal(vmCtx.IlongostanPass.getAccountHistory('guest@gmail.com').length, 1);
+  assert.equal(vmCtx.IlongostanPass.getAccountHistory('other@gmail.com').length, 0);
+  const expiredHtml = vmCtx.IlongostanPass.buildPassHtml({
+    ...histRec,
+    status: 'confirmed_unpaid',
+    paymentState: 'unpaid',
+    createdAt: '2026-01-01T09:00:00+03:00',
+  }, 'Dodoma Lodge');
+  assert.match(expiredHtml, /EXPIRED/);
 });

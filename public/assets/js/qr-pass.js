@@ -7,6 +7,9 @@
   'use strict';
 
   const PASS_STORAGE_KEY = 'ilongostan_device_passes_v1';
+  const ACCOUNT_HISTORY_PREFIX = 'ilongostan_acct_hist_v1:';
+  const MAX_PASSES = 200;
+  const MAX_ACTIVITY = 80;
   const PREFILL_STORAGE_KEY = 'ilongostan_guest_prefill_v1';
   const PRECHECKIN_STORAGE_KEY = 'ilongostan_precheckins_v1';
   const SAVED_BRANCHES_KEY = 'ilongostan_saved_branches_v1';
@@ -233,19 +236,46 @@
     } catch {}
   }
 
-  /* ---- On-Device Pass Wallet ---- */
+  /* ---- On-Device Pass Wallet & Per-Account Google Vault Mirror ---- */
+  function mergeRecords(a, b) {
+    if (window.IlongostanLifecycle?.mergeBookingRecords) {
+      return window.IlongostanLifecycle.mergeBookingRecords(a, b);
+    }
+    if (!a) return b;
+    if (!b) return a;
+    return { ...a, ...b };
+  }
+
   function normalizePassForStorage(booking) {
     const meta = resolveBranchMeta(booking);
+    const copy = { ...booking };
+    delete copy.lifecycle;
+    const rawStatus = String(copy.status || 'confirmed_unpaid').trim().toLowerCase();
+    const status = rawStatus === 'guaranteed_deposit' ? 'deposit_paid' : rawStatus;
+    const rawPay = String(copy.paymentState || '').trim().toLowerCase();
+    const paymentState = (rawPay === 'paid' || rawPay === 'partial' || rawPay === 'unpaid')
+      ? rawPay
+      : (status === 'deposit_paid' ? 'partial' : 'unpaid');
     return {
-      ...booking,
-      bookingRef: String(booking.bookingRef || '').trim().toUpperCase(),
-      hotelSlug: booking.hotelSlug || meta.slug,
-      hotelName: booking.hotelName || meta.name,
-      hotelAddress: booking.hotelAddress || meta.address,
-      hotelPhone: booking.hotelPhone || meta.phone,
-      hotelWhatsapp: booking.hotelWhatsapp || meta.whatsapp,
-      roomFloor: booking.roomFloor || '',
-      savedAt: booking.savedAt || new Date().toISOString(),
+      ...copy,
+      bookingRef: String(copy.bookingRef || '').trim().toUpperCase(),
+      hotelSlug: copy.hotelSlug || meta.slug,
+      hotelName: copy.hotelName || meta.name,
+      hotelAddress: copy.hotelAddress || meta.address,
+      hotelPhone: copy.hotelPhone || meta.phone,
+      hotelWhatsapp: copy.hotelWhatsapp || meta.whatsapp,
+      roomFloor: copy.roomFloor || '',
+      status,
+      paymentState,
+      cancelSource: String(copy.cancelSource || '').trim().toLowerCase(),
+      cancelNote: String(copy.cancelNote || '').trim().slice(0, 300),
+      cancelledAt: copy.cancelledAt ? String(copy.cancelledAt) : '',
+      checkedInAt: copy.checkedInAt ? String(copy.checkedInAt) : '',
+      checkedOutAt: copy.checkedOutAt ? String(copy.checkedOutAt) : '',
+      unpaidHoldUntil: String(copy.unpaidHoldUntil || '21:00'),
+      checkOutTime: String(copy.checkOutTime || '10:00'),
+      ownerEmail: String(copy.ownerEmail || copy.guestEmail || '').trim().toLowerCase(),
+      savedAt: copy.savedAt || new Date().toISOString(),
     };
   }
 
@@ -259,9 +289,12 @@
 
   function saveDevicePass(booking) {
     if (!booking?.bookingRef) return;
-    const normalized = normalizePassForStorage({ ...booking, savedAt: new Date().toISOString() });
-    const existing = getDevicePasses().filter(x => x.bookingRef !== normalized.bookingRef);
-    const next = [normalized, ...existing].slice(0, 25);
+    const ref = String(booking.bookingRef).trim().toUpperCase();
+    const existingList = getDevicePasses();
+    const existing = existingList.find(x => String(x.bookingRef).toUpperCase() === ref) || null;
+    const merged = mergeRecords(existing, { ...booking, savedAt: new Date().toISOString() });
+    const normalized = normalizePassForStorage(merged);
+    const next = [normalized, ...existingList.filter(x => String(x.bookingRef).toUpperCase() !== ref)].slice(0, MAX_PASSES);
     writeJsonStorage(PASS_STORAGE_KEY, next);
     emitChange('ilongostan:passes-changed', { count: next.length });
   }
@@ -273,7 +306,7 @@
     const next = list.map(item => {
       if (String(item.bookingRef || '').toUpperCase() === ref) {
         changed = true;
-        return { ...item, ...patch, savedAt: new Date().toISOString() };
+        return normalizePassForStorage(mergeRecords(item, { ...patch, savedAt: new Date().toISOString() }));
       }
       return item;
     });
@@ -301,9 +334,64 @@
       .filter(item => item && typeof item.bookingRef === 'string' && item.bookingRef.trim())
       .map(normalizePassForStorage)
       .sort((a, b) => String(b.savedAt || b.createdAt || '').localeCompare(String(a.savedAt || a.createdAt || '')))
-      .slice(0, 25);
+      .slice(0, MAX_PASSES);
     writeJsonStorage(PASS_STORAGE_KEY, normalized);
     emitChange('ilongostan:passes-changed', { count: normalized.length });
+  }
+
+  function accountHistoryKey(email) {
+    const clean = String(email || '').trim().toLowerCase();
+    return clean ? `${ACCOUNT_HISTORY_PREFIX}${clean}` : '';
+  }
+
+  function getAccountHistory(email) {
+    const key = accountHistoryKey(email);
+    if (!key) return [];
+    const list = readJsonStorage(key, []);
+    if (!Array.isArray(list)) return [];
+    return list
+      .filter(item => item && typeof item.bookingRef === 'string' && item.bookingRef.trim())
+      .sort((a, b) => String(b.createdAt || b.savedAt || '').localeCompare(String(a.createdAt || a.savedAt || '')))
+      .slice(0, MAX_PASSES);
+  }
+
+  function saveAccountHistoryItem(email, booking) {
+    const key = accountHistoryKey(email);
+    if (!key || !booking?.bookingRef) return [];
+    const cleanEmail = String(email).trim().toLowerCase();
+    const ref = String(booking.bookingRef).trim().toUpperCase();
+    const list = getAccountHistory(cleanEmail);
+    const existing = list.find(x => String(x.bookingRef).toUpperCase() === ref) || null;
+    const merged = mergeRecords(existing, { ...booking, ownerEmail: cleanEmail, savedAt: new Date().toISOString() });
+    const norm = normalizePassForStorage(merged);
+    const next = [norm, ...list.filter(x => String(x.bookingRef).toUpperCase() !== ref)]
+      .sort((a, b) => String(b.createdAt || b.savedAt || '').localeCompare(String(a.createdAt || a.savedAt || '')))
+      .slice(0, MAX_PASSES);
+    writeJsonStorage(key, next);
+    return next;
+  }
+
+  function replaceAccountHistory(email, list) {
+    const key = accountHistoryKey(email);
+    if (!key || !Array.isArray(list)) return [];
+    const cleanEmail = String(email).trim().toLowerCase();
+    const byRef = new Map();
+    for (const raw of list) {
+      if (!raw || typeof raw.bookingRef !== 'string' || !raw.bookingRef.trim()) continue;
+      const norm = normalizePassForStorage({ ...raw, ownerEmail: cleanEmail });
+      const prev = byRef.get(norm.bookingRef);
+      byRef.set(norm.bookingRef, prev ? normalizePassForStorage(mergeRecords(prev, norm)) : norm);
+    }
+    const sorted = Array.from(byRef.values())
+      .sort((a, b) => String(b.createdAt || b.savedAt || '').localeCompare(String(a.createdAt || a.savedAt || '')))
+      .slice(0, MAX_PASSES);
+    writeJsonStorage(key, sorted);
+    return sorted;
+  }
+
+  function clearAccountHistory(email) {
+    const key = accountHistoryKey(email);
+    if (key) writeJsonStorage(key, null);
   }
 
   /* ---- Guest Profile, Preferences & Fast-Fill ---- */
@@ -498,7 +586,7 @@
   /* ---- Guest Activity Feed ---- */
   function getVaultActivity() {
     const arr = readJsonStorage(ACTIVITY_STORAGE_KEY, []);
-    return Array.isArray(arr) ? arr.slice(0, 30) : [];
+    return Array.isArray(arr) ? arr.slice(0, MAX_ACTIVITY) : [];
   }
 
   function appendVaultActivity(item) {
@@ -512,13 +600,13 @@
     };
     const next = [entry, ...getVaultActivity().filter(a => a.id !== entry.id)]
       .sort((a, b) => String(b.timestamp || '').localeCompare(String(a.timestamp || '')))
-      .slice(0, 30);
+      .slice(0, MAX_ACTIVITY);
     writeJsonStorage(ACTIVITY_STORAGE_KEY, next);
     return next;
   }
 
   function replaceVaultActivity(list) {
-    const clean = (Array.isArray(list) ? list : []).slice(0, 30);
+    const clean = (Array.isArray(list) ? list : []).slice(0, MAX_ACTIVITY);
     writeJsonStorage(ACTIVITY_STORAGE_KEY, clean);
     return clean;
   }
@@ -629,10 +717,26 @@
     const total = Number(booking.totalTzs || nights * nightly);
     const pre = preCheckin || getPreCheckin(booking.bookingRef);
     const prof = profile || getGuestPrefill();
+    const lc = window.IlongostanLifecycle?.computeBookingLifecycle?.(booking) || null;
+    const payState = String(lc?.paymentState || booking.paymentState || (booking.status === 'deposit_paid' ? 'partial' : 'unpaid')).toLowerCase();
     const isPreChecked = Boolean(pre?.completedAt || (pre?.houseRulesAccepted && (pre?.signatureText || safeSignatureUrl(pre?.signatureDataUrl))));
     const companyLine = prof?.companyName
       ? `${prof.companyName}${prof.companyTin ? ` · TIN: ${prof.companyTin}` : ''}`
       : '';
+    const settleTitle = lc?.phase === 'completed'
+      ? 'Stay Settled / Completed'
+      : lc?.phase === 'expired'
+        ? 'Reservation Hold Expired'
+        : (lc?.phase === 'cancelled' || lc?.phase === 'removed')
+          ? lc.label
+          : payState === 'paid'
+            ? 'Paid in Full — Room Guaranteed'
+            : 'Total Due at Reception on Arrival';
+    const guaranteeLabel = payState === 'paid'
+      ? 'Fully Paid Guarantee'
+      : payState === 'partial'
+        ? 'Partial Deposit Recorded'
+        : 'TZS 0 Online (Pay at Arrival)';
 
     return `
       <div class="ilo-folio-card">
@@ -644,7 +748,7 @@
             ${companyLine ? `<div style="font-size:0.76rem;color:var(--gold-light);margin-top:3px;">Billed To: <strong>${esc(companyLine)}</strong></div>` : ''}
           </div>
           <span class="ilo-folio-badge ${isPreChecked ? 'ready' : ''}">
-            ${isPreChecked ? '✓ Express Pre-Check-In Complete' : 'Pre-Check-In Optional'}
+            ${lc?.label ? esc(lc.label) : (isPreChecked ? '✓ Express Pre-Check-In Complete' : 'Pre-Check-In Optional')}
           </span>
         </div>
         <table class="ilo-folio-table">
@@ -662,9 +766,9 @@
               <td style="text-align:right;">${formatTzs(total)}</td>
             </tr>
             <tr>
-              <td>Online Reservation Guarantee</td>
-              <td>Direct Booking</td>
-              <td style="text-align:right;color:#6ee7b7;">TZS 0</td>
+              <td>Hold &amp; Payment Status</td>
+              <td>${esc(guaranteeLabel)}</td>
+              <td style="text-align:right;color:${payState === 'paid' ? '#6ee7b7' : 'var(--white-muted)'};">${payState === 'paid' ? 'Paid' : payState === 'partial' ? 'Deposit Paid' : 'TZS 0 Online'}</td>
             </tr>
             <tr>
               <td>Taxes &amp; Hospitality Levies</td>
@@ -674,13 +778,14 @@
           </tbody>
           <tfoot>
             <tr>
-              <th colspan="2">Total Due at Reception on Arrival</th>
+              <th colspan="2">${esc(settleTitle)}</th>
               <th style="text-align:right;color:var(--gold-light);font-size:1.05rem;">${formatTzs(total)}</th>
             </tr>
           </tfoot>
         </table>
         <div class="ilo-folio-foot">
-          <span>Settlement accepted at 24/7 Front Desk: <strong>Cash (TZS), M-Pesa, Yas Mixx, Airtel Money</strong>.</span>
+          <span>${lc?.detail ? esc(lc.detail) : 'Settlement accepted at 24/7 Front Desk: Cash (TZS), M-Pesa, Yas Mixx, Airtel Money.'}</span>
+          ${booking.cancelNote ? `<span>Hotel Note: <strong>${esc(booking.cancelNote)}</strong></span>` : ''}
           ${isPreChecked ? `<span>Registration signed${pre?.signatureText ? ` by <strong>${esc(pre.signatureText)}</strong>` : ''}${pre?.vehiclePlate || prof?.vehiclePlate ? ` · Vehicle: <strong>${esc(pre?.vehiclePlate || prof?.vehiclePlate)}</strong>` : ''}</span>` : ''}
         </div>
       </div>
@@ -929,19 +1034,40 @@
     const dirUrl = getDirectionsUrl(booking);
     const nights = Number(booking.nights || 1);
     const nightly = Number(booking.pricePerNightTzs || 0);
-    const status = String(booking.status || 'confirmed_unpaid');
-    const isCancelled = status === 'cancelled';
-    const isCheckedIn = status === 'checked_in';
+    const lc = window.IlongostanLifecycle?.computeBookingLifecycle?.(booking) || null;
+    const phase = lc?.phase || (String(booking.status || '').toLowerCase() === 'cancelled' ? 'cancelled' : (String(booking.status || '').toLowerCase() === 'checked_in' ? 'in_house' : 'upcoming'));
+    const isCancelled = phase === 'cancelled' || phase === 'removed';
+    const isExpired = phase === 'expired';
+    const isCompleted = phase === 'completed';
+    const isVoided = isCancelled || isExpired;
+    const isCheckedIn = phase === 'in_house';
     const pre = opts.preCheckin || getPreCheckin(booking.bookingRef);
     const isPreChecked = Boolean(pre?.completedAt || (pre?.houseRulesAccepted && (pre?.signatureText || pre?.signatureDataUrl)));
+    const payState = String(lc?.paymentState || booking.paymentState || (booking.status === 'deposit_paid' ? 'partial' : 'unpaid')).toLowerCase();
+    const holdTime = lc?.unpaidHoldUntil || booking.unpaidHoldUntil || '21:00';
+    const outTime = lc?.checkOutTime || booking.checkOutTime || '10:00';
 
-    const statusLabel = isCancelled
-      ? '✕ RESERVATION CANCELLED'
-      : isCheckedIn
-        ? '✓ CHECKED IN AT RECEPTION'
-        : isPreChecked
-          ? '✓ BOOKING CONFIRMED & EXPRESS PRE-CHECK-IN COMPLETE'
-          : '✓ BOOKING CONFIRMED';
+    let statusClass = '';
+    let statusLabel = '';
+    if (isCancelled) {
+      statusClass = 'cancelled';
+      statusLabel = `✕ ${(lc?.label || 'RESERVATION CANCELLED').toUpperCase()}`;
+    } else if (isExpired) {
+      statusClass = 'expired';
+      statusLabel = `⏱ ${(lc?.label || 'RESERVATION EXPIRED').toUpperCase()}`;
+    } else if (isCompleted) {
+      statusClass = 'completed';
+      statusLabel = '✓ COMPLETED STAY — ARCHIVED RECORD';
+    } else if (isCheckedIn) {
+      statusClass = 'active';
+      statusLabel = '✓ CHECKED IN AT RECEPTION';
+    } else if (isPreChecked) {
+      statusLabel = '✓ BOOKING CONFIRMED & EXPRESS PRE-CHECK-IN COMPLETE';
+    } else if (payState === 'paid') {
+      statusLabel = '✓ BOOKING CONFIRMED — FULLY PAID GUARANTEE';
+    } else {
+      statusLabel = '✓ BOOKING CONFIRMED';
+    }
 
     const emailRec = opts.emailReceipt || null;
     let emailBannerHtml = '';
@@ -958,11 +1084,17 @@
     const notesDisplay = pre?.specialRequests || booking.specialRequests || '';
     const lateInfo = resolveLateNightInfo(booking);
     const passCheckInLabel = lateInfo?.isSameDayImmediate ? 'CHECK-IN (IMMEDIATE · BEFORE 06:00 EAT)' : 'CHECK-IN (FROM 13:00 EAT)';
+    const settlementBlock = payState === 'paid'
+      ? `<strong style="color:#6ee7b7;">Fully Paid</strong><br><small style="color:var(--white-muted);">Guaranteed until Check-Out (${esc(outTime)} EAT)</small>`
+      : payState === 'partial'
+        ? `<strong style="color:#fde68a;">Deposit Recorded</strong><br><small style="color:var(--white-muted);">Balance due · Unpaid hold until ${esc(holdTime)} EAT</small>`
+        : `<strong style="color:#6ee7b7;">TZS 0 Deposit Online</strong><br><small style="color:var(--white-muted);">Pay at reception · Hold until ${esc(holdTime)} EAT</small>`;
 
     return `
-      <div class="ilo-pass-card ${isCancelled ? 'cancelled' : ''}">
-        <div class="ilo-pass-status ${isCancelled ? 'cancelled' : ''}">${statusLabel}</div>
+      <div class="ilo-pass-card ${statusClass}">
+        <div class="ilo-pass-status ${statusClass}">${esc(statusLabel)}</div>
         ${emailBannerHtml}
+        ${(isVoided || isCompleted) && lc?.detail ? `<div class="stay-provenance-note ${statusClass}" style="margin-bottom:12px;">${esc(lc.detail)}${booking.cancelNote ? `<br><strong>Hotel Note:</strong> ${esc(booking.cancelNote)}` : ''}</div>` : ''}
         <div class="ilo-pass-top">
           <div class="ilo-pass-top-info">
             <div class="ilo-pass-label">BOOKING REFERENCE &amp; PASS</div>
@@ -977,19 +1109,19 @@
               📍 ${esc(address)} · <a href="${esc(dirUrl)}" target="_blank" rel="noopener">Directions &rarr;</a>
             </div>
           </div>
-          <div class="ilo-pass-qr-box">
+          <div class="ilo-pass-qr-box ${isVoided ? 'voided' : ''}">
             <div class="ilo-pass-qr-frame">${qrSvg}</div>
-            <span>Express Check-In QR</span>
+            <span>${isVoided ? `VOID — ${esc(phase.toUpperCase())}` : 'Express Check-In QR'}</span>
           </div>
         </div>
 
         <div class="ilo-summary-box" style="margin-bottom:14px;">
           <div><span class="ilo-meta-k">${passCheckInLabel}</span><strong>${esc(booking.checkInDate)}</strong></div>
-          <div><span class="ilo-meta-k">CHECK-OUT (BY 10:00 EAT)</span><strong>${esc(booking.checkOutDate)}</strong> (${nights} night${nights > 1 ? 's' : ''})</div>
-          <div><span class="ilo-meta-k">GUEST DETAILS</span><strong>${esc(booking.guestName || 'Guest')}</strong><br><small style="color:var(--white-muted);">${esc(booking.guestPhone || '')}</small></div>
+          <div><span class="ilo-meta-k">CHECK-OUT (BY ${esc(outTime)} EAT)</span><strong>${esc(booking.checkOutDate)}</strong> (${nights} night${nights > 1 ? 's' : ''})</div>
+          <div><span class="ilo-meta-k">GUEST DETAILS</span><strong>${esc(booking.guestName || 'Guest')}</strong>${booking.guestPhone ? `<br><small style="color:var(--white-muted);">${esc(booking.guestPhone)}</small>` : ''}</div>
           <div><span class="ilo-meta-k">ITEMIZED TOTAL</span><strong style="color:var(--gold-light);font-size:1.06rem;">${formatTzs(booking.totalTzs)}</strong><br><small style="color:var(--white-muted);">${nights} &times; ${formatTzs(nightly)} / night</small></div>
           ${etaDisplay ? `<div><span class="ilo-meta-k">EXPECTED ARRIVAL</span><strong>${esc(etaDisplay)}</strong>${pre?.arrivalMode ? ` <small style="color:var(--white-muted);">(${esc(pre.arrivalMode)})</small>` : ''}</div>` : ''}
-          <div><span class="ilo-meta-k">SETTLEMENT AT ARRIVAL</span><strong style="color:#6ee7b7;">TZS 0 Deposit Online</strong><br><small style="color:var(--white-muted);">Pay Cash / M-Pesa / Yas Mixx / Airtel</small></div>
+          <div><span class="ilo-meta-k">HOLD &amp; SETTLEMENT</span>${settlementBlock}</div>
         </div>
 
         ${buildLateNightConfirmationHtml(booking)}
@@ -1187,6 +1319,10 @@
     removeDevicePass,
     clearAllDevicePasses,
     replaceDevicePasses,
+    getAccountHistory,
+    saveAccountHistoryItem,
+    replaceAccountHistory,
+    clearAccountHistory,
     normalizeProfile,
     getGuestPrefill,
     saveGuestPrefill,

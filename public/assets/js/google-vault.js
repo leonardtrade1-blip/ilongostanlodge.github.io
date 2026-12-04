@@ -10,6 +10,8 @@
 
   const SCOPE = 'https://www.googleapis.com/auth/drive.appdata';
   const VAULT_FILENAME = 'ilongostan-guest-vault.json';
+  const MAX_HISTORY_PASSES = 200;
+  const MAX_ACTIVITY_ITEMS = 80;
   const TOKEN_STORAGE_KEY = 'ilongostan_gdrive_tok_v1';
   const VAULT_META_KEY = 'ilongostan_gdrive_meta_v1';
   const DRIVE_FILES_API = 'https://www.googleapis.com/drive/v3/files';
@@ -141,14 +143,49 @@
   }
 
   function statusRank(status) {
+    if (globalScope.IlongostanLifecycle?.statusRank) {
+      return globalScope.IlongostanLifecycle.statusRank(status);
+    }
     const s = String(status || '').toLowerCase();
-    if (s === 'cancelled') return 3;
-    if (s === 'checked_in') return 2;
+    if (s === 'cancelled') return 5;
+    if (s === 'checked_out') return 4;
+    if (s === 'checked_in') return 3;
+    if (s === 'deposit_paid' || s === 'guaranteed_deposit') return 2;
     return 1;
   }
 
-  function normalizePassRecord(p) {
+  function mergeBookingPair(a, b) {
+    if (globalScope.IlongostanLifecycle?.mergeBookingRecords) {
+      return globalScope.IlongostanLifecycle.mergeBookingRecords(a, b);
+    }
+    const ra = statusRank(a?.status);
+    const rb = statusRank(b?.status);
+    const ta = Date.parse(a?.updatedAt || a?.savedAt || a?.createdAt || '') || 0;
+    const tb = Date.parse(b?.updatedAt || b?.savedAt || b?.createdAt || '') || 0;
+    const winner = ra !== rb ? (rb > ra ? b : a) : (tb >= ta ? b : a);
+    const loser = winner === a ? b : a;
+    const merged = { ...loser, ...winner };
+    for (const k of Object.keys(loser || {})) {
+      if ((merged[k] === undefined || merged[k] === null || merged[k] === '') && loser[k] !== undefined && loser[k] !== null && loser[k] !== '') {
+        merged[k] = loser[k];
+      }
+    }
+    return merged;
+  }
+
+  function normalizePassRecord(p, defaultOwnerEmail = '') {
     if (!p || typeof p.bookingRef !== 'string' || !p.bookingRef.trim()) return null;
+    const rawStatus = String(p.status || 'confirmed_unpaid').trim().toLowerCase();
+    const status = rawStatus === 'guaranteed_deposit' ? 'deposit_paid' : rawStatus;
+    const rawPay = String(p.paymentState || '').trim().toLowerCase();
+    const paymentState = (rawPay === 'paid' || rawPay === 'partial' || rawPay === 'unpaid')
+      ? rawPay
+      : (status === 'deposit_paid' ? 'partial' : 'unpaid');
+    const rawCancelSrc = String(p.cancelSource || '').trim().toLowerCase();
+    const cancelSource = ['guest_online', 'guest_via_reception', 'hotel_cancel', 'hotel_delete'].includes(rawCancelSrc)
+      ? rawCancelSrc
+      : '';
+    const ownerEmail = String(p.ownerEmail || defaultOwnerEmail || p.guestEmail || '').trim().toLowerCase().slice(0, 160);
     return {
       bookingRef: String(p.bookingRef).trim().toUpperCase(),
       pmsBookingId: p.pmsBookingId ? String(p.pmsBookingId) : '',
@@ -164,7 +201,8 @@
       roomTypeName: String(p.roomTypeName || ''),
       guestName: String(p.guestName || ''),
       guestPhone: String(p.guestPhone || ''),
-      guestEmail: p.guestEmail ? String(p.guestEmail) : '',
+      guestEmail: p.guestEmail ? String(p.guestEmail).trim().toLowerCase() : '',
+      ownerEmail,
       guestsCount: clampGuests(p.guestsCount || 2),
       checkInDate: String(p.checkInDate || ''),
       checkOutDate: String(p.checkOutDate || ''),
@@ -173,10 +211,18 @@
       totalTzs: Number(p.totalTzs || 0),
       expectedArrivalTime: String(p.expectedArrivalTime || ''),
       specialRequests: String(p.specialRequests || ''),
-      status: String(p.status || 'confirmed_unpaid'),
+      status,
+      paymentState,
+      cancelSource,
+      cancelNote: String(p.cancelNote || '').trim().slice(0, 300),
+      cancelledAt: p.cancelledAt ? String(p.cancelledAt) : '',
+      checkedInAt: p.checkedInAt ? String(p.checkedInAt) : '',
+      checkedOutAt: p.checkedOutAt ? String(p.checkedOutAt) : '',
+      unpaidHoldUntil: String(p.unpaidHoldUntil || '21:00'),
+      checkOutTime: String(p.checkOutTime || '10:00'),
       createdAt: String(p.createdAt || ''),
       updatedAt: String(p.updatedAt || p.createdAt || ''),
-      savedAt: String(p.savedAt || p.createdAt || new Date().toISOString()),
+      savedAt: String(p.savedAt || p.updatedAt || p.createdAt || new Date().toISOString()),
     };
   }
 
@@ -276,11 +322,12 @@
         timestamp: String(item.timestamp || new Date().toISOString()),
       });
     }
-    return out.sort((a, b) => String(b.timestamp || '').localeCompare(String(a.timestamp || ''))).slice(0, 30);
+    return out.sort((a, b) => String(b.timestamp || '').localeCompare(String(a.timestamp || ''))).slice(0, MAX_ACTIVITY_ITEMS);
   }
 
   function mergeVaultData(remoteVault, localProfile = null, localPasses = [], options = {}) {
     const guest = options.guest || null;
+    const guestEmail = String(guest?.email || '').trim().toLowerCase();
     const override = options.profileOverride || null;
     const remoteProf = remoteVault?.profile ? normalizeProfile(remoteVault.profile) : null;
     const localProf = localProfile ? normalizeProfile(localProfile) : null;
@@ -336,35 +383,24 @@
     const allPasses = [
       ...(Array.isArray(remoteVault?.passes) ? remoteVault.passes : []),
       ...(Array.isArray(localPasses) ? localPasses : []),
+      ...(Array.isArray(options.serverBookings) ? options.serverBookings : []),
+      ...(Array.isArray(options.relayHistory) ? options.relayHistory : []),
     ];
 
     for (const raw of allPasses) {
-      const rec = normalizePassRecord(raw);
+      const rec = normalizePassRecord(raw, guestEmail);
       if (!rec) continue;
       const existing = byRef.get(rec.bookingRef);
       if (!existing) {
         byRef.set(rec.bookingRef, rec);
         continue;
       }
-      const existingRank = statusRank(existing.status);
-      const nextRank = statusRank(rec.status);
-      const existingTs = String(existing.savedAt || existing.createdAt || '');
-      const nextTs = String(rec.savedAt || rec.createdAt || '');
-
-      let winner = nextTs >= existingTs ? rec : existing;
-      if (existingRank !== nextRank) {
-        winner = nextRank > existingRank ? rec : existing;
-      }
-      byRef.set(rec.bookingRef, {
-        ...(winner === rec ? existing : rec),
-        ...winner,
-        status: existingRank >= nextRank ? (nextRank > existingRank ? rec.status : existing.status) : rec.status,
-      });
+      byRef.set(rec.bookingRef, normalizePassRecord(mergeBookingPair(existing, rec), guestEmail));
     }
 
     const mergedPasses = Array.from(byRef.values())
-      .sort((a, b) => String(b.savedAt || b.createdAt || '').localeCompare(String(a.savedAt || a.createdAt || '')))
-      .slice(0, 25);
+      .sort((a, b) => String(b.createdAt || b.savedAt || '').localeCompare(String(a.createdAt || a.savedAt || '')))
+      .slice(0, MAX_HISTORY_PASSES);
 
     const localCompanions = options.localCompanions ?? [];
     const localSavedBranches = options.localSavedBranches ?? [];
@@ -385,7 +421,7 @@
     const nowIso = new Date().toISOString();
     const mutated = Boolean(override || options.companionsOverride !== undefined || options.savedBranchesOverride !== undefined || options.touchUpdatedAt);
     return {
-      version: 2,
+      version: 3,
       updatedAt: mutated ? nowIso : (remoteVault?.updatedAt || localProfile?.updatedAt || nowIso),
       profile: mergedProfile,
       passes: mergedPasses,
@@ -455,10 +491,12 @@
       }
 
       const payloadText = JSON.stringify({
-        version: 2,
+        version: 3,
         updatedAt: vaultData?.updatedAt || new Date().toISOString(),
         profile: normalizeProfile(vaultData?.profile || {}),
-        passes: Array.isArray(vaultData?.passes) ? vaultData.passes.slice(0, 25) : [],
+        passes: Array.isArray(vaultData?.passes)
+          ? vaultData.passes.map(p => normalizePassRecord(p)).filter(Boolean).slice(0, MAX_HISTORY_PASSES)
+          : [],
         companions: normalizeCompanions(vaultData?.companions || []),
         savedBranches: normalizeSavedBranches(vaultData?.savedBranches || []),
         checkins: vaultData?.checkins && typeof vaultData.checkins === 'object' ? vaultData.checkins : {},
@@ -523,12 +561,31 @@
     if (!v || typeof v !== 'object') return '';
     return JSON.stringify({
       profile: normalizeProfile(v.profile || {}),
-      passes: Array.isArray(v.passes) ? v.passes.map(normalizePassRecord).filter(Boolean) : [],
+      passes: Array.isArray(v.passes) ? v.passes.map(p => normalizePassRecord(p)).filter(Boolean) : [],
       companions: normalizeCompanions(v.companions || []),
       savedBranches: normalizeSavedBranches(v.savedBranches || []),
       checkins: mergePreCheckins(v.checkins || {}, {}),
       activity: normalizeActivityList(v.activity || []),
     });
+  }
+
+  async function acknowledgeRelayHistory(bookingRefs = [], fetchImpl = fetch) {
+    const refs = [...new Set((Array.isArray(bookingRefs) ? bookingRefs : [])
+      .map(r => String(r || '').trim().toUpperCase())
+      .filter(Boolean))];
+    if (!refs.length) return { ok: true, acknowledged: 0 };
+    try {
+      const res = await fetchImpl('/api/guest/history/ack', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ bookingRefs: refs }),
+      });
+      if (!res.ok) return { ok: false, status: res.status };
+      const data = await res.json().catch(() => ({}));
+      return { ok: true, acknowledged: Number(data?.acknowledged || 0) };
+    } catch {
+      return { ok: false, reason: 'network_error' };
+    }
   }
 
   async function syncWithGoogleAccount({
@@ -537,6 +594,8 @@
     profileOverride = null,
     companionsOverride = undefined,
     savedBranchesOverride = undefined,
+    serverBookings = [],
+    relayHistory = [],
     forcePush = false,
     fetchImpl = fetch,
   } = {}) {
@@ -553,8 +612,17 @@
     }
 
     const passApi = globalScope.IlongostanPass;
+    const guestEmail = String(guest?.email || '').trim().toLowerCase();
     const localProfile = passApi?.getGuestPrefill?.() || null;
-    const localPasses = passApi?.getDevicePasses?.() || [];
+    const accountPasses = guestEmail && passApi?.getAccountHistory ? passApi.getAccountHistory(guestEmail) : [];
+    const devicePassesRaw = passApi?.getDevicePasses?.() || [];
+    const scopedDevicePasses = guestEmail
+      ? devicePassesRaw.filter(p => {
+          const owner = String(p?.ownerEmail || p?.guestEmail || '').trim().toLowerCase();
+          return !owner || owner === guestEmail;
+        })
+      : devicePassesRaw;
+    const localPasses = [...accountPasses, ...scopedDevicePasses];
     const localCompanions = passApi?.getCompanions?.() || [];
     const localSavedBranches = passApi?.getSavedBranches?.() || [];
     const localCheckins = passApi?.getPreCheckinMap?.() || {};
@@ -565,6 +633,8 @@
       profileOverride,
       companionsOverride,
       savedBranchesOverride,
+      serverBookings,
+      relayHistory,
       localCompanions,
       localSavedBranches,
       localCheckins,
@@ -578,8 +648,18 @@
         updatedAt: merged.updatedAt,
       });
     }
+    if (guestEmail && passApi?.replaceAccountHistory && merged.passes.length) {
+      passApi.replaceAccountHistory(guestEmail, merged.passes);
+    }
     if (passApi?.replaceDevicePasses && merged.passes.length) {
-      passApi.replaceDevicePasses(merged.passes);
+      // Keep device passes capped & up-to-date while preserving any passes from other local bookings
+      const mergedByRef = new Map(merged.passes.map(p => [p.bookingRef, p]));
+      const keptForeign = devicePassesRaw.filter(p => {
+        const ref = String(p?.bookingRef || '').toUpperCase();
+        const owner = String(p?.ownerEmail || p?.guestEmail || '').trim().toLowerCase();
+        return ref && !mergedByRef.has(ref) && guestEmail && owner && owner !== guestEmail;
+      });
+      passApi.replaceDevicePasses([...merged.passes, ...keptForeign]);
     }
     if (passApi?.saveCompanions) {
       passApi.saveCompanions(merged.companions);
@@ -609,11 +689,16 @@
       const saveRes = await saveVault(token, merged, loadRes.fileId, fetchImpl);
       if (!saveRes.ok) {
         setSyncMeta({ fileId, status: saveRes.reason });
-        return { ok: false, status: saveRes.reason, reason: saveRes.reason, vault: merged };
+        return { ok: false, status: saveRes.reason, reason: saveRes.reason, vault: merged, acknowledgedRelayRefs: [] };
       }
       fileId = saveRes.fileId || fileId;
       lastSyncedAt = saveRes.modifiedTime || lastSyncedAt;
     }
+
+    const mergedRefs = new Set(merged.passes.map(p => p.bookingRef));
+    const acknowledgedRelayRefs = (Array.isArray(relayHistory) ? relayHistory : [])
+      .map(r => String(r?.bookingRef || '').trim().toUpperCase())
+      .filter(ref => ref && mergedRefs.has(ref));
 
     setSyncMeta({
       fileId,
@@ -624,18 +709,24 @@
 
     if (typeof globalScope.dispatchEvent === 'function' && typeof globalScope.CustomEvent === 'function') {
       globalScope.dispatchEvent(new globalScope.CustomEvent('ilongostan:vault-synced', {
-        detail: { status: 'synced', lastSyncedAt, vault: merged },
+        detail: { status: 'synced', lastSyncedAt, vault: merged, acknowledgedRelayRefs },
       }));
     }
 
-    return { ok: true, status: 'synced', fileId, lastSyncedAt, vault: merged };
+    return { ok: true, status: 'synced', fileId, lastSyncedAt, vault: merged, acknowledgedRelayRefs };
   }
 
-  async function syncLatestLocalChangesInBackground(guest = null) {
+  async function syncLatestLocalChangesInBackground(guest = null, extras = {}) {
     const token = getAccessToken();
     if (!token) return { ok: false, skipped: true };
     try {
-      return await syncWithGoogleAccount({ accessToken: token, guest, forcePush: true });
+      return await syncWithGoogleAccount({
+        accessToken: token,
+        guest,
+        serverBookings: extras?.serverBookings || [],
+        relayHistory: extras?.relayHistory || [],
+        forcePush: true,
+      });
     } catch {
       return { ok: false, reason: 'network_error' };
     }
@@ -643,10 +734,13 @@
 
   function exportVaultSnapshot(guest = null) {
     const passApi = globalScope.IlongostanPass;
+    const guestEmail = String(guest?.email || '').trim().toLowerCase();
+    const acctPasses = guestEmail && passApi?.getAccountHistory ? passApi.getAccountHistory(guestEmail) : [];
+    const devPasses = passApi?.getDevicePasses?.() || [];
     return mergeVaultData(
       null,
       passApi?.getGuestPrefill?.() || null,
-      passApi?.getDevicePasses?.() || [],
+      [...acctPasses, ...devPasses],
       {
         guest,
         localCompanions: passApi?.getCompanions?.() || [],
@@ -660,17 +754,20 @@
   globalScope.IlongostanGoogleVault = {
     SCOPE,
     VAULT_FILENAME,
+    MAX_HISTORY_PASSES,
     saveAccessToken,
     getAccessToken,
     clearAccessToken,
     getSyncMeta,
     normalizeProfile,
+    normalizePassRecord,
     normalizeCompanions,
     normalizeSavedBranches,
     normalizePreCheckinRecord,
     mergeVaultData,
     loadVault,
     saveVault,
+    acknowledgeRelayHistory,
     syncWithGoogleAccount,
     syncLatestLocalChangesInBackground,
     exportVaultSnapshot,

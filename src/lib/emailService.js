@@ -489,8 +489,9 @@ export function buildGuestBookingEmailText(booking, hotel = null, publicOrigin =
     `Branch            : ${b.hotelName} (${b.hotelAddress})`,
     `Assigned Room     : Room ${b.roomName}${b.roomFloor ? ` (${b.roomFloor})` : ''}${b.roomTypeName ? ` - ${b.roomTypeName}` : ''}`,
     `Check-In          : ${checkInDesc}`,
-    `Check-Out         : ${b.checkOutDate} (by 10:00 EAT) - ${b.nights} night(s)`,
+    `Check-Out         : ${b.checkOutDate} (by ${booking?.checkOutTime || booking?.hotel_check_out_time || '10:00'} EAT) - ${b.nights} night(s)`,
     b.expectedArrivalTime ? `Expected Arrival  : ${b.expectedArrivalTime} EAT` : '',
+    `Hold Policy       : Unpaid reservations are held until ${booking?.unpaidHoldUntil || booking?.hotel_unpaid_hold_until || '21:00'} EAT on check-in date; fully paid bookings remain guaranteed until check-out (${booking?.checkOutTime || booking?.hotel_check_out_time || '10:00'} EAT).`,
     `Total Due Arrival : ${totalStr} (TZS 0 Paid Online - Pay Cash / M-Pesa / Yas Mixx / Airtel Money at Reception)`,
     lateInfo ? `Late-Night Notice : ${lateInfo.message}` : '',
     ``,
@@ -607,7 +608,7 @@ export function buildGuestBookingEmailHtml(booking, hotel = null, publicOrigin =
               ` : ''}
 
               <div style="background:#ecfdf5;border:1px solid #a7f3d0;border-radius:10px;padding:12px 14px;margin-bottom:18px;font-size:13px;line-height:1.5;color:#065f46;">
-                <strong>Express Front-Desk Check-In:</strong> Present the attached PDF QR code (or reference <strong>${htmlEsc(b.bookingRef)}</strong>) at our 24/7 reception desk. Settle on arrival via Cash (TZS), M-Pesa, Yas Mixx, or Airtel Money.
+                <strong>Express Front-Desk Check-In &amp; Hold Policy:</strong> Present the attached PDF QR code (or reference <strong>${htmlEsc(b.bookingRef)}</strong>) at our 24/7 reception desk. Settle on arrival via Cash (TZS), M-Pesa, Yas Mixx, or Airtel Money. Unpaid holds remain active until <strong>${htmlEsc(booking?.unpaidHoldUntil || booking?.hotel_unpaid_hold_until || '21:00')} EAT</strong> on check-in date (paid reservations are guaranteed until check-out at <strong>${htmlEsc(booking?.checkOutTime || booking?.hotel_check_out_time || '10:00')} EAT</strong>).
               </div>
 
               <div style="margin:0 0 16px;">
@@ -1012,6 +1013,162 @@ export async function sendStaffBookingEmail(env, db, booking, hotel, eventKind =
   });
 
   return { provider, status };
+}
+
+/**
+ * Sends a single guest-facing status notification email when the hotel or reception
+ * cancels or deletes a reservation, so the guest always has a permanent Gmail record.
+ */
+export async function sendGuestStatusEmail(
+  env,
+  db,
+  booking,
+  hotel = null,
+  {
+    cancelSource = '',
+    cancelNote = '',
+    publicOrigin = 'https://ilongostan.com',
+    rawFetch = fetch,
+    timeoutMs = 5500,
+  } = {}
+) {
+  const b = normalizePdfBooking(booking, hotel);
+  const recipient = String(booking?.guestEmail || booking?.guest_email || b.guestEmail || '').trim().toLowerCase();
+  if (!recipient || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(recipient) || !b.bookingRef) {
+    return { ok: false, status: 'skipped_no_email' };
+  }
+
+  if (db) {
+    const already = await db.prepare(
+      `SELECT id FROM email_alerts_log
+       WHERE booking_ref = ? AND direction = 'outbound_guest_status' AND status = 'sent'
+       LIMIT 1`
+    ).bind(b.bookingRef).first().catch(() => null);
+    if (already) {
+      return { ok: true, alreadySent: true, status: 'already_sent', recipient };
+    }
+  }
+
+  const providers = getConfiguredEmailProviders(env);
+  if (!providers.length) {
+    await logEmailAudit(db, {
+      direction: 'outbound_guest_status',
+      recipient,
+      sender: stripCrLf(env?.GMAIL_SENDER_EMAIL || env?.BOOKING_FROM_EMAIL || 'leonardtrade1@gmail.com'),
+      subject: `Reservation Update — ${b.hotelName} (${b.bookingRef})`,
+      bookingRef: b.bookingRef,
+      provider: 'none',
+      status: 'not_configured',
+      detail: 'No outbound email provider configured',
+    });
+    return { ok: false, status: 'not_configured', recipient };
+  }
+
+  const src = String(cancelSource || booking?.cancelSource || booking?.cancel_source || '').trim().toLowerCase();
+  const note = String(cancelNote || booking?.cancelNote || booking?.cancel_note || '').replace(/[\u0000-\u001f]+/g, ' ').trim().slice(0, 300);
+  const origin = String(publicOrigin || 'https://ilongostan.com').replace(/\/+$/, '');
+  const portalUrl = `${origin}/portal#stays`;
+
+  let subject;
+  let heading;
+  let intro;
+  if (src === 'guest_via_reception') {
+    subject = `Reservation Cancelled at Your Request — ${b.hotelName} (${b.bookingRef})`;
+    heading = 'Reservation Cancelled at Your Request';
+    intro = `Our reception desk at ${b.hotelName} has processed your request to cancel your reservation (${b.bookingRef}).`;
+  } else if (src === 'hotel_delete') {
+    subject = `Reservation Removed by Hotel — ${b.hotelName} (${b.bookingRef})`;
+    heading = 'Reservation Removed by Hotel';
+    intro = `${b.hotelName} removed your reservation (${b.bookingRef}) after manager verification.`;
+  } else if (src === 'hotel_cancel') {
+    subject = `Reservation Cancelled by Hotel — ${b.hotelName} (${b.bookingRef})`;
+    heading = 'Reservation Cancelled by Hotel';
+    intro = `${b.hotelName} cancelled your reservation (${b.bookingRef}) after manager verification.`;
+  } else {
+    subject = `Reservation Update — ${b.hotelName} (${b.bookingRef})`;
+    heading = 'Reservation Status Updated';
+    intro = `Your reservation (${b.bookingRef}) at ${b.hotelName} has been updated.`;
+  }
+
+  const textBody = [
+    `ILONGOSTAN LODGE — ${heading.toUpperCase()}`,
+    ``,
+    `Dear ${b.guestName},`,
+    intro,
+    note ? `Hotel Note: ${note}` : '',
+    ``,
+    `Booking Reference : ${b.bookingRef}`,
+    `Branch            : ${b.hotelName}`,
+    `Room              : Room ${b.roomName}`,
+    `Dates             : ${b.checkInDate} -> ${b.checkOutDate} (${b.nights} night(s))`,
+    ``,
+    `View full booking history in your Google-backed Guest Account: ${portalUrl}`,
+    `24/7 Reception Phone / WhatsApp: ${b.hotelPhone}${b.hotelWhatsapp ? ` / +${b.hotelWhatsapp}` : ''}`,
+  ].filter(Boolean).join('\n');
+
+  const htmlBody = `<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1.0"></head>
+<body style="margin:0;padding:0;background:#f3f4f6;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#0f172a;">
+  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#f3f4f6;padding:20px 10px;">
+    <tr><td align="center">
+      <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:580px;background:#ffffff;border-radius:14px;overflow:hidden;border:1px solid #e5e7eb;">
+        <tr><td style="background:#0b0d18;padding:22px 24px;border-bottom:4px solid #d4a853;">
+          <div style="font-size:11px;letter-spacing:2px;color:#d4a853;font-weight:700;text-transform:uppercase;">Ilongostan Lodge &bull; Tanzania</div>
+          <h1 style="margin:6px 0 4px;font-size:20px;color:#ffffff;font-weight:700;">${htmlEsc(heading)}</h1>
+          <div style="font-size:13px;color:#cbd5e1;">${htmlEsc(b.hotelName)} &bull; Ref <strong style="color:#d4a853;">${htmlEsc(b.bookingRef)}</strong></div>
+        </td></tr>
+        <tr><td style="padding:22px 24px;font-size:14px;line-height:1.6;color:#334155;">
+          <p style="margin:0 0 12px;">Dear <strong>${htmlEsc(b.guestName)}</strong>,</p>
+          <p style="margin:0 0 14px;">${htmlEsc(intro)}</p>
+          ${note ? `<div style="background:#fffbeb;border:1px solid #e7d9b8;border-radius:10px;padding:12px 14px;margin-bottom:14px;color:#78350f;"><strong>Hotel Note:</strong> ${htmlEsc(note)}</div>` : ''}
+          <div style="background:#fdfbf7;border:1px solid #e7d9b8;border-radius:10px;padding:14px 16px;margin-bottom:16px;font-size:13px;">
+            <div><strong>Room:</strong> Room ${htmlEsc(b.roomName)}</div>
+            <div><strong>Dates:</strong> ${htmlEsc(b.checkInDate)} &rarr; ${htmlEsc(b.checkOutDate)} (${b.nights} night${b.nights > 1 ? 's' : ''})</div>
+          </div>
+          <div style="margin:0 0 14px;">
+            <a href="${htmlEsc(portalUrl)}" style="display:inline-block;background:#d4a853;color:#0b0d18;text-decoration:none;font-weight:700;font-size:13px;padding:11px 16px;border-radius:8px;">Open My Stays &amp; History</a>
+          </div>
+          <p style="margin:0;font-size:12px;color:#64748b;">Questions? Contact 24/7 reception at <strong>${htmlEsc(b.hotelPhone)}</strong>.</p>
+        </td></tr>
+      </table>
+    </td></tr>
+  </table>
+</body></html>`;
+
+  const fromName = `${stripCrLf(env?.BOOKING_FROM_NAME || 'ILONGOSTAN')}`;
+  const dispatchRes = await dispatchWithFailover(
+    env,
+    providers,
+    {
+      fromName,
+      toEmail: recipient,
+      replyTo: hotel?.email || env?.STAFF_ALERT_EMAIL || 'ilongostanhotels@gmail.com',
+      subject,
+      textBody,
+      htmlBody,
+    },
+    rawFetch,
+    timeoutMs
+  );
+
+  await logEmailAudit(db, {
+    direction: 'outbound_guest_status',
+    recipient,
+    sender: dispatchRes.sender || stripCrLf(env?.GMAIL_SENDER_EMAIL || 'leonardtrade1@gmail.com'),
+    subject,
+    bookingRef: b.bookingRef,
+    provider: dispatchRes.provider,
+    status: dispatchRes.status,
+    detail: dispatchRes.detail || '',
+  });
+
+  return {
+    ok: Boolean(dispatchRes.ok),
+    status: dispatchRes.status,
+    provider: dispatchRes.provider,
+    recipient,
+    detail: dispatchRes.detail || '',
+  };
 }
 
 export async function handleInboundEmailMessage(message, env) {

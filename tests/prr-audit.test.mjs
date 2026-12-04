@@ -76,7 +76,7 @@ function makeD1Shim(sqlite) {
 function makeEnv(t, { pmsHandler, dbOverride } = {}) {
   const sqlite = new DatabaseSync(':memory:');
   t.after(() => sqlite.close());
-  for (const m of ['0001_initial_schema.sql', '0002_seed_hotels.sql', '0003_hardening.sql', '0004_single_booking_email.sql']) {
+  for (const m of ['0001_initial_schema.sql', '0002_seed_hotels.sql', '0003_hardening.sql', '0004_single_booking_email.sql', '0005_guest_history_lifecycle.sql']) {
     sqlite.exec(fs.readFileSync(path.join(ROOT, 'migrations', m), 'utf8'));
   }
   const db = dbOverride || makeD1Shim(sqlite);
