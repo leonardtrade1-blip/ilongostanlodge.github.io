@@ -4,6 +4,11 @@ import {
   normalizePdfBooking,
   buildBookingPdfFilename,
 } from './bookingPdf.js';
+import {
+  generateMasterStayInvoicePdf,
+  buildMasterInvoiceFilename,
+  normalizeMasterFolioData,
+} from './masterFolioPdf.js';
 
 const gmailTokenCache = new Map();
 
@@ -83,7 +88,7 @@ export async function countRecentOutboundEmails(db, hours = 24) {
     const row = await db.prepare(
       `SELECT COUNT(*) AS cnt
        FROM email_alerts_log
-       WHERE direction IN ('outbound', 'outbound_guest')
+       WHERE direction IN ('outbound', 'outbound_guest', 'outbound_guest_checkout')
          AND status = 'sent'
          AND created_at >= ?`
     ).bind(cutoffIso).first();
@@ -643,13 +648,22 @@ export function buildGuestBookingEmailHtml(booking, hotel = null, publicOrigin =
 </html>`;
 }
 
-async function claimSingleGuestEmailSlot(db, bookingRef, recipient) {
+const ALLOWED_EMAIL_LOCK_TABLES = {
+  booking_guest_emails: 'outbound_guest',
+  booking_checkout_emails: 'outbound_guest_checkout',
+};
+
+async function claimAtomicEmailSlot(db, tableName, bookingRef, recipient) {
+  const auditDirection = ALLOWED_EMAIL_LOCK_TABLES[tableName];
+  if (!auditDirection) {
+    throw new Error(`Unsupported email lock table: ${tableName}`);
+  }
   if (!db || !bookingRef) return { claimed: true, mode: 'no_db' };
   const nowIso = new Date().toISOString();
   const STALE_LEASE_MS = 5 * 60 * 1000;
   try {
     const ins = await db.prepare(
-      `INSERT OR IGNORE INTO booking_guest_emails(booking_ref, recipient, status, provider, claimed_at, sent_at)
+      `INSERT OR IGNORE INTO ${tableName}(booking_ref, recipient, status, provider, claimed_at, sent_at)
        VALUES(?, ?, 'sending', 'pending', ?, NULL)`
     ).bind(bookingRef, recipient, nowIso).run();
     if (Number(ins?.meta?.changes || 0) === 1) {
@@ -658,7 +672,7 @@ async function claimSingleGuestEmailSlot(db, bookingRef, recipient) {
 
     const row = await db.prepare(
       `SELECT status, provider, recipient, claimed_at, sent_at
-       FROM booking_guest_emails
+       FROM ${tableName}
        WHERE booking_ref = ?`
     ).bind(bookingRef).first();
 
@@ -687,7 +701,7 @@ async function claimSingleGuestEmailSlot(db, bookingRef, recipient) {
         };
       }
       const reclaim = await db.prepare(
-        `UPDATE booking_guest_emails
+        `UPDATE ${tableName}
          SET status = 'sending', provider = 'pending', recipient = ?, claimed_at = ?
          WHERE booking_ref = ? AND status = 'sending' AND claimed_at = ?`
       ).bind(recipient, nowIso, bookingRef, row.claimed_at).run();
@@ -705,7 +719,7 @@ async function claimSingleGuestEmailSlot(db, bookingRef, recipient) {
     }
 
     const upd = await db.prepare(
-      `UPDATE booking_guest_emails
+      `UPDATE ${tableName}
        SET status = 'sending', provider = 'pending', recipient = ?, claimed_at = ?
        WHERE booking_ref = ? AND status != 'sent' AND status != 'sending'`
     ).bind(recipient, nowIso, bookingRef).run();
@@ -724,9 +738,9 @@ async function claimSingleGuestEmailSlot(db, bookingRef, recipient) {
       const sentRow = await db.prepare(
         `SELECT provider, recipient, created_at
          FROM email_alerts_log
-         WHERE booking_ref = ? AND direction = 'outbound_guest' AND status = 'sent'
+         WHERE booking_ref = ? AND direction = ? AND status = 'sent'
          LIMIT 1`
-      ).bind(bookingRef).first();
+      ).bind(bookingRef, auditDirection).first();
       if (sentRow) {
         return {
           claimed: false,
@@ -742,24 +756,43 @@ async function claimSingleGuestEmailSlot(db, bookingRef, recipient) {
   }
 }
 
-async function finalizeSingleGuestEmailSlot(db, bookingRef, recipient, { ok, provider = 'none' }) {
+async function finalizeAtomicEmailSlot(db, tableName, bookingRef, recipient, { ok, provider = 'none' }) {
+  if (!ALLOWED_EMAIL_LOCK_TABLES[tableName]) {
+    throw new Error(`Unsupported email lock table: ${tableName}`);
+  }
   if (!db || !bookingRef) return;
   const nowIso = new Date().toISOString();
   try {
     if (ok) {
       await db.prepare(
-        `UPDATE booking_guest_emails
+        `UPDATE ${tableName}
          SET status = 'sent', provider = ?, recipient = ?, sent_at = COALESCE(sent_at, ?)
          WHERE booking_ref = ?`
       ).bind(String(provider || 'none').slice(0, 60), recipient, nowIso, bookingRef).run();
     } else {
       await db.prepare(
-        `UPDATE booking_guest_emails
+        `UPDATE ${tableName}
          SET status = 'failed_retryable', provider = ?, recipient = ?
          WHERE booking_ref = ? AND status = 'sending'`
       ).bind(String(provider || 'none').slice(0, 60), recipient, bookingRef).run();
     }
   } catch {}
+}
+
+async function claimSingleGuestEmailSlot(db, bookingRef, recipient) {
+  return claimAtomicEmailSlot(db, 'booking_guest_emails', bookingRef, recipient);
+}
+
+async function finalizeSingleGuestEmailSlot(db, bookingRef, recipient, result) {
+  return finalizeAtomicEmailSlot(db, 'booking_guest_emails', bookingRef, recipient, result);
+}
+
+async function claimCheckoutEmailSlot(db, bookingRef, recipient) {
+  return claimAtomicEmailSlot(db, 'booking_checkout_emails', bookingRef, recipient);
+}
+
+async function finalizeCheckoutEmailSlot(db, bookingRef, recipient, result) {
+  return finalizeAtomicEmailSlot(db, 'booking_checkout_emails', bookingRef, recipient, result);
 }
 
 /**
@@ -919,6 +952,454 @@ export async function sendGuestBookingPdfEmail(
   } finally {
     if (!finalized) {
       await finalizeSingleGuestEmailSlot(db, b.bookingRef, recipient, { ok: false, provider: 'error' });
+    }
+  }
+}
+
+const CHECKOUT_BRANCH_PROFILES = {
+  dodoma: {
+    slug: 'dodoma',
+    lodgeId: 'lodge3',
+    name: 'Ilongostan Lodge Dodoma',
+    city: 'Dodoma',
+    address: 'Dodoma, Tanzania',
+    phone: '0744306626',
+    whatsapp: '255744306626',
+    rebookPath: '/dodoma',
+    landmark: "in the heart of Tanzania's capital city, Dodoma",
+    headline: "Asante Sana for Staying With Us in Tanzania's Capital",
+    openingNote: "It was a genuine privilege to welcome you to our flagship capital branch in Dodoma. Whether your visit brought you to Tanzania's capital for executive engagements or a tranquil city retreat, we trust our handcrafted rooms, serene courtyard, and attentive 24/7 reception team made every moment effortless.",
+    closingNote: 'Whenever your schedule brings you back to Dodoma, your preferred suite awaits with instant direct booking and around-the-clock hospitality.',
+    teamSignature: 'The General Manager & Front Desk Team, Ilongostan Lodge Dodoma',
+  },
+  mbeya: {
+    slug: 'mbeya',
+    lodgeId: 'lodge2',
+    name: 'Ilongostan Lodge Mbeya',
+    city: 'Mbeya',
+    address: '4C4P+69, Mbeya, Tanzania',
+    phone: '0767306626',
+    whatsapp: '255767306626',
+    rebookPath: '/mbeya',
+    landmark: 'at 4C4P+69 in the cool Southern Highlands of Mbeya',
+    headline: 'Asante Sana for Visiting Us in the Southern Highlands',
+    openingNote: 'Thank you for making our heritage Southern Highlands branch at 4C4P+69 your home in Mbeya. Surrounded by crisp highland air and quiet courtyard greenery, our entire hospitality team takes deep pride in providing genuine Tanzanian warmth, spotless rooms, and attentive 24/7 care.',
+    closingNote: 'We look forward to welcoming you back to the peaceful Southern Highlands of Mbeya on your next journey south.',
+    teamSignature: 'The General Manager & Hospitality Team, Ilongostan Lodge Mbeya',
+  },
+  dar: {
+    slug: 'dar',
+    lodgeId: 'lodge1',
+    name: 'Ilongostan Lodge Dar es Salaam',
+    city: 'Dar es Salaam',
+    address: 'Airport Rd, Dar es Salaam, Tanzania',
+    phone: '0759306656',
+    whatsapp: '255759306656',
+    rebookPath: '/dar',
+    landmark: 'along Airport Rd, minutes from Julius Nyerere International Airport',
+    headline: 'Asante Sana & Safe Travels From Dar es Salaam',
+    openingNote: 'Thank you for choosing Ilongostan Lodge Dar es Salaam on Airport Rd, just minutes from Julius Nyerere International Airport. Whether you paused with us between coastal flights or concluded business in Dar es Salaam, we hope our cool, quiet air-conditioned rooms and 24/7 reception brought calm and comfort to your journey.',
+    closingNote: 'Wishing you smooth onward travels — whenever you land in Dar es Salaam again, our Airport Rd team is ready to welcome you home.',
+    teamSignature: 'The General Manager & Airport Corridor Team, Ilongostan Lodge Dar es Salaam',
+  },
+};
+
+function getCheckoutBranchProfile(booking) {
+  const slug = String(booking?.hotelSlug || '').trim().toLowerCase();
+  if (slug && CHECKOUT_BRANCH_PROFILES[slug]) return CHECKOUT_BRANCH_PROFILES[slug];
+  const id = String(booking?.hotelId || '').trim().toLowerCase();
+  if (id === 'lodge2') return CHECKOUT_BRANCH_PROFILES.mbeya;
+  if (id === 'lodge1') return CHECKOUT_BRANCH_PROFILES.dar;
+  return CHECKOUT_BRANCH_PROFILES.dodoma;
+}
+
+function fmtTzsEmail(amount) {
+  return `TZS ${Math.round(Number(amount || 0) || 0).toLocaleString('en-US')}`;
+}
+
+export function buildGuestCheckoutThankYouText(booking, folio = null, hotel = null, publicOrigin = 'https://ilongostan.com') {
+  const data = normalizeMasterFolioData(booking, folio, hotel, { publicOrigin });
+  const { booking: b, totals } = data;
+  const profile = getCheckoutBranchProfile(b);
+  const origin = String(publicOrigin || 'https://ilongostan.com').replace(/\/+$/, '');
+  const rebookUrl = `${origin}${profile.rebookPath}`;
+  const portalUrl = `${origin}/portal#stays`;
+  const balanceText = totals.balanceDue > 0
+    ? `${fmtTzsEmail(totals.balanceDue)} (Balance Due)`
+    : 'TZS 0 (Settled in Full)';
+
+  return [
+    `ILONGOSTAN LODGE - THANK YOU FOR YOUR STAY & MASTER STAY INVOICE`,
+    `${profile.headline.toUpperCase()}`,
+    ``,
+    `Dear ${b.guestName},`,
+    ``,
+    profile.openingNote,
+    ``,
+    `OFFICIAL MASTER STAY INVOICE ATTACHED (PDF)`,
+    `------------------------------------------`,
+    `Your itemized Master Guest Stay Folio Invoice (${data.filename} | Invoice #${data.invoiceNumber}) is attached to this email for your personal or corporate expense records.`,
+    ``,
+    `STAY & FOLIO SUMMARY`,
+    `--------------------`,
+    `Booking Reference : ${b.bookingRef}`,
+    `Invoice Number    : ${data.invoiceNumber}`,
+    `Branch            : ${b.hotelName} (${profile.landmark})`,
+    `Room              : Room ${b.roomName}${b.roomTypeName ? ` - ${b.roomTypeName}` : ''}${b.roomFloor ? ` (${b.roomFloor})` : ''}`,
+    `Check-In (EAT)    : ${data.checkInDisplay}`,
+    `Check-Out (EAT)   : ${data.checkOutDisplay}`,
+    `Total Nights      : ${b.nights} night(s)`,
+    `Room Cleared      : ${data.roomClearedLabel}`,
+    `Room Charges      : ${fmtTzsEmail(totals.roomChargesTotal)}`,
+    totals.kitchenChargesTotal > 0 ? `Kitchen & Bar     : ${fmtTzsEmail(totals.kitchenChargesTotal)}` : '',
+    `Total Stay Charges: ${fmtTzsEmail(totals.totalCharges)}`,
+    `Total Paid        : ${fmtTzsEmail(totals.totalPaid)}`,
+    `Balance Status    : ${balanceText}`,
+    ``,
+    `SHARE YOUR FEEDBACK & STAY CONNECTED`,
+    `------------------------------------`,
+    `Your comfort matters deeply to us. Reply directly to this email or message our 24/7 reception team anytime if we can assist with receipts, feedback, or future stays.`,
+    `Direct Rebook (${profile.city})      : ${rebookUrl}`,
+    `Guest Stays & History Portal    : ${portalUrl}`,
+    `24/7 Reception Phone / WhatsApp : ${b.hotelPhone} / +${b.hotelWhatsapp}`,
+    ``,
+    `OUR SISTER BRANCHES ACROSS TANZANIA`,
+    `-----------------------------------`,
+    `Dodoma        : ${origin}/dodoma | 0744306626 (+255744306626)`,
+    `Mbeya         : ${origin}/mbeya | 0767306626 (+255767306626)`,
+    `Dar es Salaam : ${origin}/dar | 0759306656 (+255759306656)`,
+    ``,
+    profile.closingNote,
+    `Warm regards,`,
+    profile.teamSignature,
+  ].filter(line => line !== '').join('\n');
+}
+
+export function buildGuestCheckoutThankYouHtml(booking, folio = null, hotel = null, publicOrigin = 'https://ilongostan.com') {
+  const data = normalizeMasterFolioData(booking, folio, hotel, { publicOrigin });
+  const { booking: b, totals } = data;
+  const profile = getCheckoutBranchProfile(b);
+  const origin = String(publicOrigin || 'https://ilongostan.com').replace(/\/+$/, '');
+  const rebookUrl = `${origin}${profile.rebookPath}`;
+  const portalUrl = `${origin}/portal#stays`;
+  const waUrl = `https://wa.me/${b.hotelWhatsapp}`;
+  const hasBalanceDue = totals.balanceDue > 0;
+  const balanceBadge = hasBalanceDue
+    ? `<strong style="color:#be123c;font-size:14px;">${htmlEsc(fmtTzsEmail(totals.balanceDue))}</strong> <span style="color:#be123c;font-size:12px;">(Balance Due)</span>`
+    : `<strong style="color:#047857;font-size:14px;">TZS 0</strong> <span style="color:#047857;font-size:12px;">(Settled in Full &bull; Checked Out)</span>`;
+
+  const sisterCards = Object.values(CHECKOUT_BRANCH_PROFILES).map(br => {
+    const isCurrent = br.slug === profile.slug;
+    return `<td width="33.33%" valign="top" style="padding:6px;">
+      <div style="background:${isCurrent ? '#fffbeb' : '#ffffff'};border:1px solid ${isCurrent ? '#d4a853' : '#e2e8f0'};border-radius:8px;padding:10px 8px;text-align:center;">
+        <div style="font-size:11px;font-weight:700;color:#0b0d18;margin-bottom:3px;">${htmlEsc(br.city)}</div>
+        <div style="font-size:11px;color:#475569;margin-bottom:5px;">${htmlEsc(br.phone)}</div>
+        <a href="${htmlEsc(`${origin}${br.rebookPath}`)}" style="font-size:11px;font-weight:700;color:#8a6a28;text-decoration:none;">Explore &rarr;</a>
+      </div>
+    </td>`;
+  }).join('');
+
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1.0">
+  <style>
+    @media only screen and (max-width: 520px) {
+      .ilo-email-outer { padding: 12px 6px !important; }
+      .ilo-email-pad { padding: 18px 14px !important; }
+      .ilo-summary-pad { padding: 14px 12px !important; }
+      .ilo-kv-label { width: 108px !important; padding-right: 10px !important; font-size: 12px !important; }
+      .ilo-kv-val { font-size: 13px !important; }
+      .ilo-cta-btn { display: inline-block !important; width: auto !important; margin: 0 8px 8px 0 !important; }
+    }
+  </style>
+</head>
+<body style="margin:0;padding:0;background:#f3f4f6;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#0f172a;-webkit-text-size-adjust:100%;">
+  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" class="ilo-email-outer" style="background:#f3f4f6;padding:20px 10px;">
+    <tr>
+      <td align="center">
+        <!--[if mso]><table role="presentation" width="600" align="center" cellspacing="0" cellpadding="0"><tr><td><![endif]-->
+        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:600px;width:100%;margin:0 auto;background:#ffffff;border-radius:14px;overflow:hidden;border:1px solid #e5e7eb;">
+          <tr>
+            <td class="ilo-email-pad" style="background:#0b0d18;padding:22px 24px;border-bottom:4px solid #d4a853;text-align:left;">
+              <table role="presentation" width="100%" cellspacing="0" cellpadding="0">
+                <tr>
+                  <td width="44" valign="middle" style="padding-right:12px;">
+                    <img src="${htmlEsc(origin)}/brand-bed-96x96.png" width="36" height="36" alt="ILONGOSTAN LODGE" style="display:block;width:36px;height:36px;border-radius:8px;border:1px solid #d4a853;">
+                  </td>
+                  <td valign="middle">
+                    <div style="font-size:11px;letter-spacing:2px;color:#d4a853;font-weight:700;text-transform:uppercase;">Ilongostan Lodge &bull; Tanzania</div>
+                    <h1 style="margin:4px 0 3px;font-size:20px;line-height:1.25;color:#ffffff;font-weight:700;">${htmlEsc(profile.headline)}</h1>
+                    <div style="font-size:13px;line-height:1.4;color:#cbd5e1;">${htmlEsc(b.hotelName)} &bull; Invoice <strong style="color:#d4a853;white-space:nowrap;">#${htmlEsc(data.invoiceNumber)}</strong></div>
+                  </td>
+                </tr>
+              </table>
+            </td>
+          </tr>
+          <tr>
+            <td class="ilo-email-pad" style="padding:22px 24px;text-align:left;">
+              <p style="margin:0 0 12px;font-size:15px;line-height:1.55;color:#1e293b;">
+                Dear <strong>${htmlEsc(b.guestName)}</strong>,
+              </p>
+              <p style="margin:0 0 16px;font-size:14px;line-height:1.65;color:#334155;">
+                ${htmlEsc(profile.openingNote)}
+              </p>
+
+              <div style="background:#fffbeb;border:1px solid #d4a853;border-left:4px solid #d4a853;border-radius:10px;padding:13px 15px;margin-bottom:18px;">
+                <div style="font-size:11px;font-weight:700;letter-spacing:1.1px;text-transform:uppercase;color:#8a6a28;margin-bottom:4px;">Master Stay Invoice Attached (PDF)</div>
+                <div style="font-size:13px;line-height:1.5;color:#451a03;">
+                  Your official itemized <strong>Master Guest Stay Folio Invoice</strong> (<strong style="word-break:break-word;">${htmlEsc(data.filename)}</strong>) is attached to this email with your EAT check-in &amp; check-out timestamps, room &amp; incidental charges, and payment records.
+                </div>
+              </div>
+
+              <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#fdfbf7;border:1px solid #e7d9b8;border-radius:10px;margin-bottom:18px;border-collapse:separate;">
+                <tr>
+                  <td class="ilo-summary-pad" style="padding:16px 18px;">
+                    <div style="font-size:11px;font-weight:700;color:#8a6a28;letter-spacing:1.2px;text-transform:uppercase;margin-bottom:10px;">Stay Timeline &amp; Master Folio Summary</div>
+                    <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="width:100%;border-collapse:collapse;font-size:13px;color:#0f172a;">
+                      <tr>
+                        <td class="ilo-kv-label" style="width:118px;white-space:nowrap;color:#64748b;font-size:12px;font-weight:600;padding:7px 12px 7px 0;vertical-align:top;border-bottom:1px solid #f1e8d4;">Booking Ref</td>
+                        <td class="ilo-kv-val" style="padding:7px 0;font-family:'Courier New',Courier,monospace;font-weight:700;color:#0b0d18;border-bottom:1px solid #f1e8d4;">${htmlEsc(b.bookingRef)} <span style="font-family:sans-serif;font-weight:400;color:#64748b;font-size:12px;">(${htmlEsc(data.invoiceNumber)})</span></td>
+                      </tr>
+                      <tr>
+                        <td class="ilo-kv-label" style="width:118px;white-space:nowrap;color:#64748b;font-size:12px;font-weight:600;padding:7px 12px 7px 0;vertical-align:top;border-bottom:1px solid #f1e8d4;">Property &amp; Room</td>
+                        <td class="ilo-kv-val" style="padding:7px 0;border-bottom:1px solid #f1e8d4;"><strong>${htmlEsc(b.hotelName)}</strong> &middot; Room ${htmlEsc(b.roomName)}${b.roomTypeName ? ` (${htmlEsc(b.roomTypeName)})` : ''}</td>
+                      </tr>
+                      <tr>
+                        <td class="ilo-kv-label" style="width:118px;white-space:nowrap;color:#64748b;font-size:12px;font-weight:600;padding:7px 12px 7px 0;vertical-align:top;border-bottom:1px solid #f1e8d4;">Check-In (EAT)</td>
+                        <td class="ilo-kv-val" style="padding:7px 0;border-bottom:1px solid #f1e8d4;"><strong>${htmlEsc(data.checkInDisplay)}</strong></td>
+                      </tr>
+                      <tr>
+                        <td class="ilo-kv-label" style="width:118px;white-space:nowrap;color:#64748b;font-size:12px;font-weight:600;padding:7px 12px 7px 0;vertical-align:top;border-bottom:1px solid #f1e8d4;">Check-Out (EAT)</td>
+                        <td class="ilo-kv-val" style="padding:7px 0;border-bottom:1px solid #f1e8d4;"><strong>${htmlEsc(data.checkOutDisplay)}</strong> <span style="color:#64748b;font-size:12px;">(${b.nights} night${b.nights > 1 ? 's' : ''})</span></td>
+                      </tr>
+                      <tr>
+                        <td class="ilo-kv-label" style="width:118px;white-space:nowrap;color:#64748b;font-size:12px;font-weight:600;padding:7px 12px 7px 0;vertical-align:top;border-bottom:1px solid #f1e8d4;">Room</td>
+                        <td class="ilo-kv-val" style="padding:7px 0;border-bottom:1px solid #f1e8d4;">${htmlEsc(fmtTzsEmail(totals.roomChargesTotal))}</td>
+                      </tr>
+                      ${totals.kitchenChargesTotal > 0 ? `<tr>
+                        <td class="ilo-kv-label" style="width:118px;white-space:nowrap;color:#64748b;font-size:12px;font-weight:600;padding:7px 12px 7px 0;vertical-align:top;border-bottom:1px solid #f1e8d4;">Kitchen &amp; Bar</td>
+                        <td class="ilo-kv-val" style="padding:7px 0;border-bottom:1px solid #f1e8d4;">${htmlEsc(fmtTzsEmail(totals.kitchenChargesTotal))}</td>
+                      </tr>` : ''}
+                      <tr>
+                        <td class="ilo-kv-label" style="width:118px;white-space:nowrap;color:#64748b;font-size:12px;font-weight:600;padding:7px 12px 7px 0;vertical-align:top;border-bottom:1px solid #f1e8d4;">Total Charges</td>
+                        <td class="ilo-kv-val" style="padding:7px 0;border-bottom:1px solid #f1e8d4;"><strong>${htmlEsc(fmtTzsEmail(totals.totalCharges))}</strong></td>
+                      </tr>
+                      <tr>
+                        <td class="ilo-kv-label" style="width:118px;white-space:nowrap;color:#64748b;font-size:12px;font-weight:600;padding:7px 12px 7px 0;vertical-align:top;border-bottom:1px solid #f1e8d4;">Total Paid</td>
+                        <td class="ilo-kv-val" style="padding:7px 0;border-bottom:1px solid #f1e8d4;"><strong style="color:#047857;">${htmlEsc(fmtTzsEmail(totals.totalPaid))}</strong></td>
+                      </tr>
+                      <tr>
+                        <td class="ilo-kv-label" style="width:118px;white-space:nowrap;color:#64748b;font-size:12px;font-weight:600;padding:9px 12px 2px 0;vertical-align:top;">Balance Status</td>
+                        <td class="ilo-kv-val" style="padding:8px 0 2px;vertical-align:top;">${balanceBadge}</td>
+                      </tr>
+                    </table>
+                  </td>
+                </tr>
+              </table>
+
+              <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:12px 14px;margin-bottom:18px;font-size:13px;line-height:1.55;color:#334155;">
+                <strong>We Value Your Stay Feedback:</strong> How was your time at ${htmlEsc(b.hotelName)}? Reply directly to this email or message our 24/7 front desk on <a href="${htmlEsc(waUrl)}" style="color:#047857;font-weight:600;text-decoration:none;">WhatsApp (+${htmlEsc(b.hotelWhatsapp)})</a> &mdash; our General Manager personally reviews every guest note.
+              </div>
+
+              <div style="margin:0 0 18px;">
+                <a class="ilo-cta-btn" href="${htmlEsc(rebookUrl)}" style="display:inline-block;background:#d4a853;color:#0b0d18;text-decoration:none;font-weight:700;font-size:13px;padding:11px 16px;border-radius:8px;margin:0 8px 8px 0;white-space:nowrap;">Book ${htmlEsc(profile.city)} Direct</a><a class="ilo-cta-btn" href="${htmlEsc(portalUrl)}" style="display:inline-block;background:#0b0d18;color:#ffffff;text-decoration:none;font-weight:600;font-size:13px;padding:11px 16px;border-radius:8px;margin:0 0 8px 0;white-space:nowrap;">View My Stays &amp; History</a>
+              </div>
+
+              <p style="margin:0 0 18px;font-size:13px;line-height:1.6;color:#334155;">
+                ${htmlEsc(profile.closingNote)}<br>
+                <strong style="color:#0b0d18;">${htmlEsc(profile.teamSignature)}</strong><br>
+                <span style="font-size:12px;color:#64748b;">24/7 Reception: ${htmlEsc(b.hotelPhone)} &bull; WhatsApp: +${htmlEsc(b.hotelWhatsapp)}</span>
+              </p>
+
+              <div style="border-top:1px solid #e2e8f0;padding-top:14px;">
+                <div style="font-size:11px;font-weight:700;color:#64748b;letter-spacing:1px;text-transform:uppercase;margin-bottom:8px;text-align:center;">Our Sister Branches Across Tanzania</div>
+                <table role="presentation" width="100%" cellspacing="0" cellpadding="0">
+                  <tr>${sisterCards}</tr>
+                </table>
+              </div>
+            </td>
+          </tr>
+          <tr>
+            <td style="background:#f8fafc;padding:14px 20px;border-top:1px solid #e5e7eb;font-size:11px;color:#64748b;text-align:center;">
+              &copy; ${new Date().getFullYear()} ILONGOSTAN LODGE &bull; ${htmlEsc(b.hotelAddress)}
+            </td>
+          </tr>
+        </table>
+        <!--[if mso]></td></tr></table><![endif]-->
+      </td>
+    </tr>
+  </table>
+</body>
+</html>`;
+}
+
+/**
+ * Generates the Master Stay Invoice PDF and emails a branch-tailored 5-star thank-you
+ * + itemized folio summary strictly ONCE per checked-out booking.
+ */
+export async function sendGuestCheckoutThankYouEmail(
+  env,
+  db,
+  booking,
+  hotel = null,
+  {
+    folio = null,
+    lodgeSettings = null,
+    recipientEmail = '',
+    publicOrigin = 'https://ilongostan.com',
+    rawFetch = fetch,
+    timeoutMs = 6000,
+  } = {}
+) {
+  const data = normalizeMasterFolioData(booking, folio, hotel, { lodgeSettings, publicOrigin });
+  const b = data.booking;
+  const fallbackFilename = data.filename || buildMasterInvoiceFilename(b, folio);
+  const recipient = stripCrLf(recipientEmail || b.guestEmail).toLowerCase();
+  const replyTo = stripCrLf(env?.STAFF_ALERT_EMAIL || lodgeSettings?.email || hotel?.email || 'ilongostanhotels@gmail.com');
+  const providers = getConfiguredEmailProviders(env);
+
+  if (!recipient || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(recipient)) {
+    return {
+      ok: false,
+      status: 'missing_recipient',
+      provider: 'none',
+      recipient: '',
+      filename: fallbackFilename,
+      invoiceNumber: data.invoiceNumber,
+      pdfBytes: null,
+      detail: 'No valid guest email address.',
+    };
+  }
+
+  const claim = await claimCheckoutEmailSlot(db, b.bookingRef, recipient);
+  if (!claim.claimed) {
+    return {
+      ok: false,
+      alreadySent: true,
+      status: 'already_sent',
+      provider: claim.provider || 'none',
+      recipient: claim.recipient || recipient,
+      filename: fallbackFilename,
+      invoiceNumber: data.invoiceNumber,
+      pdfBytes: null,
+      detail: claim.inFlight
+        ? 'Checkout thank-you invoice email is already being sent for this booking.'
+        : 'Checkout thank-you invoice email was already sent once for this booking.',
+    };
+  }
+
+  let finalized = false;
+  try {
+    const pdf = generateMasterStayInvoicePdf(b, folio, hotel, { lodgeSettings, publicOrigin });
+    const fromName = stripCrLf(env?.BOOKING_FROM_NAME || 'ILONGOSTAN');
+    const subject = `Thank You for Staying at ${b.hotelName} - Master Stay Invoice (${b.bookingRef})`;
+    const textBody = buildGuestCheckoutThankYouText(b, folio, hotel, publicOrigin);
+    const htmlBody = buildGuestCheckoutThankYouHtml(b, folio, hotel, publicOrigin);
+
+    if (!providers.length) {
+      await finalizeCheckoutEmailSlot(db, b.bookingRef, recipient, { ok: false, provider: 'none' });
+      finalized = true;
+      await logEmailAudit(db, {
+        direction: 'outbound_guest_checkout',
+        recipient,
+        sender: stripCrLf(env?.GMAIL_SENDER_EMAIL || 'leonardtrade1@gmail.com'),
+        subject,
+        bookingRef: b.bookingRef,
+        provider: 'd1_audit_only',
+        status: 'not_configured',
+        detail: 'No outbound guest email provider secret is configured yet.',
+      });
+      return {
+        ok: false,
+        status: 'not_configured',
+        provider: 'none',
+        recipient,
+        filename: pdf.filename,
+        invoiceNumber: pdf.invoiceNumber,
+        pdfBytes: pdf.bytes,
+        detail: 'No outbound email provider configured.',
+      };
+    }
+
+    const cap = getDailyEmailCap(env, providers);
+    const sentToday = await countRecentOutboundEmails(db, 24);
+    if (sentToday >= cap) {
+      await finalizeCheckoutEmailSlot(db, b.bookingRef, recipient, { ok: false, provider: providers[0] });
+      finalized = true;
+      await logEmailAudit(db, {
+        direction: 'outbound_guest_checkout',
+        recipient,
+        sender: stripCrLf(env?.GMAIL_SENDER_EMAIL || 'leonardtrade1@gmail.com'),
+        subject,
+        bookingRef: b.bookingRef,
+        provider: providers[0],
+        status: 'quota_capped',
+        detail: `Daily outbound cap (${cap}) reached (${sentToday} sent in last 24h).`,
+      });
+      return {
+        ok: false,
+        status: 'quota_capped',
+        provider: providers[0],
+        recipient,
+        filename: pdf.filename,
+        invoiceNumber: pdf.invoiceNumber,
+        pdfBytes: pdf.bytes,
+        detail: `Daily free email safety cap (${cap}/24h) reached.`,
+      };
+    }
+
+    const dispatchRes = await dispatchWithFailover(
+      env,
+      providers,
+      {
+        fromName,
+        toEmail: recipient,
+        replyTo,
+        subject,
+        textBody,
+        htmlBody,
+        attachment: {
+          filename: pdf.filename,
+          mimeType: 'application/pdf',
+          contentBase64: pdf.base64,
+        },
+      },
+      rawFetch,
+      timeoutMs
+    );
+
+    await finalizeCheckoutEmailSlot(db, b.bookingRef, recipient, {
+      ok: Boolean(dispatchRes.ok),
+      provider: dispatchRes.provider,
+    });
+    finalized = true;
+
+    await logEmailAudit(db, {
+      direction: 'outbound_guest_checkout',
+      recipient,
+      sender: dispatchRes.sender || stripCrLf(env?.GMAIL_SENDER_EMAIL || 'leonardtrade1@gmail.com'),
+      subject,
+      bookingRef: b.bookingRef,
+      provider: dispatchRes.provider,
+      status: dispatchRes.status,
+      detail: dispatchRes.detail,
+    });
+
+    return {
+      ok: Boolean(dispatchRes.ok),
+      status: dispatchRes.status,
+      provider: dispatchRes.provider,
+      recipient,
+      filename: pdf.filename,
+      invoiceNumber: pdf.invoiceNumber,
+      pdfBytes: pdf.bytes,
+      detail: dispatchRes.detail || '',
+    };
+  } finally {
+    if (!finalized) {
+      await finalizeCheckoutEmailSlot(db, b.bookingRef, recipient, { ok: false, provider: 'error' });
     }
   }
 }
