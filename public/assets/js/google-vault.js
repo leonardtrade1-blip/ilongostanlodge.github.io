@@ -619,7 +619,7 @@
     const scopedDevicePasses = guestEmail
       ? devicePassesRaw.filter(p => {
           const owner = String(p?.ownerEmail || p?.guestEmail || '').trim().toLowerCase();
-          return !owner || owner === guestEmail;
+          return Boolean(owner && owner === guestEmail);
         })
       : devicePassesRaw;
     const localPasses = [...accountPasses, ...scopedDevicePasses];
@@ -657,7 +657,7 @@
       const keptForeign = devicePassesRaw.filter(p => {
         const ref = String(p?.bookingRef || '').toUpperCase();
         const owner = String(p?.ownerEmail || p?.guestEmail || '').trim().toLowerCase();
-        return ref && !mergedByRef.has(ref) && guestEmail && owner && owner !== guestEmail;
+        return ref && !mergedByRef.has(ref) && (!guestEmail || !owner || owner !== guestEmail);
       });
       passApi.replaceDevicePasses([...merged.passes, ...keptForeign]);
     }
@@ -736,7 +736,11 @@
     const passApi = globalScope.IlongostanPass;
     const guestEmail = String(guest?.email || '').trim().toLowerCase();
     const acctPasses = guestEmail && passApi?.getAccountHistory ? passApi.getAccountHistory(guestEmail) : [];
-    const devPasses = passApi?.getDevicePasses?.() || [];
+    const devPasses = (passApi?.getDevicePasses?.() || []).filter(p => {
+      if (!guestEmail) return true;
+      const owner = String(p?.ownerEmail || p?.guestEmail || '').trim().toLowerCase();
+      return Boolean(owner && owner === guestEmail);
+    });
     return mergeVaultData(
       null,
       passApi?.getGuestPrefill?.() || null,

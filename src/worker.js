@@ -588,7 +588,7 @@ async function listGuestBookings(db, session = {}, nowMs = Date.now()) {
     queries.push(db.prepare(`${baseSelect} WHERE b.guest_uid = ? ORDER BY b.created_at DESC LIMIT 50`).bind(uid).all());
   }
   if (verifiedEmail) {
-    queries.push(db.prepare(`${baseSelect} WHERE b.guest_email = ? ORDER BY b.created_at DESC LIMIT 50`).bind(verifiedEmail).all());
+    queries.push(db.prepare(`${baseSelect} WHERE LOWER(b.guest_email) = ? ORDER BY b.created_at DESC LIMIT 50`).bind(verifiedEmail).all());
   }
 
   const results = await Promise.all(queries);
@@ -1486,16 +1486,38 @@ export function createWebsiteWorker({ rawFetch = fetch, nowFn = () => Date.now()
         }
 
         const row = await withD1Retry(() => fetchJoinedBookingByRef(env.DB, ref));
-        if (!row) return jsonRes({ code: 'BOOKING_NOT_FOUND', error: 'Booking not found' }, 404);
-
         const session = readGuestSessionFromRequest(request, env);
-        if (!sessionOwnsBooking(session, row) && !contactMatches(row, contact)) {
-          return jsonRes({ code: 'UNAUTHORIZED', error: 'Please sign in or confirm the booking phone/email to download this PDF.' }, 401);
+        let pdfSourceRecord = null;
+        let pdfRowMeta = row;
+        if (row) {
+          if (!sessionOwnsBooking(session, row) && !contactMatches(row, contact)) {
+            return jsonRes({ code: 'UNAUTHORIZED', error: 'Please sign in or confirm the booking phone/email to download this PDF.' }, 401);
+          }
+          pdfSourceRecord = formatBookingRecord(row, nowFn());
+        } else {
+          let parsedRelay = null;
+          if (session) {
+            const uid = String(session.uid || '').trim();
+            const emailHash = isVerifiedEmailSession(session) ? hashGuestEmail(session.email) : '';
+            if (uid || emailHash) {
+              const relayRow = await withD1Retry(() => env.DB.prepare(
+                `SELECT record_json FROM guest_history_relay
+                 WHERE booking_ref = ? AND ((guest_uid = ? AND ? != '') OR (guest_email_hash = ? AND ? != ''))
+                 LIMIT 1`
+              ).bind(ref, uid, uid, emailHash, emailHash).first()).catch(() => null);
+              parsedRelay = safeJsonParse(relayRow?.record_json, null);
+            }
+          }
+          if (!parsedRelay?.bookingRef) {
+            return jsonRes({ code: 'BOOKING_NOT_FOUND', error: 'Booking not found' }, 404);
+          }
+          pdfSourceRecord = withLifecycle(parsedRelay, nowFn());
+          pdfRowMeta = null;
         }
 
         const pdf = generateBookingConfirmationPdf(
-          formatBookingRecord(row, nowFn()),
-          row,
+          pdfSourceRecord,
+          pdfRowMeta,
           { ...extras, publicOrigin: getSafePublicOrigin(url, env) }
         );
         const etag = `"${crypto.createHash('sha256').update(pdf.bytes).digest('hex').slice(0, 24)}"`;
@@ -1842,6 +1864,7 @@ export function createWebsiteWorker({ rawFetch = fetch, nowFn = () => Date.now()
         }
 
         const hotel = await withD1Retry(() => env.DB.prepare('SELECT * FROM hotels WHERE id = ?').bind(row.hotel_id).first());
+        const pubOrigin = getSafePublicOrigin(url, env);
         if (ctx?.waitUntil) {
           ctx.waitUntil(
             fetchPmsSnapshot(env, row.hotel_id, rawFetch)
@@ -1858,6 +1881,35 @@ export function createWebsiteWorker({ rawFetch = fetch, nowFn = () => Date.now()
               })
               .catch(() => enqueueRetryJob(env, 'STAFF_EMAIL_RETRY', row.hotel_id, { booking: row, eventKind: 'CANCELLED_BOOKING' }))
           );
+          if (row.guest_email) {
+            const cancelledBookingObj = formatBookingRecord({
+              ...row,
+              status: 'cancelled',
+              cancel_source: 'guest_online',
+              cancel_note: '',
+              cancelled_at: nowIso,
+            }, nowFn());
+            ctx.waitUntil(
+              sendGuestStatusEmail(env, env.DB, cancelledBookingObj, hotel, {
+                cancelSource: 'guest_online',
+                cancelNote: '',
+                publicOrigin: pubOrigin,
+                rawFetch,
+              })
+                .then(r => {
+                  if (isTransientEmailStatus(r?.status)) {
+                    return enqueueRetryJob(env, 'GUEST_STATUS_EMAIL_RETRY', row.hotel_id, {
+                      booking: cancelledBookingObj,
+                      cancelSource: 'guest_online',
+                      cancelNote: '',
+                      publicOrigin: pubOrigin,
+                    });
+                  }
+                  return null;
+                })
+                .catch(() => {})
+            );
+          }
         }
         return jsonRes({
           ok: true,

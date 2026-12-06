@@ -1742,12 +1742,21 @@
       });
     }
 
+    function isActiveOrUpcoming(b) {
+      if (!b) return false;
+      if (window.IlongostanLifecycle?.computeBookingLifecycle) {
+        const g = window.IlongostanLifecycle.computeBookingLifecycle(b).group;
+        return g === 'upcoming' || g === 'in_house';
+      }
+      return b.status !== 'cancelled';
+    }
+
     function applyAnonymousPill() {
       link.dataset.authenticated = '0';
       closePopover();
       menuEl.innerHTML = '';
       const passes = window.IlongostanPass?.getDevicePasses?.() || [];
-      const activePassCount = passes.filter(p => p.status !== 'cancelled').length;
+      const activePassCount = passes.filter(isActiveOrUpcoming).length;
       if (activePassCount > 0) {
         link.classList.add('nav-guest-pill');
         link.innerHTML = `My Pass <span class="nav-pass-count">${activePassCount}</span>`;
@@ -1782,18 +1791,26 @@
         const bestName = prefill?.name || data.guest.displayName || 'Guest';
         const firstName = String(bestName).trim().split(/\s+/)[0].slice(0, 14);
         const initial = firstName.charAt(0).toUpperCase() || 'G';
-        const devicePasses = window.IlongostanPass?.getDevicePasses?.() || [];
-        const serverActive = (data.bookings || []).filter(b => b.status !== 'cancelled');
-        const activeCount = Math.max(serverActive.length, devicePasses.filter(p => p.status !== 'cancelled').length);
+        const cleanEmail = String(data.guest.email || '').trim().toLowerCase();
+        const devicePasses = (window.IlongostanPass?.getDevicePasses?.() || []).filter(p => {
+          if (!cleanEmail) return true;
+          const owner = String(p?.ownerEmail || p?.guestEmail || '').trim().toLowerCase();
+          return Boolean(owner && owner === cleanEmail);
+        });
+        const serverActive = (data.bookings || []).filter(isActiveOrUpcoming);
+        const deviceActive = devicePasses.filter(isActiveOrUpcoming);
+        const activeByRef = new Map();
+        for (const item of [...serverActive, ...deviceActive]) {
+          if (item?.bookingRef) activeByRef.set(String(item.bookingRef).toUpperCase(), item);
+        }
+        const activeCount = activeByRef.size;
 
         link.classList.add('nav-guest-pill');
         link.innerHTML = `<span class="nav-guest-avatar">${escapeHtml(initial)}</span><span>${escapeHtml(firstName)}</span>${activeCount > 0 ? `<span class="nav-pass-count">${activeCount}</span>` : ''} <span style="font-size:0.62rem;opacity:0.8;">▾</span>`;
 
-        const today = todayIso();
-        const upcoming = serverActive
-          .filter(b => b.status === 'checked_in' || String(b.checkOutDate || '') > today)
+        const upcoming = Array.from(activeByRef.values())
           .sort((a, b) => String(a.checkInDate || '').localeCompare(String(b.checkInDate || '')));
-        const nextStay = upcoming[0] || null;
+        const nextStay = upcoming.find(b => b.status === 'checked_in') || upcoming[0] || null;
 
         menuEl.innerHTML = `
           <div class="nav-pop-head">

@@ -3388,16 +3388,16 @@ test('Hotel 06:00 EAT business-day rollover, 13:00 check-in / 10:00 check-out sc
 
   for (const page of ['index.html', 'dodoma.html', 'mbeya.html', 'dar.html', 'portal.html']) {
     const html = fs.readFileSync(path.join(ROOT, 'public', page), 'utf8');
-    assert.match(html, /booking-lifecycle\.js\?v=13\.0/, `${page} missing booking-lifecycle.js?v=13.0`);
-    assert.match(html, /booking-engine\.js\?v=13\.0/, `${page} missing booking-engine.js?v=13.0`);
-    assert.match(html, /qr-pass\.js\?v=13\.0/, `${page} missing qr-pass.js?v=13.0`);
-    assert.match(html, /booking\.css\?v=13\.0/, `${page} missing booking.css?v=13.0`);
+    assert.match(html, /booking-lifecycle\.js\?v=13\.1/, `${page} missing booking-lifecycle.js?v=13.1`);
+    assert.match(html, /booking-engine\.js\?v=13\.1/, `${page} missing booking-engine.js?v=13.1`);
+    assert.match(html, /qr-pass\.js\?v=13\.1/, `${page} missing qr-pass.js?v=13.1`);
+    assert.match(html, /booking\.css\?v=13\.1/, `${page} missing booking.css?v=13.1`);
     assert.equal(/\b(?:14:00|11:00)\b/.test(html), false, `${page} still contains stale 14:00 or 11:00`);
     if (page !== 'portal.html') {
       assert.match(html, /"checkinTime":\s*"13:00"/, `${page} JSON-LD checkinTime must be 13:00`);
       assert.match(html, /"checkoutTime":\s*"10:00"/, `${page} JSON-LD checkoutTime must be 10:00`);
     } else {
-      assert.match(html, /guest-portal\.js\?v=13\.0/, 'portal.html missing guest-portal.js?v=13.0');
+      assert.match(html, /guest-portal\.js\?v=13\.1/, 'portal.html missing guest-portal.js?v=13.1');
     }
   }
 
@@ -3820,7 +3820,7 @@ test('Portal History UI, Vault v3 (200 cap + ack), and per-account history helpe
   assert.match(qrPassJs, /replaceAccountHistory/);
   assert.match(portalJs, /Load Full History from Google/);
   assert.match(portalJs, /Export History \(\.json\)/);
-  assert.match(portalHtml, /booking-lifecycle\.js\?v=13\.0/);
+  assert.match(portalHtml, /booking-lifecycle\.js\?v=13\.1/);
 
   const vmCtx = {
     Math,
@@ -3864,4 +3864,442 @@ test('Portal History UI, Vault v3 (200 cap + ack), and per-account history helpe
     createdAt: '2026-01-01T09:00:00+03:00',
   }, 'Dodoma Lodge');
   assert.match(expiredHtml, /EXPIRED/);
+});
+
+test('Audit #1-5: Guest Portal renders end-to-end in VM without crashes, Vault isolates anonymous/foreign passes, 404 PDF falls back to print, and navbar counts active stays only', async () => {
+  const docListeners = new Map();
+  const winListeners = new Map();
+  const createdElements = [];
+  let printCallCount = 0;
+
+  function makeEl(id = '', tag = 'div') {
+    let html = '';
+    const listeners = new Map();
+    const classSet = new Set();
+    const el = {
+      id,
+      tagName: tag.toUpperCase(),
+      style: {},
+      dataset: {},
+      attributes: {},
+      isConnected: true,
+      children: [],
+      parentNode: { insertBefore: () => {} },
+      setAttribute(k, v) { this.attributes[k] = String(v); },
+      getAttribute(k) { return this.attributes[k] ?? null; },
+      appendChild(c) { this.children.push(c); return c; },
+      removeChild(c) { this.children = this.children.filter(x => x !== c); },
+      closest() { return null; },
+      classList: {
+        add: (...c) => c.forEach(x => classSet.add(x)),
+        remove: (...c) => c.forEach(x => classSet.delete(x)),
+        contains: c => classSet.has(c),
+        toggle: (c, f) => (f === undefined ? (classSet.has(c) ? classSet.delete(c) : classSet.add(c)) : (f ? classSet.add(c) : classSet.delete(c))),
+      },
+      addEventListener(ev, fn) {
+        if (!listeners.has(ev)) listeners.set(ev, []);
+        listeners.get(ev).push(fn);
+      },
+      dispatch(ev, evtObj = {}) {
+        for (const fn of listeners.get(ev) || []) {
+          fn({ currentTarget: this, target: this, preventDefault: () => {}, ...evtObj });
+        }
+      },
+      click() { this.dispatch('click'); },
+      get innerHTML() { return html; },
+      set innerHTML(val) { html = String(val ?? ''); },
+      querySelector(sel) { return this.querySelectorAll(sel)[0] || null; },
+      querySelectorAll(sel) {
+        // Lightweight attribute & ID selector matcher for VM UI testing
+        const results = [];
+        const parts = String(sel || '').split(',').map(s => s.trim()).filter(Boolean);
+        for (const p of parts) {
+          const attrMatch = p.match(/^\[([a-z0-9-]+)(?:=["']?([^"'\]]+)["']?)?\]$/i);
+          if (attrMatch) {
+            const attrName = attrMatch[1];
+            const attrVal = attrMatch[2];
+            const re = new RegExp(`<[a-z0-9]+\\b[^>]*\\b${attrName}(?:=["']([^"']*)["'])?[^>]*>`, 'gi');
+            let m;
+            while ((m = re.exec(html)) !== null) {
+              const foundVal = m[1] || '';
+              if (attrVal !== undefined && foundVal !== attrVal) continue;
+              const btn = makeEl('', 'button');
+              const camel = attrName.replace(/^data-/, '').replace(/-([a-z])/g, (_, ch) => ch.toUpperCase());
+              btn.dataset[camel] = foundVal;
+              btn.setAttribute(attrName, foundVal);
+              results.push(btn);
+            }
+          }
+        }
+        return results;
+      },
+    };
+    return el;
+  }
+
+  const navLinkEl = makeEl('', 'a');
+  const navWrap = makeEl('', 'div');
+  navLinkEl.parentNode = { insertBefore: () => {} };
+  navLinkEl.closest = () => navWrap;
+
+  const domMap = new Map([
+    ['guestPortalApp', makeEl('guestPortalApp')],
+    ['portalHeroSection', makeEl('portalHeroSection')],
+    ['portalSignedOutView', makeEl('portalSignedOutView')],
+    ['portalDevicePassesSection', makeEl('portalDevicePassesSection')],
+    ['portalLookupResult', makeEl('portalLookupResult')],
+    ['portalAuthBox', makeEl('portalAuthBox')],
+    ['portalDashboardView', makeEl('portalDashboardView')],
+  ]);
+
+  const localStore = new Map();
+  const sessionStore = new Map();
+  const todayEat = hotelBusinessDayEatIso();
+  const futureIn = addDaysIso(todayEat, 3);
+  const futureOut = addDaysIso(todayEat, 5);
+  const pastIn = addDaysIso(todayEat, -6);
+  const pastOut = addDaysIso(todayEat, -4);
+
+  const mockSessionPayload = {
+    ok: true,
+    authenticated: true,
+    guest: {
+      uid: 'fb:alice',
+      email: 'alice@gmail.com',
+      displayName: 'Alice Guest',
+      provider: 'firebase',
+      emailVerified: true,
+    },
+    bookings: [
+      {
+        bookingRef: 'ILO-DOD-ACT1',
+        hotelSlug: 'dodoma',
+        hotelName: 'Ilongostan Lodge Dodoma',
+        roomName: 'DO-640',
+        guestName: 'Alice Guest',
+        guestEmail: 'alice@gmail.com',
+        checkInDate: todayEat,
+        checkOutDate: addDaysIso(todayEat, 1),
+        nights: 1,
+        pricePerNightTzs: 40000,
+        totalTzs: 40000,
+        status: 'checked_in',
+        paymentState: 'paid',
+        checkOutTime: '11:00',
+        checkedInAt: `${todayEat}T14:00:00+03:00`,
+        createdAt: `${todayEat}T08:00:00+03:00`,
+      },
+      {
+        bookingRef: 'ILO-DOD-EXP1',
+        hotelSlug: 'dodoma',
+        hotelName: 'Ilongostan Lodge Dodoma',
+        roomName: 'DO-J9',
+        guestName: 'Alice Guest',
+        guestEmail: 'alice@gmail.com',
+        checkInDate: pastIn,
+        checkOutDate: pastOut,
+        nights: 2,
+        pricePerNightTzs: 50000,
+        totalTzs: 100000,
+        status: 'confirmed_unpaid',
+        paymentState: 'unpaid',
+        createdAt: `${pastIn}T09:00:00+03:00`,
+      },
+    ],
+    history: [
+      {
+        bookingRef: 'ILO-DOD-COMP1',
+        hotelSlug: 'dodoma',
+        hotelName: 'Ilongostan Lodge Dodoma',
+        roomName: 'DO-740',
+        guestName: 'Alice Guest',
+        guestEmail: 'alice@gmail.com',
+        checkInDate: pastIn,
+        checkOutDate: pastOut,
+        nights: 2,
+        pricePerNightTzs: 70000,
+        totalTzs: 140000,
+        status: 'checked_out',
+        paymentState: 'paid',
+        checkedInAt: `${pastIn}T14:00:00+03:00`,
+        checkedOutAt: `${pastOut}T09:30:00+03:00`,
+        createdAt: `${pastIn}T08:00:00+03:00`,
+      },
+      {
+        bookingRef: 'ILO-DOD-CANC1',
+        hotelSlug: 'dodoma',
+        hotelName: 'Ilongostan Lodge Dodoma',
+        roomName: 'DO-640',
+        guestName: 'Alice Guest',
+        guestEmail: 'alice@gmail.com',
+        checkInDate: futureIn,
+        checkOutDate: futureOut,
+        nights: 2,
+        pricePerNightTzs: 40000,
+        totalTzs: 80000,
+        status: 'cancelled',
+        paymentState: 'unpaid',
+        cancelSource: 'hotel_cancel',
+        cancelNote: 'Suite upgrade maintenance',
+        cancelledAt: `${todayEat}T07:00:00+03:00`,
+        createdAt: `${todayEat}T06:30:00+03:00`,
+      },
+    ],
+  };
+
+  const vmCtx = {
+    Math, Date, String, Number, Boolean, Array, Object, Set, Map, JSON, RegExp, Error, Promise, URLSearchParams,
+    Blob: class MockBlob { constructor(parts, opts) { this.parts = parts; this.type = opts?.type; } },
+    URL: { createObjectURL: () => 'blob:mock', revokeObjectURL: () => {} },
+    CSS: { escape: s => String(s).replace(/[^\w-]/g, '\\$&') },
+    CustomEvent: class MockCustomEvent { constructor(type, init = {}) { this.type = type; this.detail = init.detail; } },
+    Intl, console, encodeURIComponent, decodeURIComponent,
+    setTimeout, clearTimeout, setInterval, clearInterval,
+    navigator: {},
+    ILONGOSTAN_FIREBASE_GUEST_CONFIG: { apiKey: 'test', authDomain: 'test.firebaseapp.com', projectId: 'test' },
+    localStorage: { getItem: k => localStore.get(k) ?? null, setItem: (k, v) => localStore.set(k, String(v)), removeItem: k => localStore.delete(k) },
+    sessionStorage: { getItem: k => sessionStore.get(k) ?? null, setItem: (k, v) => sessionStore.set(k, String(v)), removeItem: k => sessionStore.delete(k) },
+    location: { search: '', hash: '', pathname: '/portal' },
+    history: { replaceState: (_a, _b, u) => { vmCtx.location.hash = String(u || ''); } },
+    scrollTo: () => {},
+    print: () => { printCallCount++; },
+    fetch: async url => {
+      const u = String(url);
+      if (u.startsWith('/api/guest/me')) return new Response(JSON.stringify(mockSessionPayload), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      if (u.startsWith('/api/hotels')) return new Response(JSON.stringify({ ok: true, hotels: [] }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      if (u.includes('/pdf')) return new Response(JSON.stringify({ code: 'BOOKING_NOT_FOUND' }), { status: 404, headers: { 'Content-Type': 'application/json' } });
+      return new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } });
+    },
+    addEventListener(ev, fn) {
+      if (!winListeners.has(ev)) winListeners.set(ev, []);
+      winListeners.get(ev).push(fn);
+    },
+    dispatchEvent(evt) {
+      for (const fn of winListeners.get(evt?.type) || []) fn(evt);
+      return true;
+    },
+    document: {
+      visibilityState: 'visible',
+      createElement: tag => {
+        const el = makeEl('', tag);
+        createdElements.push(el);
+        return el;
+      },
+      body: { appendChild: () => {}, removeChild: () => {} },
+      head: { appendChild: () => {} },
+      getElementById(id) {
+        if (domMap.has(id)) return domMap.get(id);
+        for (const container of [domMap.get('portalDashboardView'), ...domMap.values()]) {
+          const idRe = new RegExp(`id=["']${id}["']`);
+          if (idRe.test(container.innerHTML)) {
+            if (id === 'dashWorkspace') {
+              const ws = makeEl('dashWorkspace');
+              ws.innerHTML = container.innerHTML;
+              return ws;
+            }
+            return makeEl(id);
+          }
+        }
+        return null;
+      },
+      querySelector(sel) {
+        if (sel.includes('#navLinks')) return navLinkEl;
+        return null;
+      },
+      querySelectorAll: () => [],
+      addEventListener(ev, fn) {
+        if (!docListeners.has(ev)) docListeners.set(ev, []);
+        docListeners.get(ev).push(fn);
+      },
+    },
+  };
+  vmCtx.window = vmCtx;
+  vmCtx.globalThis = vmCtx;
+  vm.createContext(vmCtx);
+
+  for (const scriptRel of [
+    'public/assets/js/booking-lifecycle.js',
+    'public/assets/js/qr-pass.js',
+    'public/assets/js/google-vault.js',
+    'public/assets/js/booking-engine.js',
+    'public/assets/js/guest-portal.js',
+  ]) {
+    vm.runInContext(fs.readFileSync(path.join(ROOT, scriptRel), 'utf8'), vmCtx);
+  }
+
+  for (const fn of docListeners.get('DOMContentLoaded') || []) fn();
+  await new Promise(r => setTimeout(r, 40));
+
+  const dashHtml = domMap.get('portalDashboardView').innerHTML;
+  // Bug #1 fix: Overview renders cleanly without ReferenceError, shows custom 11:00 EAT check-out, KPI counts, and Google sync banner
+  assert.match(dashHtml, /Welcome Home, Alice/);
+  assert.match(dashHtml, /at 11:00 EAT/);
+  assert.match(dashHtml, /Load \/ Sync Google History/);
+  assert.match(dashHtml, /Completed Stays &rarr;<\/span>\s*<strong class="kpi-value">1<\/strong>/);
+  assert.match(dashHtml, /Expired \/ Cancelled &rarr;<\/span>\s*<strong class="kpi-value">2<\/strong>/);
+
+  // Bug #5 fix: Navbar pill counts ONLY active/upcoming stay (1), ignoring expired stay & cancelled relay
+  assert.match(navLinkEl.innerHTML, />1<\/span>/);
+
+  // Switch to Stays -> History and Passes tabs dynamically
+  vmCtx.location.hash = '#stays';
+  for (const fn of winListeners.get('hashchange') || []) fn();
+  const staysHtml = domMap.get('portalDashboardView').innerHTML;
+  assert.match(staysHtml, /Upcoming &amp; In-House \(1\)/);
+  assert.match(staysHtml, /History \(3\)/);
+  vmCtx.location.hash = '#passes';
+  for (const fn of winListeners.get('hashchange') || []) fn();
+  const passesHtml = domMap.get('portalDashboardView').innerHTML;
+  assert.match(passesHtml, /ILO-DOD-COMP1/);
+  // 2 server-live cards (ACT1, EXP1) render Download Booking once each; 2 relay-archived cards (COMP1, CANC1) render Print / Save Receipt once each
+  assert.equal((passesHtml.match(/Download Booking/g) || []).length, 2);
+  assert.equal((passesHtml.match(/Print \/ Save Receipt/g) || []).length, 2);
+
+  // Bug #3 fix: 404 PDF fetch falls back to window.print() folio instead of downloading broken 404 URL
+  const pdfFallbackRes = await vmCtx.IlongostanPass.downloadBookingPdf(mockSessionPayload.bookings[0], { auto: false });
+  assert.equal(pdfFallbackRes.ok, true);
+  assert.equal(pdfFallbackRes.printedFallback, true);
+  assert.equal(printCallCount, 1);
+
+  // Bug #2 fix: Vault isolates anonymous device passes & another user's passes from signed-in user's Google Drive Vault
+  vmCtx.IlongostanPass.saveDevicePass({
+    bookingRef: 'ILO-ANON-SHARED1',
+    hotelName: 'Ilongostan Lodge Dodoma',
+    roomName: 'DO-1',
+    checkInDate: futureIn,
+    checkOutDate: futureOut,
+    guestName: 'Anonymous Stranger',
+    guestPhone: '0700000999',
+  });
+  let pushedVault = null;
+  const mockDriveFetch = async (url, init = {}) => {
+    const u = String(url);
+    if (u.includes('spaces=appDataFolder')) return new Response(JSON.stringify({ files: [] }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    if (u.includes('upload/drive/v3/files')) {
+      const m = String(init.body || '').match(/(\{"version":[\s\S]*\})\r\n--ilo_vault_/);
+      if (m) pushedVault = JSON.parse(m[1]);
+      return new Response(JSON.stringify({ id: 'drive_f1', modifiedTime: new Date().toISOString() }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
+    return new Response('{}', { status: 200 });
+  };
+  await vmCtx.IlongostanGoogleVault.syncWithGoogleAccount({
+    accessToken: 'mock-tok',
+    guest: mockSessionPayload.guest,
+    serverBookings: mockSessionPayload.bookings,
+    relayHistory: mockSessionPayload.history,
+    fetchImpl: mockDriveFetch,
+  });
+  assert.ok(pushedVault, 'Drive vault should be pushed');
+  assert.equal(pushedVault.passes.some(p => p.bookingRef === 'ILO-ANON-SHARED1'), false, 'Anonymous shared-device booking must NEVER leak into signed-in Google Vault');
+  assert.equal(vmCtx.IlongostanPass.getDevicePasses().some(p => p.bookingRef === 'ILO-ANON-SHARED1'), true, 'Anonymous shared-device booking must remain preserved locally');
+  const exported = vmCtx.IlongostanGoogleVault.exportVaultSnapshot(mockSessionPayload.guest);
+  assert.equal(exported.passes.some(p => p.bookingRef === 'ILO-ANON-SHARED1'), false, 'Exported Google snapshot must exclude unowned device passes');
+});
+
+test('Audit #6: Worker online cancel emails guest, /pdf serves owner relay records after prune, and listGuestBookings matches case-insensitively', async t => {
+  const sentEmails = [];
+  const sqlite = new DatabaseSync(':memory:');
+  t.after(() => sqlite.close());
+  for (const m of [
+    '0001_initial_schema.sql',
+    '0002_seed_hotels.sql',
+    '0003_hardening.sql',
+    '0004_single_booking_email.sql',
+    '0005_guest_history_lifecycle.sql',
+  ]) {
+    sqlite.exec(fs.readFileSync(path.join(ROOT, 'migrations', m), 'utf8'));
+  }
+  const db = makeD1Shim(sqlite);
+  const env = {
+    DB: db,
+    WEBSITE_BRIDGE_SECRET: 'test-bridge-secret-32-bytes-long-abc123',
+    PMS_GATEWAY_URL: 'https://pms-gateway.example.test',
+    STAFF_ALERT_EMAIL: 'ilongostanhotels@gmail.com',
+    BOOKING_FROM_EMAIL: 'bookings@ilongostanlodge.com',
+    BOOKING_FROM_NAME: 'ILONGOSTAN',
+    RESEND_API_KEY: 're_test_online_cancel',
+  };
+  const worker = createWebsiteWorker({
+    rawFetch: async (url, init = {}) => {
+      if (String(url).includes('api.resend.com/emails')) {
+        sentEmails.push(JSON.parse(init.body));
+        return Response.json({ id: `em_${sentEmails.length}` });
+      }
+      return Response.json({ ok: true, cancelled: true });
+    },
+  });
+  const pendingBg = [];
+  const ctx = { waitUntil(p) { pendingBg.push(Promise.resolve(p).catch(() => {})); } };
+
+  const todayEat = hotelBusinessDayEatIso();
+  const futureIn = addDaysIso(todayEat, 4);
+  const futureOut = addDaysIso(todayEat, 6);
+  const nowIso = new Date().toISOString();
+
+  // Mixed-case email stored in D1 + completed booking moved to guest_history_relay
+  sqlite.prepare(
+    `INSERT INTO bookings(id, booking_ref, idempotency_key, hotel_id, room_type_id, room_id, room_name, guest_name, guest_phone, guest_email, guest_uid, check_in_date, check_out_date, nights, price_per_night_tzs, total_tzs, status, payment_state, created_at, updated_at)
+     VALUES('b_case_1', 'ILO-DOD-CASE1', 'kc1', 'lodge3', 'lodge3-standard', 'l3r1', 'DO-640', 'Case Guest', '0744111222', 'Case.Guest@Gmail.com', NULL, ?, ?, 2, 40000, 80000, 'confirmed_unpaid', 'unpaid', ?, ?)`
+  ).run(futureIn, futureOut, nowIso, nowIso);
+
+  const pastOut = addDaysIso(todayEat, -2);
+  const relayRecord = {
+    bookingRef: 'ILO-DOD-RELPDF',
+    pmsBookingId: 'pms_rel_1',
+    hotelId: 'lodge3',
+    hotelSlug: 'dodoma',
+    hotelName: 'Ilongostan Lodge Dodoma',
+    roomId: 'l3r2',
+    roomName: 'DO-J9',
+    guestName: 'Case Guest',
+    guestEmail: 'case.guest@gmail.com',
+    checkInDate: addDaysIso(todayEat, -4),
+    checkOutDate: pastOut,
+    nights: 2,
+    pricePerNightTzs: 50000,
+    totalTzs: 100000,
+    status: 'checked_out',
+    paymentState: 'paid',
+    createdAt: new Date(Date.now() - 5 * 86400_000).toISOString(),
+  };
+  const emailHash = crypto.createHash('sha256').update('ilongostan-guest:case.guest@gmail.com', 'utf8').digest('hex');
+  sqlite.prepare(
+    `INSERT INTO guest_history_relay(booking_ref, guest_uid, guest_email_hash, final_phase, record_json, created_at, expires_at)
+     VALUES('ILO-DOD-RELPDF', 'fb:case-guest', ?, 'completed', ?, ?, ?)`
+  ).run(emailHash, JSON.stringify(relayRecord), nowIso, new Date(Date.now() + 30 * 86400_000).toISOString());
+
+  const cookie = buildGuestCookieHeader(issueGuestSessionToken({
+    uid: 'fb:case-guest',
+    email: 'case.guest@gmail.com',
+    emailVerified: true,
+    provider: 'firebase',
+    displayName: 'Case Guest',
+  }, env), 3600).split(';')[0];
+
+  // 1. /api/guest/me finds mixed-case booking & relay record
+  const meJson = await (await worker.fetch(new Request('https://web.test/api/guest/me', { headers: { Cookie: cookie } }), env, ctx)).json();
+  assert.equal(meJson.bookings.some(b => b.bookingRef === 'ILO-DOD-CASE1'), true);
+  assert.equal(meJson.history.some(h => h.bookingRef === 'ILO-DOD-RELPDF'), true);
+
+  // 2. /api/bookings/:ref/pdf works on relayed history even after D1 row removal
+  const pdfRes = await worker.fetch(new Request('https://web.test/api/bookings/ILO-DOD-RELPDF/pdf', {
+    method: 'GET',
+    headers: { Cookie: cookie },
+  }), env, ctx);
+  assert.equal(pdfRes.status, 200);
+  assert.equal(pdfRes.headers.get('content-type'), 'application/pdf');
+  const pdfBytes = new Uint8Array(await pdfRes.arrayBuffer());
+  assert.match(Buffer.from(pdfBytes).toString('latin1'), /^%PDF-1\.4/);
+
+  // 3. Online self-cancel dispatches guest status email for Gmail permanence
+  const cancelRes = await worker.fetch(new Request('https://web.test/api/bookings/ILO-DOD-CASE1/cancel', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: cookie, Origin: 'https://web.test' },
+    body: JSON.stringify({ reason: 'Guest cancelled online' }),
+  }), env, ctx);
+  assert.equal(cancelRes.status, 200);
+  await Promise.all(pendingBg.splice(0));
+  const guestStatusMail = sentEmails.find(e => Array.isArray(e.to) && e.to[0] === 'case.guest@gmail.com');
+  assert.ok(guestStatusMail, 'Guest should receive permanent Gmail cancellation record on online cancel');
+  assert.match(guestStatusMail.subject, /Reservation Cancelled — Ilongostan Lodge Dodoma \(ILO-DOD-CASE1\)/);
 });

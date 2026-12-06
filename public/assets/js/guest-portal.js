@@ -352,7 +352,12 @@
       container.querySelectorAll('[data-open-pass]').forEach(btn => {
         btn.addEventListener('click', () => {
           const b = byRef.get(String(btn.dataset.openPass || '').toUpperCase());
-          if (b) bookingApi.openSavedPassModal(b, { hideHubCta: Boolean(state.session?.authenticated) });
+          if (!b) return;
+          const isAuth = Boolean(state.session?.authenticated);
+          const isServerLive = isAuth
+            ? Boolean(state.session?.bookings?.some(sb => String(sb.bookingRef || '').toUpperCase() === String(b.bookingRef || '').toUpperCase()))
+            : true;
+          bookingApi.openSavedPassModal(b, { hideHubCta: isAuth, isServerLive });
         });
       });
 
@@ -1314,7 +1319,22 @@
        SIGNED-IN 5-TAB GUEST ACCOUNT DASHBOARD
        ======================================== */
     function renderOverviewTab(ctx) {
-      const { bookings, prefill, upcoming, activeStay, past, totalNights, unlinked, nextStay } = ctx;
+      const {
+        bookings,
+        prefill,
+        upcoming,
+        activeStay,
+        completed,
+        expired,
+        cancelled,
+        historyAll,
+        isGoogleUser,
+        isSynced,
+        serverRefs,
+        totalNights,
+        unlinked,
+        nextStay,
+      } = ctx;
       const focusStay = activeStay || nextStay;
       const preferredMeta = prefill?.preferredBranch ? BRANCH_META[prefill.preferredBranch] : null;
       const ciDefault = state.quickBookCi || todayIso();
@@ -1340,6 +1360,8 @@
       let heroHtml = '';
       if (activeStay) {
         const meta = passApi.resolveBranchMeta(activeStay);
+        const activeOutTime = activeStay.checkOutTime || activeStay.lifecycle?.checkOutTime || '10:00';
+        const isActiveLive = serverRefs.has(String(activeStay.bookingRef || '').toUpperCase());
         heroHtml = `
           <div class="dash-lifecycle-hero active-stay">
             <div class="dash-hero-media">
@@ -1349,10 +1371,12 @@
             <div class="dash-hero-content">
               <div class="dash-hero-kicker">${esc(activeStay.hotelName)} · Room ${esc(activeStay.roomName)}${activeStay.roomFloor ? ` (${esc(activeStay.roomFloor)})` : ''}</div>
               <h3>Welcome Home, ${esc(ctx.firstName)}</h3>
-              <p>Check-out scheduled by <strong>${esc(activeStay.checkOutDate)} at 10:00 EAT</strong>. Need housekeeping, late check-out, or reception help? Reach our 24/7 desk directly below.</p>
+              <p>Check-out scheduled by <strong>${esc(activeStay.checkOutDate)} at ${esc(activeOutTime)} EAT</strong>. Need housekeeping, late check-out, or reception help? Reach our 24/7 desk directly below.</p>
               <div class="dash-hero-actions">
                 <button type="button" class="btn btn-primary" data-hero-pass="${esc(activeStay.bookingRef)}">View Room Pass</button>
-                <button type="button" class="btn btn-outline" data-pdf-ref="${esc(activeStay.bookingRef)}">Download Booking</button>
+                ${isActiveLive
+                  ? `<button type="button" class="btn btn-outline" data-pdf-ref="${esc(activeStay.bookingRef)}">Download Booking</button>`
+                  : `<button type="button" class="btn btn-outline" data-print-folio-ref="${esc(activeStay.bookingRef)}">Print / Save Receipt</button>`}
                 <button type="button" class="btn btn-outline" data-share-ref="${esc(activeStay.bookingRef)}">Share</button>
               </div>
               ${quickRequestHtml}
@@ -1361,6 +1385,7 @@
         `;
       } else if (nextStay) {
         const meta = passApi.resolveBranchMeta(nextStay);
+        const nextLc = getLifecycle(nextStay);
         const daysAway = daysBetween(todayIso(), nextStay.checkInDate);
         const pre = passApi.getPreCheckin(nextStay.bookingRef);
         const readiness = passApi.computeCheckinReadiness(nextStay, prefill, pre);
@@ -1371,12 +1396,9 @@
           : daysAway === 1
             ? 'ARRIVING TOMORROW · EXPRESS CHECK-IN OPEN'
             : `UPCOMING STAY IN ${daysAway} DAYS`;
-        const readinessTargets = {
-          'Arrival ETA': 'checkin',
-          'ID Fast-Fill': 'preferences',
-          'Room Prefs': 'preferences',
-          'Signed Card': 'checkin',
-        };
+        const paymentNote = nextLc.paymentState === 'paid'
+          ? 'paid in full'
+          : (nextLc.paymentState === 'partial' ? 'deposit paid · balance at reception' : 'due at reception');
 
         heroHtml = `
           <div class="dash-lifecycle-hero">
@@ -1387,9 +1409,13 @@
             <div class="dash-hero-content">
               <div class="dash-hero-kicker">${esc(nextStay.bookingRef)} · ${esc(nextStay.hotelName)}</div>
               <h3>Room ${esc(nextStay.roomName)}${nextStay.roomTypeName ? ` — ${esc(nextStay.roomTypeName)}` : ''}</h3>
-              <p>${esc(nextStay.checkInDate)} &rarr; ${esc(nextStay.checkOutDate)} (${nextStay.nights} night${nextStay.nights > 1 ? 's' : ''}) · <strong>${formatTzs(nextStay.totalTzs)}</strong> due at reception · ETA: <strong>${esc(pre?.eta || nextStay.expectedArrivalTime || '13:00')}</strong></p>
+              <p>${esc(nextStay.checkInDate)} &rarr; ${esc(nextStay.checkOutDate)} (${nextStay.nights} night${nextStay.nights > 1 ? 's' : ''}) · <strong>${formatTzs(nextStay.totalTzs)}</strong> ${esc(paymentNote)} · ETA: <strong>${esc(pre?.eta || nextStay.expectedArrivalTime || '13:00')}</strong></p>
+              ${nextLc.detail ? `<div class="stay-provenance-note ${esc(nextLc.tone || 'confirmed')}" style="margin-bottom:12px;">${esc(nextLc.detail)}</div>` : ''}
               <div class="dash-readiness-checklist">
-                ${readiness.items.map(it => `<button type="button" class="readiness-pill ${it.done ? 'done' : ''}" data-readiness-action="${esc(readinessTargets[it.label] || 'checkin')}" data-readiness-ref="${esc(nextStay.bookingRef)}" title="${it.done ? 'Completed — click to review' : 'Click to complete'}">${it.done ? '✓' : '○'} ${esc(it.label)}</button>`).join('')}
+                ${readiness.items.map(it => {
+                  const target = (it.key === 'phone' || it.key === 'id') ? 'preferences' : 'checkin';
+                  return `<button type="button" class="readiness-pill ${it.done ? 'done' : ''}" data-readiness-action="${target}" data-readiness-ref="${esc(nextStay.bookingRef)}" title="${it.done ? 'Completed — click to review' : 'Click to complete'}">${it.done ? '✓' : '○'} ${esc(it.label)}</button>`;
+                }).join('')}
               </div>
               <div class="dash-hero-actions">
                 <button type="button" class="btn btn-primary" data-hero-checkin="${esc(nextStay.bookingRef)}">
@@ -1403,7 +1429,7 @@
           </div>
         `;
       } else {
-        const lastBooking = completed[0] || bookings.find(b => b.status !== 'cancelled') || bookings[0] || null;
+        const lastBooking = completed[0] || historyAll[0] || bookings.find(b => b.status !== 'cancelled') || bookings[0] || null;
         heroHtml = `
           <div class="dash-lifecycle-hero empty">
             <div class="dash-hero-media">
@@ -1444,6 +1470,16 @@
           </div>
         ` : ''}
 
+        ${isGoogleUser && fbCfg && !isSynced ? `
+          <div class="vault-storage-bar" style="margin-bottom:16px;">
+            <div>
+              <strong>Google Account Private History</strong>
+              <span>Your permanent booking history &amp; preferences belong strictly to your Google Account (zero hotel history database). Sync to load stays across devices.</span>
+            </div>
+            <button type="button" id="overviewSyncDriveBtn" class="btn btn-primary" style="padding:8px 14px;font-size:0.76rem;">Load / Sync Google History</button>
+          </div>
+        ` : ''}
+
         ${heroHtml}
 
         <div class="dash-kpi-grid">
@@ -1451,14 +1487,14 @@
             <span class="kpi-label">Upcoming &amp; In-House</span>
             <strong class="kpi-value">${upcoming.length + (activeStay ? 1 : 0)}</strong>
           </div>
-          <div class="dash-kpi-card">
-            <span class="kpi-label">Completed Stays</span>
+          <button type="button" class="dash-kpi-card" data-jump-history="completed" style="text-align:left;cursor:pointer;">
+            <span class="kpi-label">Completed Stays &rarr;</span>
             <strong class="kpi-value">${completed.length}</strong>
-          </div>
-          <div class="dash-kpi-card">
-            <span class="kpi-label">Expired / Cancelled</span>
+          </button>
+          <button type="button" class="dash-kpi-card" data-jump-history="all" style="text-align:left;cursor:pointer;">
+            <span class="kpi-label">Expired / Cancelled &rarr;</span>
             <strong class="kpi-value">${expired.length + cancelled.length}</strong>
-          </div>
+          </button>
           <div class="dash-kpi-card">
             <span class="kpi-label">Nights Hosted</span>
             <strong class="kpi-value">${totalNights}</strong>
@@ -1759,7 +1795,7 @@
         const isServerLive = serverRefs.has(String(b.bookingRef || '').toUpperCase());
         return `
           <div class="portal-card" data-pass-wrap="${esc(b.bookingRef)}">
-            ${passApi.buildPassHtml(b, { hideHubCta: true, authenticated: true, preCheckin: pre })}
+            ${passApi.buildPassHtml(b, { hideHubCta: true, hideActions: true, isServerLive, authenticated: true, preCheckin: pre })}
             ${passApi.buildFolioHtml(b, pre, prefill)}
             <div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:12px;">
               ${isServerLive
@@ -2434,7 +2470,18 @@
       };
 
       document.getElementById('dashSyncDriveBtn')?.addEventListener('click', e => connectAndSyncGoogleVault(e.currentTarget));
+      document.getElementById('overviewSyncDriveBtn')?.addEventListener('click', e => connectAndSyncGoogleVault(e.currentTarget));
       document.getElementById('staysSyncDriveBtn')?.addEventListener('click', e => connectAndSyncGoogleVault(e.currentTarget));
+
+      workspace.querySelectorAll('[data-jump-history]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          state.activeTab = 'stays';
+          state.staysFilter = 'history';
+          state.historySubFilter = btn.dataset.jumpHistory || 'all';
+          setUrlTabHash('stays');
+          renderDashboard();
+        });
+      });
       document.getElementById('staysExportHistoryBtn')?.addEventListener('click', () => {
         const snap = vaultApi?.exportVaultSnapshot?.(ctx.guest) || { passes: ctx.bookings };
         const blob = new Blob([JSON.stringify(snap, null, 2)], { type: 'application/json' });
@@ -2487,8 +2534,14 @@
 
       workspace.querySelectorAll('[data-hero-pass]').forEach(btn => {
         btn.addEventListener('click', () => {
-          const b = ctx.bookings.find(x => String(x.bookingRef).toUpperCase() === String(btn.dataset.heroPass || '').toUpperCase());
-          if (b) bookingApi.openSavedPassModal(b, { hideHubCta: true });
+          const ref = String(btn.dataset.heroPass || '').toUpperCase();
+          const b = ctx.bookings.find(x => String(x.bookingRef).toUpperCase() === ref);
+          if (b) {
+            bookingApi.openSavedPassModal(b, {
+              hideHubCta: true,
+              isServerLive: ctx.serverRefs.has(ref),
+            });
+          }
         });
       });
 

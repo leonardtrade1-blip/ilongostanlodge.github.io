@@ -582,7 +582,7 @@ export function buildGuestBookingEmailHtml(booking, hotel = null, publicOrigin =
                       </tr>
                       <tr>
                         <td class="ilo-kv-label" style="width:98px;white-space:nowrap;color:#64748b;font-size:12px;font-weight:600;padding:8px 12px 8px 0;vertical-align:top;border-bottom:1px solid #f1e8d4;">Check-Out</td>
-                        <td class="ilo-kv-val" style="padding:8px 0;line-height:1.45;text-align:left;vertical-align:top;border-bottom:1px solid #f1e8d4;"><strong>${htmlEsc(b.checkOutDate)}</strong> <span style="color:#64748b;">(by 10:00 EAT &middot; ${b.nights} night${b.nights > 1 ? 's' : ''})</span></td>
+                        <td class="ilo-kv-val" style="padding:8px 0;line-height:1.45;text-align:left;vertical-align:top;border-bottom:1px solid #f1e8d4;"><strong>${htmlEsc(b.checkOutDate)}</strong> <span style="color:#64748b;">(by ${htmlEsc(booking?.checkOutTime || booking?.hotel_check_out_time || '10:00')} EAT &middot; ${b.nights} night${b.nights > 1 ? 's' : ''})</span></td>
                       </tr>
                       ${b.expectedArrivalTime ? `<tr>
                         <td class="ilo-kv-label" style="width:98px;white-space:nowrap;color:#64748b;font-size:12px;font-weight:600;padding:8px 12px 8px 0;vertical-align:top;border-bottom:1px solid #f1e8d4;">Arrival ETA</td>
@@ -1072,7 +1072,11 @@ export async function sendGuestStatusEmail(
   let subject;
   let heading;
   let intro;
-  if (src === 'guest_via_reception') {
+  if (src === 'guest_online') {
+    subject = `Reservation Cancelled — ${b.hotelName} (${b.bookingRef})`;
+    heading = 'Reservation Cancelled';
+    intro = `Your reservation (${b.bookingRef}) at ${b.hotelName} has been cancelled online as requested. Keep this email in your Gmail for your records.`;
+  } else if (src === 'guest_via_reception') {
     subject = `Reservation Cancelled at Your Request — ${b.hotelName} (${b.bookingRef})`;
     heading = 'Reservation Cancelled at Your Request';
     intro = `Our reception desk at ${b.hotelName} has processed your request to cancel your reservation (${b.bookingRef}).`;
