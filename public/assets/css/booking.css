@@ -2181,6 +2181,27 @@ body.sticky-bar-active .back-to-top {
   border-color: var(--gold);
 }
 
+.history-toolbar-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  flex: 1 1 320px;
+  justify-content: flex-end;
+}
+
+.btn-history-delete {
+  border-color: rgba(244, 63, 94, 0.36);
+  color: #fda4af;
+  transition: border-color 0.2s ease, background 0.2s ease, color 0.2s ease;
+}
+
+.btn-history-delete:hover {
+  border-color: rgba(244, 63, 94, 0.72);
+  background: rgba(244, 63, 94, 0.14);
+  color: #fecdd3;
+}
+
 .stay-card-thumb {
   position: relative;
   border-radius: 14px;

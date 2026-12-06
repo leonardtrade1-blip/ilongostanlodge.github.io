@@ -32,6 +32,22 @@
     return Math.round((b - a) / 86_400_000);
   }
 
+  const EAT_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+  function formatEatStamp(iso) {
+    const raw = String(iso || '').trim();
+    if (!raw) return '';
+    const ms = Date.parse(raw);
+    if (!Number.isFinite(ms)) return raw;
+    const eat = new Date(ms + 3 * 3600_000);
+    const day = eat.getUTCDate();
+    const mon = EAT_MONTHS[eat.getUTCMonth()] || '';
+    const yr = eat.getUTCFullYear();
+    const hh = String(eat.getUTCHours()).padStart(2, '0');
+    const mm = String(eat.getUTCMinutes()).padStart(2, '0');
+    return `${day} ${mon} ${yr}, ${hh}:${mm} EAT`;
+  }
+
   function getLifecycle(b, nowMs = Date.now()) {
     if (b?.lifecycle && nowMs === undefined) return b.lifecycle;
     if (lifecycleApi?.computeBookingLifecycle) {
@@ -154,7 +170,7 @@
       return { auth, authMod };
     }
 
-    function buildGoogleProvider(authMod, loginHint = '', includeDriveScope = false) {
+    function buildGoogleProvider(authMod, loginHint = '', includeDriveScope = true) {
       const provider = new authMod.GoogleAuthProvider();
       if (includeDriveScope) {
         provider.addScope('https://www.googleapis.com/auth/drive.appdata');
@@ -185,10 +201,10 @@
       return syncRes;
     }
 
-    async function completeFirebaseCredential(cred, authMod, { expectDriveScope = false } = {}) {
+    async function completeFirebaseCredential(cred, authMod) {
       const idToken = await cred.user.getIdToken();
       const oauthCred = authMod.GoogleAuthProvider.credentialFromResult(cred);
-      const accessToken = expectDriveScope ? (oauthCred?.accessToken || '') : '';
+      const accessToken = oauthCred?.accessToken || '';
       if (accessToken && vaultApi) {
         vaultApi.saveAccessToken(accessToken, cred.user.email || '');
       }
@@ -201,6 +217,9 @@
       if (!res.ok) throw new Error(data?.error || 'Firebase sign-in failed');
       bookingApi.invalidateGuestSession?.();
       const guestEmail = String(data?.guest?.email || '').trim().toLowerCase();
+      if (accessToken && vaultApi && guestEmail && guestEmail !== String(cred.user.email || '').trim().toLowerCase()) {
+        vaultApi.saveAccessToken(accessToken, guestEmail);
+      }
       if (data?.guest && passApi.saveGuestPrefill) {
         passApi.saveGuestPrefill({
           name: data.guest.displayName || undefined,
@@ -236,15 +255,21 @@
     function syncServerBookingsToDevice(serverBookings = [], relayHistory = [], guestEmail = '') {
       if (state.skipAutoDeviceSync) return;
       const cleanEmail = String(guestEmail || '').trim().toLowerCase();
+      const deletedSet = new Set(passApi.getDeletedHistoryRefs ? passApi.getDeletedHistoryRefs(cleanEmail) : []);
       for (const b of Array.isArray(serverBookings) ? serverBookings : []) {
         if (!b?.bookingRef) continue;
+        const ref = String(b.bookingRef).toUpperCase();
+        if (deletedSet.has(ref) && getLifecycle(b).isTerminal) continue;
         const tagged = cleanEmail ? { ...b, ownerEmail: cleanEmail } : b;
         passApi.saveDevicePass(tagged);
         if (cleanEmail) passApi.saveAccountHistoryItem?.(cleanEmail, tagged);
       }
       if (cleanEmail) {
         for (const h of Array.isArray(relayHistory) ? relayHistory : []) {
-          if (h?.bookingRef) passApi.saveAccountHistoryItem?.(cleanEmail, { ...h, ownerEmail: cleanEmail });
+          if (!h?.bookingRef) continue;
+          const ref = String(h.bookingRef).toUpperCase();
+          if (deletedSet.has(ref) && getLifecycle(h).isTerminal) continue;
+          passApi.saveAccountHistoryItem?.(cleanEmail, { ...h, ownerEmail: cleanEmail });
         }
       }
     }
@@ -252,6 +277,7 @@
     function getMergedBookings(serverBookings = [], relayHistory = [], guestEmail = '') {
       const byRef = new Map();
       const cleanEmail = String(guestEmail || '').trim().toLowerCase();
+      const deletedSet = new Set(passApi.getDeletedHistoryRefs ? passApi.getDeletedHistoryRefs(cleanEmail) : []);
       const accountHist = cleanEmail && passApi.getAccountHistory ? passApi.getAccountHistory(cleanEmail) : [];
       const matchingDevice = cleanEmail
         ? (passApi.getDevicePasses() || []).filter(p => {
@@ -277,7 +303,74 @@
       const nowMs = Date.now();
       return Array.from(byRef.values())
         .map(b => ({ ...b, lifecycle: getLifecycle(b, nowMs) }))
+        .filter(b => {
+          const ref = String(b.bookingRef || '').toUpperCase();
+          return !(deletedSet.has(ref) && b.lifecycle?.isTerminal);
+        })
         .sort((a, b) => String(b.createdAt || b.savedAt || '').localeCompare(String(a.createdAt || a.savedAt || '')));
+    }
+
+    async function deletePastBookingRecords(refs, contactHint = '') {
+      const cleanRefs = [...new Set((Array.isArray(refs) ? refs : [refs])
+        .map(r => String(r || '').trim().toUpperCase())
+        .filter(Boolean))];
+      if (!cleanRefs.length) return { ok: true, deletedRefs: [] };
+
+      const guestEmail = String(state.session?.guest?.email || '').trim().toLowerCase();
+      const prefill = passApi.getGuestPrefill?.() || null;
+      const contact = String(contactHint || state.session?.guest?.phone || guestEmail || prefill?.phone || prefill?.email || '').trim();
+
+      try {
+        const payload = cleanRefs.length === 1
+          ? { bookingRef: cleanRefs[0], bookingRefs: cleanRefs, contact }
+          : { bookingRefs: cleanRefs, contact };
+        const res = await fetch('/api/guest/history/delete', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.status === 409 || data?.code === 'BOOKING_STILL_ACTIVE') {
+          return {
+            ok: false,
+            aborted: true,
+            status: res.status,
+            code: data?.code || 'BOOKING_STILL_ACTIVE',
+            error: data?.error || 'Active or upcoming stays cannot be deleted. Cancel first or wait until after check-out.',
+          };
+        }
+      } catch {}
+
+      const refSet = new Set(cleanRefs);
+      passApi.removeAccountHistoryItems?.(guestEmail, cleanRefs);
+      for (const r of cleanRefs) {
+        passApi.removeDevicePass?.(r);
+        passApi.removePreCheckin?.(r);
+      }
+      const deletedList = passApi.addDeletedHistoryRefs
+        ? passApi.addDeletedHistoryRefs(guestEmail, cleanRefs)
+        : cleanRefs;
+
+      if (state.session) {
+        if (Array.isArray(state.session.bookings)) {
+          state.session.bookings = state.session.bookings.filter(b => !refSet.has(String(b?.bookingRef || '').toUpperCase()));
+        }
+        if (Array.isArray(state.session.history)) {
+          state.session.history = state.session.history.filter(b => !refSet.has(String(b?.bookingRef || '').toUpperCase()));
+        }
+      }
+      bookingApi.invalidateGuestSession?.();
+      vaultApi?.syncLatestLocalChangesInBackground?.(state.session?.guest || null, {
+        deletedRefsOverride: deletedList,
+      });
+
+      if (state.session?.authenticated) {
+        renderDashboard();
+      } else {
+        renderSignedOutDevicePasses();
+      }
+      bookingApi.initNavbarGuestPill?.();
+      return { ok: true, deletedRefs: cleanRefs };
     }
 
     function renderCompactBookingCard(b, contactHint = '', opts = {}) {
@@ -291,9 +384,15 @@
       };
       const badgeColor = toneColors[lc.tone] || '#6ee7b7';
       const canModify = lc.phase === 'upcoming' && !lc.isTerminal;
+      const isCompleted = lc.phase === 'completed' || String(b.status || '').toLowerCase() === 'checked_out';
       const pre = passApi.getPreCheckin(b.bookingRef);
       const isPreChecked = Boolean(pre?.completedAt || (pre?.houseRulesAccepted && (pre?.signatureText || passApi.safeSignatureUrl?.(pre?.signatureDataUrl))));
       const isServerLive = opts.isServerLive !== false;
+      const contactVal = contactHint || b.guestPhone || b.guestEmail || '';
+      const cardStamps = [
+        b.checkedInAt ? `Checked in: <strong>${esc(formatEatStamp(b.checkedInAt))}</strong>` : '',
+        b.checkedOutAt ? `Checked out: <strong>${esc(formatEatStamp(b.checkedOutAt))}</strong>` : '',
+      ].filter(Boolean).join(' &bull; ');
 
       return `
         <div class="booking-history-card" data-ref="${esc(b.bookingRef)}">
@@ -313,12 +412,13 @@
             <div style="font-size:0.8rem;color:var(--white-muted);margin-top:3px;">
               Guest: ${esc(b.guestName || 'Guest')}${b.guestPhone ? ` (${esc(b.guestPhone)})` : ''} ${b.expectedArrivalTime ? `&bull; ETA: <strong>${esc(b.expectedArrivalTime)}</strong>` : ''}
             </div>
+            ${cardStamps ? `<div style="font-size:0.78rem;color:var(--gold-light);margin-top:4px;">${cardStamps}</div>` : ''}
             ${lc.detail ? `<div style="font-size:0.78rem;color:var(--white-muted);margin-top:5px;">${esc(lc.detail)}${b.cancelNote ? ` — <em>"${esc(b.cancelNote)}"</em>` : ''}</div>` : ''}
             ${canModify ? `
               <div class="portal-eta-row">
                 <span style="font-size:0.74rem;color:var(--white-muted);">Update Arrival Time:</span>
                 <input type="time" aria-label="Expected arrival time" data-eta-input="${esc(b.bookingRef)}" value="${esc(b.expectedArrivalTime || '13:00')}" />
-                <button type="button" class="btn btn-outline" style="padding:6px 12px;font-size:0.74rem;" data-eta-save="${esc(b.bookingRef)}" data-contact="${esc(contactHint)}">Save ETA</button>
+                <button type="button" class="btn btn-outline" style="padding:6px 12px;font-size:0.74rem;" data-eta-save="${esc(b.bookingRef)}" data-contact="${esc(contactVal)}">Save ETA</button>
               </div>
             ` : ''}
             <div data-card-feedback="${esc(b.bookingRef)}"></div>
@@ -328,10 +428,12 @@
             ${isServerLive
               ? `<button type="button" class="btn btn-outline" style="padding:9px 14px;font-size:0.76rem;border-color:rgba(212,168,83,0.55);color:var(--gold-light);" data-pdf-ref="${esc(b.bookingRef)}">Download Booking</button>`
               : `<button type="button" class="btn btn-outline" style="padding:9px 14px;font-size:0.76rem;border-color:rgba(212,168,83,0.55);color:var(--gold-light);" data-print-folio-ref="${esc(b.bookingRef)}">Print / Save Receipt</button>`}
+            ${isCompleted ? `<button type="button" class="btn btn-outline" style="padding:9px 14px;font-size:0.76rem;border-color:rgba(212,168,83,0.55);color:var(--gold-light);" data-invoice-pdf-ref="${esc(b.bookingRef)}">Master Invoice PDF</button>` : ''}
             <button type="button" class="btn btn-outline" style="padding:9px 14px;font-size:0.76rem;" data-share-ref="${esc(b.bookingRef)}">Share</button>
             ${canModify ? `<button type="button" class="btn btn-outline" style="padding:9px 14px;font-size:0.76rem;border-color:rgba(212,168,83,0.55);color:var(--gold-light);" data-precheckin-ref="${esc(b.bookingRef)}">${isPreChecked ? 'Edit Pre-Check-In' : 'Express Check-In'}</button>` : ''}
-            ${canModify ? `<button type="button" class="btn btn-outline" style="padding:9px 14px;font-size:0.76rem;" data-cancel-ref="${esc(b.bookingRef)}" data-contact="${esc(contactHint)}">Cancel</button>` : ''}
+            ${canModify ? `<button type="button" class="btn btn-outline" style="padding:9px 14px;font-size:0.76rem;" data-cancel-ref="${esc(b.bookingRef)}" data-contact="${esc(contactVal)}">Cancel</button>` : ''}
             ${opts.deviceSaved ? `<button type="button" class="btn btn-outline" style="padding:9px 12px;font-size:0.74rem;opacity:0.75;" data-forget-ref="${esc(b.bookingRef)}" title="Remove from this browser only">Forget</button>` : ''}
+            ${lc.isTerminal ? `<button type="button" class="btn btn-outline btn-history-delete" style="padding:9px 12px;font-size:0.74rem;" data-delete-history-ref="${esc(b.bookingRef)}" data-contact="${esc(contactVal)}">Delete Record</button>` : ''}
           </div>
         </div>
       `;
@@ -424,6 +526,33 @@
             setTimeout(() => { if (btn.isConnected) btn.textContent = orig; }, 2200);
           } else {
             btn.textContent = orig;
+          }
+        });
+      });
+
+      container.querySelectorAll('[data-invoice-pdf-ref]').forEach(btn => {
+        btn.addEventListener('click', async () => {
+          const ref = String(btn.dataset.invoicePdfRef || '').toUpperCase();
+          const b = byRef.get(ref);
+          if (!b || !passApi.downloadMasterInvoicePdf) return;
+          const orig = btn.textContent;
+          btn.disabled = true;
+          btn.textContent = 'Generating Invoice...';
+          const res = await passApi.downloadMasterInvoicePdf(b);
+          btn.disabled = false;
+          if (res?.ok) {
+            btn.textContent = '✓ Downloaded';
+            showCardFeedback(
+              ref,
+              res.printedFallback
+                ? 'Opened printable folio & registration card.'
+                : `Saved ${res.filename} to your device.`,
+              false
+            );
+            setTimeout(() => { if (btn.isConnected) btn.textContent = orig; }, 2200);
+          } else {
+            btn.textContent = orig;
+            if (res?.error) showCardFeedback(ref, res.error, true);
           }
         });
       });
@@ -543,6 +672,49 @@
           passApi.removeDevicePass(btn.dataset.forgetRef);
           renderSignedOutDevicePasses();
           bookingApi.initNavbarGuestPill?.();
+        });
+      });
+
+      container.querySelectorAll('[data-delete-history-ref]').forEach(btn => {
+        let resetTimer = null;
+        btn.addEventListener('click', async () => {
+          const ref = String(btn.dataset.deleteHistoryRef || '').trim().toUpperCase();
+          if (!ref) return;
+          if (btn.dataset.armed !== '1') {
+            btn.dataset.armed = '1';
+            btn.classList.add('btn-danger-confirm');
+            btn.textContent = 'Confirm Delete?';
+            clearTimeout(resetTimer);
+            resetTimer = setTimeout(() => {
+              if (btn.isConnected && btn.dataset.armed === '1') {
+                btn.dataset.armed = '';
+                btn.classList.remove('btn-danger-confirm');
+                btn.textContent = 'Delete Record';
+              }
+            }, 5000);
+            return;
+          }
+
+          clearTimeout(resetTimer);
+          const b = byRef.get(ref);
+          const contact = btn.dataset.contact || b?.guestPhone || b?.guestEmail || '';
+          btn.disabled = true;
+          btn.textContent = 'Deleting...';
+          const res = await deletePastBookingRecords([ref], contact);
+          if (!res?.ok) {
+            showCardFeedback(ref, res?.error || 'Could not delete booking record.', true);
+            btn.disabled = false;
+            btn.dataset.armed = '';
+            btn.classList.remove('btn-danger-confirm');
+            btn.textContent = 'Delete Record';
+            return;
+          }
+          if (container === lookupResult) {
+            if (state.lastLookupQuery && String(state.lastLookupQuery.ref || '').trim().toUpperCase() === ref) {
+              state.lastLookupQuery = null;
+            }
+            lookupResult.innerHTML = `<div class="ilo-alert success" style="margin-top:14px;">Booking record ${esc(ref)} deleted.</div>`;
+          }
         });
       });
     }
@@ -1280,16 +1452,14 @@
           try {
             const { auth, authMod } = await getFirebaseClient();
             let cred;
-            let hasDrive = true;
             try {
               cred = await authMod.signInWithPopup(auth, buildGoogleProvider(authMod, '', true));
             } catch (scopeErr) {
               const scMsg = String(scopeErr?.code || scopeErr?.message || '');
               if (scMsg.includes('popup-closed-by-user') || scMsg.includes('popup-blocked')) throw scopeErr;
-              hasDrive = false;
               cred = await authMod.signInWithPopup(auth, buildGoogleProvider(authMod, '', false));
             }
-            await completeFirebaseCredential(cred, authMod, { expectDriveScope: hasDrive });
+            await completeFirebaseCredential(cred, authMod);
             await refreshSession();
           } catch (err) {
             const msg = String(err?.code || err?.message || '');
@@ -1328,8 +1498,6 @@
         expired,
         cancelled,
         historyAll,
-        isGoogleUser,
-        isSynced,
         serverRefs,
         totalNights,
         unlinked,
@@ -1362,6 +1530,10 @@
         const meta = passApi.resolveBranchMeta(activeStay);
         const activeOutTime = activeStay.checkOutTime || activeStay.lifecycle?.checkOutTime || '10:00';
         const isActiveLive = serverRefs.has(String(activeStay.bookingRef || '').toUpperCase());
+        const activeStamps = [
+          activeStay.checkedInAt ? `Checked in: <strong>${esc(formatEatStamp(activeStay.checkedInAt))}</strong>` : '',
+          activeStay.checkedOutAt ? `Checked out: <strong>${esc(formatEatStamp(activeStay.checkedOutAt))}</strong>` : '',
+        ].filter(Boolean).join(' &bull; ');
         heroHtml = `
           <div class="dash-lifecycle-hero active-stay">
             <div class="dash-hero-media">
@@ -1372,6 +1544,7 @@
               <div class="dash-hero-kicker">${esc(activeStay.hotelName)} · Room ${esc(activeStay.roomName)}${activeStay.roomFloor ? ` (${esc(activeStay.roomFloor)})` : ''}</div>
               <h3>Welcome Home, ${esc(ctx.firstName)}</h3>
               <p>Check-out scheduled by <strong>${esc(activeStay.checkOutDate)} at ${esc(activeOutTime)} EAT</strong>. Need housekeeping, late check-out, or reception help? Reach our 24/7 desk directly below.</p>
+              ${activeStamps ? `<div style="font-size:0.8rem;color:#93c5fd;margin-bottom:12px;">${activeStamps}</div>` : ''}
               <div class="dash-hero-actions">
                 <button type="button" class="btn btn-primary" data-hero-pass="${esc(activeStay.bookingRef)}">View Room Pass</button>
                 ${isActiveLive
@@ -1470,16 +1643,6 @@
           </div>
         ` : ''}
 
-        ${isGoogleUser && fbCfg && !isSynced ? `
-          <div class="vault-storage-bar" style="margin-bottom:16px;">
-            <div>
-              <strong>Google Account Private History</strong>
-              <span>Your permanent booking history &amp; preferences belong strictly to your Google Account (zero hotel history database). Sync to load stays across devices.</span>
-            </div>
-            <button type="button" id="overviewSyncDriveBtn" class="btn btn-primary" style="padding:8px 14px;font-size:0.76rem;">Load / Sync Google History</button>
-          </div>
-        ` : ''}
-
         ${heroHtml}
 
         <div class="dash-kpi-grid">
@@ -1572,7 +1735,7 @@
     }
 
     function renderStaysTab(ctx) {
-      const { bookings, upcoming, activeStay, completed, expired, cancelled, historyAll, isGoogleUser, isSynced, serverRefs } = ctx;
+      const { bookings, upcoming, activeStay, completed, expired, cancelled, historyAll, serverRefs } = ctx;
       const upcomingAndActive = sortUpcoming([...(activeStay ? [activeStay] : []), ...upcoming]);
       const filter = ['upcoming', 'history', 'lookup'].includes(state.staysFilter)
         ? state.staysFilter
@@ -1619,10 +1782,15 @@
         const isPreChecked = Boolean(pre?.completedAt || (pre?.houseRulesAccepted && (pre?.signatureText || pre?.signatureDataUrl)));
         const isCancelled = lc.phase === 'cancelled' || lc.phase === 'removed';
         const isExpired = lc.phase === 'expired';
-        const isCompleted = lc.phase === 'completed';
+        const isCompleted = lc.phase === 'completed' || String(b.status || '').toLowerCase() === 'checked_out';
         const isCheckedIn = lc.phase === 'in_house';
         const canModify = lc.phase === 'upcoming' && !lc.isTerminal;
         const isServerLive = serverRefs.has(String(b.bookingRef || '').toUpperCase());
+        const contactVal = b.guestPhone || b.guestEmail || ctx.emailVal || ctx.phoneVal || '';
+        const stayStamps = [
+          b.checkedInAt ? `Checked in: <strong>${esc(formatEatStamp(b.checkedInAt))}</strong>` : '',
+          b.checkedOutAt ? `Checked out: <strong>${esc(formatEatStamp(b.checkedOutAt))}</strong>` : '',
+        ].filter(Boolean).join(' &bull; ');
 
         const stage1 = !isCancelled && !isExpired;
         const stage2 = stage1 && (isPreChecked || Boolean(b.expectedArrivalTime));
@@ -1651,6 +1819,7 @@
                   <div style="font-size:0.8rem;color:var(--white-muted);margin-top:3px;">
                     Guest: ${esc(b.guestName)}${b.guestPhone ? ` (${esc(b.guestPhone)})` : ''} · ${b.guestsCount || 1} guest${(b.guestsCount || 1) > 1 ? 's' : ''} ${b.expectedArrivalTime ? `· ETA <strong>${esc(b.expectedArrivalTime)}</strong>` : ''}
                   </div>
+                  ${stayStamps ? `<div style="font-size:0.78rem;color:var(--gold-light);margin-top:4px;">${stayStamps}</div>` : ''}
                 </div>
               </div>
 
@@ -1685,11 +1854,13 @@
                 ${isServerLive
                   ? `<button type="button" class="btn btn-outline" style="padding:9px 14px;font-size:0.76rem;border-color:rgba(212,168,83,0.6);color:var(--gold-light);" data-pdf-ref="${esc(b.bookingRef)}">Download Booking</button>`
                   : `<button type="button" class="btn btn-outline" style="padding:9px 14px;font-size:0.76rem;border-color:rgba(212,168,83,0.6);color:var(--gold-light);" data-print-folio-ref="${esc(b.bookingRef)}">Print / Save Receipt</button>`}
+                ${isCompleted ? `<button type="button" class="btn btn-outline" style="padding:9px 14px;font-size:0.76rem;border-color:rgba(212,168,83,0.6);color:var(--gold-light);" data-invoice-pdf-ref="${esc(b.bookingRef)}">Master Invoice PDF</button>` : ''}
                 <button type="button" class="btn btn-outline" style="padding:9px 12px;font-size:0.76rem;" data-share-ref="${esc(b.bookingRef)}">Share</button>
                 ${canModify ? `<button type="button" class="btn btn-outline" style="padding:9px 14px;font-size:0.76rem;border-color:rgba(212,168,83,0.6);color:var(--gold-light);" data-precheckin-ref="${esc(b.bookingRef)}">${isPreChecked ? 'Edit Express Check-In ✓' : 'Express Pre-Check-In &rarr;'}</button>` : ''}
                 ${canModify ? `<button type="button" class="btn btn-outline" style="padding:9px 14px;font-size:0.76rem;" data-modify-ref="${esc(b.bookingRef)}">Change Dates / Room</button>` : ''}
                 ${lc.isTerminal ? `<button type="button" class="btn btn-primary" style="padding:9px 14px;font-size:0.76rem;" data-rebook-ref="${esc(b.bookingRef)}">Rebook in 1 Click &rarr;</button>` : ''}
                 ${canModify ? `<button type="button" class="btn btn-outline" style="padding:9px 12px;font-size:0.76rem;" data-cancel-ref="${esc(b.bookingRef)}">Cancel</button>` : ''}
+                ${lc.isTerminal ? `<button type="button" class="btn btn-outline btn-history-delete" style="padding:9px 12px;font-size:0.76rem;" data-delete-history-ref="${esc(b.bookingRef)}" data-contact="${esc(contactVal)}">Delete Record</button>` : ''}
               </div>
               <div data-card-feedback="${esc(b.bookingRef)}"></div>
             </div>
@@ -1701,7 +1872,7 @@
         <div class="portal-card" style="margin-bottom:20px;">
           <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;margin-bottom:16px;">
             <div>
-              <div class="ilo-meta-k">RESERVATIONS, EXPIRY &amp; GOOGLE HISTORY</div>
+              <div class="ilo-meta-k">RESERVATIONS, EXPIRY &amp; STAY HISTORY</div>
               <h2 style="font-family:var(--font-heading);font-size:1.5rem;">My Stays &amp; Booking History</h2>
             </div>
             <button type="button" class="btn btn-primary" style="padding:9px 16px;font-size:0.78rem;" data-jump-tab="book">+ Book New Stay</button>
@@ -1714,16 +1885,6 @@
           </div>
 
           ${filter === 'history' ? `
-            <div class="vault-storage-bar">
-              <div>
-                <strong>${isSynced ? '✓ Permanent history synced privately in your Google Account' : 'Google Account Private History'}</strong>
-                <span>Zero hotel permanent history database — your completed, expired, and cancelled records belong strictly to your Google Drive &amp; Gmail.</span>
-              </div>
-              <div style="display:flex;gap:8px;flex-wrap:wrap;">
-                ${isGoogleUser && fbCfg ? `<button type="button" id="staysSyncDriveBtn" class="btn ${isSynced ? 'btn-outline' : 'btn-primary'}" style="padding:8px 14px;font-size:0.75rem;">${isSynced ? 'Sync Google Account ✓' : 'Load Full History from Google'}</button>` : ''}
-                <button type="button" id="staysExportHistoryBtn" class="btn btn-outline" style="padding:8px 14px;font-size:0.75rem;">Export History (.json)</button>
-              </div>
-            </div>
             <div class="history-toolbar">
               <div class="history-subfilters">
                 <button type="button" class="ilo-mini-chip ${subFilter === 'all' ? 'active' : ''}" data-history-sub="all">All History (${historyAll.length})</button>
@@ -1731,7 +1892,11 @@
                 <button type="button" class="ilo-mini-chip ${subFilter === 'expired' ? 'active' : ''}" data-history-sub="expired">Expired (${expired.length})</button>
                 <button type="button" class="ilo-mini-chip ${subFilter === 'cancelled' ? 'active' : ''}" data-history-sub="cancelled">Cancelled (${cancelled.length})</button>
               </div>
-              <input id="dashHistorySearchInput" type="search" class="history-search-input" value="${esc(state.historySearch)}" placeholder="Search ref, lodge, room, or date..." />
+              <div class="history-toolbar-actions">
+                <input id="dashHistorySearchInput" type="search" class="history-search-input" value="${esc(state.historySearch)}" placeholder="Search ref, lodge, room, or date..." />
+                <button type="button" id="staysExportHistoryBtn" class="btn btn-outline" style="padding:8px 14px;font-size:0.75rem;">Export History (.json)</button>
+                ${historyAll.length > 0 ? `<button type="button" id="staysClearAllHistoryBtn" class="btn btn-outline btn-history-delete" style="padding:8px 14px;font-size:0.75rem;">Clear All History</button>` : ''}
+              </div>
             </div>
           ` : ''}
         </div>
@@ -1760,7 +1925,7 @@
             <h3 style="font-family:var(--font-heading);margin-bottom:8px;">${filter === 'history' ? (q ? 'No matching history records' : 'No historical bookings stored yet') : 'No upcoming or active stays yet'}</h3>
             <p style="font-size:0.86rem;color:var(--white-muted);margin-bottom:18px;">
               ${filter === 'history'
-                ? (isGoogleUser && !isSynced ? 'Signed in on a new device? Load your saved history directly from your Google Account above.' : 'Completed stays, expired holds, and cancellations will appear here automatically.')
+                ? 'Completed stays, expired holds, and cancellations appear here automatically and remain synced privately with your Google account.'
                 : (bookings.length ? 'Check your History tab above to view completed, expired, or cancelled bookings.' : 'Any stay you book across Dodoma, Mbeya, or Dar es Salaam appears here automatically.')}
             </p>
             <button type="button" class="btn btn-primary" data-jump-tab="book">Check Room Availability &rarr;</button>
@@ -1770,20 +1935,26 @@
     }
 
     function renderPassesTab(ctx) {
-      const { bookings, prefill, serverRefs } = ctx;
-      const activeOrUpcoming = sortUpcoming(bookings.filter(b => {
+      const { bookings, historyAll = [], prefill, serverRefs } = ctx;
+      const activeOrUpcoming = sortUpcoming((bookings || []).filter(b => {
         const g = getLifecycle(b).group;
         return g === 'upcoming' || g === 'in_house';
       }));
-      const archived = bookings.filter(b => getLifecycle(b).group === 'history');
 
-      if (!bookings.length) {
+      if (!activeOrUpcoming.length) {
         return `
           <div class="portal-card" style="text-align:center;padding:40px 24px;">
-            <div class="ilo-meta-k">DIGITAL PASSES</div>
-            <h3 style="font-family:var(--font-heading);font-size:1.4rem;margin:8px 0;">No Digital Check-In Passes Yet</h3>
-            <p style="font-size:0.88rem;color:var(--white-muted);margin-bottom:18px;">Book a room or link an existing booking reference to unlock your Express QR Pass and booking summary.</p>
-            <button type="button" class="btn btn-primary" data-jump-tab="book">Book a Room Now &rarr;</button>
+            <div class="ilo-meta-k">ACTIVE DIGITAL PASSES</div>
+            <h3 style="font-family:var(--font-heading);font-size:1.4rem;margin:8px 0;">No Active Check-In Passes</h3>
+            <p style="font-size:0.88rem;color:var(--white-muted);margin-bottom:18px;">
+              ${historyAll.length > 0
+                ? 'Only upcoming and checked-in stays appear here. Review your past stays, cancellations, or Master Invoices in History.'
+                : 'Book a room or link an existing active booking reference to unlock your Express QR Pass and booking summary.'}
+            </p>
+            <div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap;">
+              <button type="button" class="btn btn-primary" data-jump-tab="book">Book a Room Now &rarr;</button>
+              ${historyAll.length > 0 ? `<button type="button" class="btn btn-outline" data-jump-history="all">View Stay History &rarr;</button>` : ''}
+            </div>
           </div>
         `;
       }
@@ -1811,22 +1982,18 @@
 
       return `
         <div class="portal-card" style="margin-bottom:20px;">
-          <div class="ilo-meta-k">EXPRESS ARRIVAL &amp; BOOKING SUMMARIES</div>
-          <h2 style="font-family:var(--font-heading);font-size:1.5rem;margin-bottom:6px;">Digital Check-In Passes &amp; Archived Folios</h2>
-          <p style="font-size:0.86rem;color:var(--white-muted);">Show your active QR Pass at reception on arrival, or review archived receipts stored privately in your Google account.</p>
+          <div class="ilo-meta-k">EXPRESS ARRIVAL &amp; ACTIVE FOLIOS</div>
+          <h2 style="font-family:var(--font-heading);font-size:1.5rem;margin-bottom:6px;">Active Digital Check-In Passes</h2>
+          <p style="font-size:0.86rem;color:var(--white-muted);">Show your active QR Pass at reception on arrival. Completed stays, cancellations, and Master Invoices are always available in your Stay History.</p>
         </div>
         <div id="dashPassesContainer">
           ${activeOrUpcoming.map(renderPassWrap).join('')}
-          ${archived.length ? `
-            <div class="ilo-meta-k" style="margin:22px 0 12px;">ARCHIVED FOLIOS &amp; HISTORICAL PASSES (${archived.length})</div>
-            ${archived.map(renderPassWrap).join('')}
-          ` : ''}
         </div>
       `;
     }
 
     function renderPreferencesTab(ctx) {
-      const { prefill, guest, isGoogleUser, isSynced } = ctx;
+      const { prefill, guest, isGoogleUser } = ctx;
       const companions = passApi.getCompanions();
       const displayName = prefill?.name || guest.displayName || '';
       const phoneVal = prefill?.phone || guest.phone || '';
@@ -1844,7 +2011,6 @@
                   : 'Stored privately on this device. Auto-fills every booking and Express Pre-Check-In across Dodoma, Mbeya, and Dar es Salaam.'}
               </p>
             </div>
-            ${isGoogleUser ? `<span class="vault-sync-pill ${isSynced ? 'synced' : 'reconnect'}">${isSynced ? '✓ Google Profile Connected' : 'Connect Google Profile'}</span>` : ''}
           </div>
 
           <form id="dashProfilePrefsForm">
@@ -2260,7 +2426,11 @@
       const devicePasses = passApi.getDevicePasses();
       const accountRefs = new Set(bookings.map(b => String(b.bookingRef || '').toUpperCase()));
       const serverRefs = new Set(serverBookings.map(b => String(b.bookingRef || '').toUpperCase()));
-      const unlinked = devicePasses.filter(p => !accountRefs.has(String(p.bookingRef || '').toUpperCase()) && (p.guestPhone || p.guestEmail));
+      const deletedSet = new Set(passApi.getDeletedHistoryRefs ? passApi.getDeletedHistoryRefs(guest.email || '') : []);
+      const unlinked = devicePasses.filter(p => {
+        const ref = String(p.bookingRef || '').toUpperCase();
+        return ref && !accountRefs.has(ref) && !deletedSet.has(ref) && (p.guestPhone || p.guestEmail);
+      });
 
       const prefill = passApi.getGuestPrefill() || {};
       const displayName = prefill?.name || guest.displayName || 'Guest';
@@ -2269,7 +2439,7 @@
       const emailVal = guest.email || prefill?.email || '';
       const phoneVal = prefill?.phone || guest.phone || '';
       const isGoogleUser = guest.provider === 'firebase';
-      const hasDriveTok = Boolean(vaultApi?.getAccessToken?.());
+      const hasDriveTok = Boolean(vaultApi?.getAccessToken?.(emailVal));
       const syncMeta = vaultApi?.getSyncMeta?.() || {};
       const isSynced = hasDriveTok && syncMeta.status === 'synced';
 
@@ -2288,13 +2458,6 @@
         .reduce((s, b) => s + Number(b.nights || 1), 0);
       const activePassCount = upcoming.length + (activeStay ? 1 : 0);
       state.lastPhaseSignature = bookings.map(b => `${b.bookingRef}:${getLifecycle(b).phase}`).join('|');
-
-      const focusStay = activeStay || nextStay || {};
-      const readiness = passApi.computeCheckinReadiness(
-        focusStay,
-        prefill,
-        focusStay.bookingRef ? passApi.getPreCheckin(focusStay.bookingRef) : null
-      );
 
       const ctx = {
         guest,
@@ -2334,27 +2497,13 @@
           <div class="dash-user-meta">
             <div class="dash-avatar">${esc(initial)}</div>
             <div>
-              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-                <span class="hub-device-badge" style="margin:0;">${isGoogleUser ? '✓ Google Guest Profile' : '✓ Guest Profile'}</span>
-                <span class="vault-sync-pill ${isSynced ? 'synced' : (isGoogleUser ? 'reconnect' : 'local')}">
-                  ${isSynced ? '✓ Profile Connected' : (isGoogleUser ? 'Profile Ready' : 'Saved on Device')}
-                </span>
-              </div>
               <h1 class="dash-user-title">${esc(displayName)}</h1>
               <div style="font-size:0.84rem;color:var(--white-muted);">${esc([emailVal, phoneVal].filter(Boolean).join(' · ') || 'Personal Guest Profile')}</div>
             </div>
           </div>
 
           <div class="dash-header-right">
-            <div class="dash-readiness-box">
-              <div style="display:flex;justify-content:space-between;gap:10px;font-size:0.74rem;margin-bottom:5px;">
-                <span style="color:var(--white-muted);">Express Check-In Readiness</span>
-                <strong style="color:var(--gold-light);">${readiness.pct}%</strong>
-              </div>
-              <div class="dash-progress-track"><div class="dash-progress-fill" style="width:${readiness.pct}%;"></div></div>
-            </div>
             <div class="dash-header-actions">
-              ${isGoogleUser && fbCfg ? `<button type="button" id="dashSyncDriveBtn" class="btn ${isSynced ? 'btn-outline' : 'btn-primary'}" style="padding:8px 14px;font-size:0.76rem;">${isSynced ? 'Google Connected ✓' : 'Connect Google Profile'}</button>` : ''}
               <button type="button" id="dashLogoutBtn" class="btn btn-outline" style="padding:8px 14px;font-size:0.76rem;">Sign Out</button>
             </div>
           </div>
@@ -2442,37 +2591,6 @@
         renderDashboard();
       });
 
-      const connectAndSyncGoogleVault = async btn => {
-        if (btn) {
-          btn.disabled = true;
-          btn.textContent = 'Syncing...';
-        }
-        state.headerAlert = null;
-        try {
-          let tok = ctx.hasDriveTok ? vaultApi.getAccessToken() : '';
-          if (!tok) {
-            const { auth, authMod } = await getFirebaseClient();
-            const provider = buildGoogleProvider(authMod, ctx.emailVal, true);
-            const cred = await authMod.signInWithPopup(auth, provider);
-            const oauthCred = authMod.GoogleAuthProvider.credentialFromResult(cred);
-            tok = oauthCred?.accessToken || '';
-            if (!tok) throw new Error('Google storage permission was not granted.');
-            vaultApi.saveAccessToken(tok, cred.user.email || '');
-          }
-          const syncRes = await syncVaultAndAckRelay(tok, ctx.guest, ctx.serverBookings, ctx.relayHistory);
-          if (!syncRes?.ok) throw new Error(syncRes?.reason || 'Sync failed');
-          state.headerAlert = { kind: 'success', message: 'Your booking history & preferences are synced privately inside your Google Account.' };
-          await refreshSession();
-        } catch (err) {
-          state.headerAlert = { kind: 'error', message: err?.message || 'Could not sync with your Google Account' };
-          renderDashboard();
-        }
-      };
-
-      document.getElementById('dashSyncDriveBtn')?.addEventListener('click', e => connectAndSyncGoogleVault(e.currentTarget));
-      document.getElementById('overviewSyncDriveBtn')?.addEventListener('click', e => connectAndSyncGoogleVault(e.currentTarget));
-      document.getElementById('staysSyncDriveBtn')?.addEventListener('click', e => connectAndSyncGoogleVault(e.currentTarget));
-
       workspace.querySelectorAll('[data-jump-history]').forEach(btn => {
         btn.addEventListener('click', () => {
           state.activeTab = 'stays';
@@ -2494,6 +2612,43 @@
         document.body.removeChild(a);
         setTimeout(() => URL.revokeObjectURL(url), 1500);
       });
+
+      const clearAllHistBtn = document.getElementById('staysClearAllHistoryBtn');
+      if (clearAllHistBtn) {
+        let armTimer = null;
+        clearAllHistBtn.addEventListener('click', async () => {
+          if (clearAllHistBtn.dataset.armed !== '1') {
+            clearAllHistBtn.dataset.armed = '1';
+            clearAllHistBtn.classList.add('btn-danger-confirm');
+            clearAllHistBtn.textContent = 'Confirm Clear All?';
+            clearTimeout(armTimer);
+            armTimer = setTimeout(() => {
+              if (clearAllHistBtn.isConnected && clearAllHistBtn.dataset.armed === '1') {
+                clearAllHistBtn.dataset.armed = '';
+                clearAllHistBtn.classList.remove('btn-danger-confirm');
+                clearAllHistBtn.textContent = 'Clear All History';
+              }
+            }, 5000);
+            return;
+          }
+          clearTimeout(armTimer);
+          const refsToDelete = (ctx.historyAll || []).map(b => b.bookingRef).filter(Boolean);
+          if (!refsToDelete.length) return;
+          clearAllHistBtn.disabled = true;
+          clearAllHistBtn.textContent = 'Clearing...';
+          const res = await deletePastBookingRecords(refsToDelete, ctx.emailVal || ctx.phoneVal || '');
+          if (!res?.ok) {
+            state.headerAlert = { kind: 'error', message: res?.error || 'Could not clear history.' };
+            renderDashboard();
+            return;
+          }
+          state.headerAlert = {
+            kind: 'success',
+            message: `Removed ${refsToDelete.length} past booking record${refsToDelete.length === 1 ? '' : 's'} from your history.`,
+          };
+          renderDashboard();
+        });
+      }
 
       workspace.querySelectorAll('[data-history-sub]').forEach(btn => {
         btn.addEventListener('click', () => {
@@ -2716,7 +2871,7 @@
         };
 
         let syncedRemote = false;
-        const tok = vaultApi?.getAccessToken?.() || '';
+        const tok = vaultApi?.getAccessToken?.(ctx.emailVal || ctx.guest?.email || '') || '';
         if (ctx.isGoogleUser && tok && vaultApi) {
           const res = await vaultApi.syncWithGoogleAccount({
             accessToken: tok,
@@ -2740,9 +2895,7 @@
         if (statusEl) {
           statusEl.innerHTML = syncedRemote
             ? '<span style="color:#6ee7b7;">✓ Saved to your Google profile</span>'
-            : (ctx.isGoogleUser
-              ? '<span style="color:#6ee7b7;">✓ Saved on this device (click "Connect Google Profile" above to roam across devices)</span>'
-              : '<span style="color:#6ee7b7;">✓ Saved! Preferences will auto-fill every booking &amp; Express Check-In.</span>');
+            : '<span style="color:#6ee7b7;">✓ Saved! Preferences will auto-fill every booking &amp; Express Check-In.</span>';
         }
         saveBtn.disabled = false;
         saveBtn.textContent = ctx.isGoogleUser ? 'Save Profile & Preferences to Google Account' : 'Save Profile & Preferences on Device';
@@ -2955,7 +3108,15 @@
             : null;
           if (!state.handledInitialRef && targetRef) {
             state.handledInitialRef = true;
-            if (deepLinkedBooking) state.activeTab = 'passes';
+            if (deepLinkedBooking) {
+              const dlLc = getLifecycle(deepLinkedBooking);
+              if (dlLc.isTerminal || dlLc.group === 'history') {
+                state.activeTab = 'stays';
+                state.staysFilter = 'history';
+              } else {
+                state.activeTab = 'passes';
+              }
+            }
           }
           if (heroSection) heroSection.style.display = 'none';
           if (guestLayout) guestLayout.style.display = 'none';
@@ -2963,13 +3124,18 @@
           if (state.activeTab === 'book' && !state.quickBookData) loadQuickBookAvailability();
           renderDashboard();
           if (deepLinkedBooking) {
-            bookingApi.openSavedPassModal(deepLinkedBooking, { hideHubCta: true });
+            try {
+              bookingApi.openSavedPassModal(deepLinkedBooking, {
+                hideHubCta: true,
+                isServerLive: serverBookings.some(sb => String(sb.bookingRef || '').toUpperCase() === targetRef),
+              });
+            } catch {}
           }
           if (enteringDash && typeof window.scrollTo === 'function') {
             window.scrollTo({ top: 0, behavior: 'auto' });
           }
           bookingApi.initNavbarGuestPill?.();
-          const activeTok = vaultApi?.getAccessToken?.() || '';
+          const activeTok = vaultApi?.getAccessToken?.(guestEmail) || '';
           if (activeTok && !state.skipAutoDeviceSync) {
             syncVaultAndAckRelay(activeTok, data.guest, serverBookings, relayHistory)
               .then(syncRes => {
@@ -3117,8 +3283,7 @@
           const { auth, authMod } = await getFirebaseClient();
           const redirCred = await authMod.getRedirectResult(auth);
           if (redirCred?.user) {
-            const oauthCred = authMod.GoogleAuthProvider.credentialFromResult(redirCred);
-            await completeFirebaseCredential(redirCred, authMod, { expectDriveScope: Boolean(oauthCred?.accessToken) });
+            await completeFirebaseCredential(redirCred, authMod);
             await refreshSession();
           }
         } catch {}

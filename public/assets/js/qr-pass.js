@@ -8,7 +8,10 @@
 
   const PASS_STORAGE_KEY = 'ilongostan_device_passes_v1';
   const ACCOUNT_HISTORY_PREFIX = 'ilongostan_acct_hist_v1:';
+  const DELETED_HISTORY_PREFIX = 'ilongostan_deleted_hist_v1:';
+  const DELETED_DEVICE_KEY = 'ilongostan_deleted_dev_v1';
   const MAX_PASSES = 200;
+  const MAX_DELETED_REFS = 500;
   const MAX_ACTIVITY = 80;
   const PREFILL_STORAGE_KEY = 'ilongostan_guest_prefill_v1';
   const PRECHECKIN_STORAGE_KEY = 'ilongostan_precheckins_v1';
@@ -344,6 +347,49 @@
     return clean ? `${ACCOUNT_HISTORY_PREFIX}${clean}` : '';
   }
 
+  function deletedHistoryKey(email = '') {
+    const clean = String(email || '').trim().toLowerCase();
+    return clean ? `${DELETED_HISTORY_PREFIX}${clean}` : DELETED_DEVICE_KEY;
+  }
+
+  function normalizeDeletedRefList(list) {
+    if (!Array.isArray(list)) return [];
+    const seen = new Set();
+    const out = [];
+    for (const raw of list) {
+      const ref = String(raw || '').trim().toUpperCase().slice(0, 60);
+      if (!ref || seen.has(ref)) continue;
+      seen.add(ref);
+      out.push(ref);
+    }
+    return out.length > MAX_DELETED_REFS ? out.slice(out.length - MAX_DELETED_REFS) : out;
+  }
+
+  function getDeletedHistoryRefs(email = '') {
+    const key = deletedHistoryKey(email);
+    const list = readJsonStorage(key, []);
+    return normalizeDeletedRefList(list);
+  }
+
+  function addDeletedHistoryRefs(email = '', refs = []) {
+    const key = deletedHistoryKey(email);
+    const incoming = normalizeDeletedRefList(Array.isArray(refs) ? refs : [refs]);
+    if (!incoming.length) return getDeletedHistoryRefs(email);
+    const merged = normalizeDeletedRefList([...getDeletedHistoryRefs(email), ...incoming]);
+    writeJsonStorage(key, merged);
+    emitChange('ilongostan:history-deleted', { email: String(email || '').trim().toLowerCase(), refs: incoming });
+    return merged;
+  }
+
+  function isTerminalPassRecord(booking) {
+    if (!booking || typeof booking !== 'object') return false;
+    if (window.IlongostanLifecycle?.computeBookingLifecycle) {
+      return Boolean(window.IlongostanLifecycle.computeBookingLifecycle(booking).isTerminal);
+    }
+    const status = String(booking.status || '').trim().toLowerCase();
+    return status === 'cancelled' || status === 'checked_out';
+  }
+
   function getAccountHistory(email) {
     const key = accountHistoryKey(email);
     if (!key) return [];
@@ -364,6 +410,10 @@
     const existing = list.find(x => String(x.bookingRef).toUpperCase() === ref) || null;
     const merged = mergeRecords(existing, { ...booking, ownerEmail: cleanEmail, savedAt: new Date().toISOString() });
     const norm = normalizePassForStorage(merged);
+    const deletedSet = new Set(getDeletedHistoryRefs(cleanEmail));
+    if (deletedSet.has(ref) && isTerminalPassRecord(norm)) {
+      return list;
+    }
     const next = [norm, ...list.filter(x => String(x.bookingRef).toUpperCase() !== ref)]
       .sort((a, b) => String(b.createdAt || b.savedAt || '').localeCompare(String(a.createdAt || a.savedAt || '')))
       .slice(0, MAX_PASSES);
@@ -375,10 +425,12 @@
     const key = accountHistoryKey(email);
     if (!key || !Array.isArray(list)) return [];
     const cleanEmail = String(email).trim().toLowerCase();
+    const deletedSet = new Set(getDeletedHistoryRefs(cleanEmail));
     const byRef = new Map();
     for (const raw of list) {
       if (!raw || typeof raw.bookingRef !== 'string' || !raw.bookingRef.trim()) continue;
       const norm = normalizePassForStorage({ ...raw, ownerEmail: cleanEmail });
+      if (deletedSet.has(norm.bookingRef) && isTerminalPassRecord(norm)) continue;
       const prev = byRef.get(norm.bookingRef);
       byRef.set(norm.bookingRef, prev ? normalizePassForStorage(mergeRecords(prev, norm)) : norm);
     }
@@ -392,6 +444,60 @@
   function clearAccountHistory(email) {
     const key = accountHistoryKey(email);
     if (key) writeJsonStorage(key, null);
+  }
+
+  function removePreCheckin(bookingRef) {
+    const ref = String(bookingRef || '').trim().toUpperCase();
+    if (!ref) return false;
+    const map = getPreCheckinMap();
+    if (!Object.prototype.hasOwnProperty.call(map, ref)) return false;
+    delete map[ref];
+    writeJsonStorage(PRECHECKIN_STORAGE_KEY, map);
+    emitChange('ilongostan:precheckin-changed', { bookingRef: ref, removed: true });
+    return true;
+  }
+
+  function removeAccountHistoryItems(email = '', bookingRefs = []) {
+    const cleanEmail = String(email || '').trim().toLowerCase();
+    const refs = normalizeDeletedRefList(Array.isArray(bookingRefs) ? bookingRefs : [bookingRefs]);
+    if (!refs.length) {
+      return { removedRefs: [], deletedRefs: getDeletedHistoryRefs(cleanEmail) };
+    }
+    const refSet = new Set(refs);
+
+    if (cleanEmail) {
+      const acctKey = accountHistoryKey(cleanEmail);
+      const nextAcct = getAccountHistory(cleanEmail)
+        .filter(item => !refSet.has(String(item?.bookingRef || '').trim().toUpperCase()));
+      writeJsonStorage(acctKey, nextAcct.length ? nextAcct : null);
+    }
+
+    const devList = getDevicePasses();
+    const nextDev = devList.filter(item => !refSet.has(String(item?.bookingRef || '').trim().toUpperCase()));
+    if (nextDev.length !== devList.length) {
+      writeJsonStorage(PASS_STORAGE_KEY, nextDev.length ? nextDev : null);
+      emitChange('ilongostan:passes-changed', { count: nextDev.length });
+    }
+
+    const preMap = getPreCheckinMap();
+    let preChanged = false;
+    for (const r of refs) {
+      if (Object.prototype.hasOwnProperty.call(preMap, r)) {
+        delete preMap[r];
+        preChanged = true;
+      }
+    }
+    if (preChanged) {
+      writeJsonStorage(PRECHECKIN_STORAGE_KEY, preMap);
+      emitChange('ilongostan:precheckin-changed', { count: Object.keys(preMap).length });
+    }
+
+    const deletedRefs = addDeletedHistoryRefs(cleanEmail, refs);
+    return { removedRefs: refs, deletedRefs };
+  }
+
+  function removeAccountHistoryItem(email = '', bookingRef = '') {
+    return removeAccountHistoryItems(email, bookingRef ? [bookingRef] : []);
   }
 
   /* ---- Guest Profile, Preferences & Fast-Fill ---- */
@@ -948,6 +1054,15 @@
     return `/api/bookings/${encodeURIComponent(ref)}/pdf${contact ? `?contact=${encodeURIComponent(contact)}` : ''}`;
   }
 
+  function getMasterInvoicePdfDownloadUrl(booking, contactOverride = '') {
+    if (!booking?.bookingRef) return '';
+    const ref = String(booking.bookingRef).trim().toUpperCase();
+    const contact = String(contactOverride || booking.guestPhone || booking.guestEmail || '').trim();
+    const qs = new URLSearchParams({ type: 'invoice' });
+    if (contact) qs.set('contact', contact);
+    return `/api/bookings/${encodeURIComponent(ref)}/pdf?${qs.toString()}`;
+  }
+
   function triggerNativeDownload(href, filename) {
     if (!document?.createElement || !document?.body) return false;
     const a = document.createElement('a');
@@ -987,6 +1102,51 @@
       });
       lastStatus = Number(res.status || 0);
       if (!res.ok && lastStatus !== 404 && contact) {
+        res = await fetch(directUrl);
+        lastStatus = Number(res.status || 0);
+      }
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const rawBlob = await res.blob();
+      const pdfBlob = typeof Blob === 'function' ? new Blob([rawBlob], { type: 'application/pdf' }) : rawBlob;
+      const url = URL.createObjectURL(pdfBlob);
+      triggerNativeDownload(url, filename);
+      setTimeout(() => URL.revokeObjectURL(url), 30000);
+      return { ok: true, filename, directUrl };
+    } catch (err) {
+      if (lastStatus !== 404 && lastStatus !== 401 && lastStatus !== 403 && directUrl && triggerNativeDownload(directUrl, filename)) {
+        return { ok: true, filename, directUrl, fallbackLink: true };
+      }
+      if (!opts.auto) {
+        printFolioAndRegistrationCard(booking, opts.preCheckin || null, prof);
+        if (lastStatus === 404) {
+          return { ok: true, printedFallback: true, filename };
+        }
+      }
+      return { ok: false, error: String(err?.message || err), directUrl };
+    }
+  }
+
+  async function downloadMasterInvoicePdf(booking, opts = {}) {
+    if (!booking?.bookingRef) return { ok: false, error: 'Missing booking reference.' };
+    const ref = String(booking.bookingRef).trim().toUpperCase();
+    const isGuest = Boolean(opts.isGuest);
+    const prof = isGuest ? null : (opts.profile || getGuestPrefill());
+    const contact = String(opts.contact || booking.guestPhone || booking.guestEmail || prof?.phone || prof?.email || '').trim();
+    const extras = isGuest ? {} : buildPdfExtrasPayload(booking, opts.preCheckin || null, prof);
+    const safeFileRef = ref.replace(/[^A-Za-z0-9_-]/g, '') || 'invoice';
+    const filename = `Ilongostan-Master-Invoice-${safeFileRef}.pdf`;
+    const postUrl = `/api/bookings/${encodeURIComponent(ref)}/pdf?type=invoice`;
+    const directUrl = getMasterInvoicePdfDownloadUrl(booking, contact);
+
+    let lastStatus = 0;
+    try {
+      let res = await fetch(postUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ contact, type: 'invoice', extras }),
+      });
+      lastStatus = Number(res.status || 0);
+      if (!res.ok && lastStatus !== 404 && lastStatus !== 401 && lastStatus !== 403) {
         res = await fetch(directUrl);
         lastStatus = Number(res.status || 0);
       }
@@ -1273,7 +1433,7 @@
     `;
   }
 
-  function wireGuestConfirmationActions(container, booking) {
+  function wireGuestConfirmationActions(container, booking, opts = {}) {
     if (!container || !booking) return;
     const copyBtn = container.querySelector('[data-pass-copy]');
     if (copyBtn) {
@@ -1357,6 +1517,11 @@
     saveAccountHistoryItem,
     replaceAccountHistory,
     clearAccountHistory,
+    getDeletedHistoryRefs,
+    addDeletedHistoryRefs,
+    removePreCheckin,
+    removeAccountHistoryItem,
+    removeAccountHistoryItems,
     normalizeProfile,
     getGuestPrefill,
     saveGuestPrefill,
@@ -1383,7 +1548,9 @@
     printFolioAndRegistrationCard,
     buildPdfExtrasPayload,
     getBookingPdfDownloadUrl,
+    getMasterInvoicePdfDownloadUrl,
     downloadBookingPdf,
+    downloadMasterInvoicePdf,
     emailBookingPdf,
     buildPassHtml,
     wirePassActions,

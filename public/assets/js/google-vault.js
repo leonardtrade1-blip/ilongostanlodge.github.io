@@ -11,6 +11,7 @@
   const SCOPE = 'https://www.googleapis.com/auth/drive.appdata';
   const VAULT_FILENAME = 'ilongostan-guest-vault.json';
   const MAX_HISTORY_PASSES = 200;
+  const MAX_DELETED_REFS = 500;
   const MAX_ACTIVITY_ITEMS = 80;
   const TOKEN_STORAGE_KEY = 'ilongostan_gdrive_tok_v1';
   const VAULT_META_KEY = 'ilongostan_gdrive_meta_v1';
@@ -20,28 +21,42 @@
   let memoryToken = null;
   let memoryMeta = null;
 
-  function readSessionJson(key, fallback) {
-    try {
-      const raw = globalScope.sessionStorage?.getItem(key);
-      if (!raw) return fallback;
-      const parsed = JSON.parse(raw);
-      return parsed ?? fallback;
-    } catch {
-      return fallback;
+  function readPersistentJson(key, fallback) {
+    for (const store of [globalScope.localStorage, globalScope.sessionStorage]) {
+      try {
+        const raw = store?.getItem(key);
+        if (!raw) continue;
+        const parsed = JSON.parse(raw);
+        if (parsed != null) return parsed;
+      } catch {}
     }
+    return fallback;
   }
 
-  function writeSessionJson(key, val) {
-    try {
-      if (val == null) {
-        globalScope.sessionStorage?.removeItem(key);
-      } else {
-        globalScope.sessionStorage?.setItem(key, JSON.stringify(val));
+  function writePersistentJson(key, val) {
+    let wrote = false;
+    if (val == null) {
+      for (const store of [globalScope.localStorage, globalScope.sessionStorage]) {
+        try {
+          store?.removeItem(key);
+          wrote = true;
+        } catch {}
       }
-      return true;
+      return wrote;
+    }
+    let raw = '';
+    try {
+      raw = JSON.stringify(val);
     } catch {
       return false;
     }
+    for (const store of [globalScope.localStorage, globalScope.sessionStorage]) {
+      try {
+        store?.setItem(key, raw);
+        wrote = true;
+      } catch {}
+    }
+    return wrote;
   }
 
   function saveAccessToken(accessToken, email = '', expiresInSec = 3000) {
@@ -54,15 +69,20 @@
       expiresAt: Date.now() + ttlMs,
     };
     memoryToken = record;
-    writeSessionJson(TOKEN_STORAGE_KEY, record);
+    writePersistentJson(TOKEN_STORAGE_KEY, record);
     return true;
   }
 
-  function getAccessToken() {
-    const rec = readSessionJson(TOKEN_STORAGE_KEY, memoryToken);
+  function getAccessToken(expectedEmail = '') {
+    const rec = readPersistentJson(TOKEN_STORAGE_KEY, memoryToken);
     if (!rec || !rec.token) return '';
     if (!Number.isFinite(Number(rec.expiresAt)) || Number(rec.expiresAt) <= Date.now() + 5000) {
       clearAccessToken();
+      return '';
+    }
+    const want = String(expectedEmail || '').trim().toLowerCase();
+    const recEmail = String(rec.email || '').trim().toLowerCase();
+    if (want && recEmail !== want) {
       return '';
     }
     return String(rec.token);
@@ -71,12 +91,12 @@
   function clearAccessToken() {
     memoryToken = null;
     memoryMeta = null;
-    writeSessionJson(TOKEN_STORAGE_KEY, null);
-    writeSessionJson(VAULT_META_KEY, null);
+    writePersistentJson(TOKEN_STORAGE_KEY, null);
+    writePersistentJson(VAULT_META_KEY, null);
   }
 
   function getSyncMeta() {
-    return readSessionJson(VAULT_META_KEY, memoryMeta) || {
+    return readPersistentJson(VAULT_META_KEY, memoryMeta) || {
       fileId: null,
       lastSyncedAt: null,
       status: 'local',
@@ -87,7 +107,7 @@
   function setSyncMeta(patch) {
     const next = { ...getSyncMeta(), ...(patch || {}) };
     memoryMeta = next;
-    writeSessionJson(VAULT_META_KEY, next);
+    writePersistentJson(VAULT_META_KEY, next);
     return next;
   }
 
@@ -254,6 +274,19 @@
     return [...new Set(list.map(clampBranch).filter(Boolean))];
   }
 
+  function normalizeDeletedRefs(list) {
+    if (!Array.isArray(list)) return [];
+    const seen = new Set();
+    const out = [];
+    for (const raw of list) {
+      const ref = String(raw || '').trim().toUpperCase().slice(0, 60);
+      if (!ref || seen.has(ref)) continue;
+      seen.add(ref);
+      out.push(ref);
+    }
+    return out.length > MAX_DELETED_REFS ? out.slice(out.length - MAX_DELETED_REFS) : out;
+  }
+
   function normalizePreCheckinRecord(refKey, raw = {}) {
     const ref = String(raw?.bookingRef || refKey || '').trim().toUpperCase();
     if (!ref || !raw || typeof raw !== 'object') return null;
@@ -379,6 +412,13 @@
       });
     }
 
+    const deletedRefs = normalizeDeletedRefs([
+      ...(Array.isArray(remoteVault?.deletedRefs) ? remoteVault.deletedRefs : []),
+      ...(Array.isArray(options.localDeletedRefs) ? options.localDeletedRefs : []),
+      ...(Array.isArray(options.deletedRefsOverride) ? options.deletedRefsOverride : []),
+    ]);
+    const deletedSet = new Set(deletedRefs);
+
     const byRef = new Map();
     const allPasses = [
       ...(Array.isArray(remoteVault?.passes) ? remoteVault.passes : []),
@@ -389,7 +429,7 @@
 
     for (const raw of allPasses) {
       const rec = normalizePassRecord(raw, guestEmail);
-      if (!rec) continue;
+      if (!rec || deletedSet.has(rec.bookingRef)) continue;
       const existing = byRef.get(rec.bookingRef);
       if (!existing) {
         byRef.set(rec.bookingRef, rec);
@@ -419,12 +459,13 @@
     const mergedActivity = normalizeActivityList([...(remoteVault?.activity || []), ...localActivity]);
 
     const nowIso = new Date().toISOString();
-    const mutated = Boolean(override || options.companionsOverride !== undefined || options.savedBranchesOverride !== undefined || options.touchUpdatedAt);
+    const mutated = Boolean(override || options.companionsOverride !== undefined || options.savedBranchesOverride !== undefined || options.deletedRefsOverride !== undefined || options.touchUpdatedAt);
     return {
       version: 3,
       updatedAt: mutated ? nowIso : (remoteVault?.updatedAt || localProfile?.updatedAt || nowIso),
       profile: mergedProfile,
       passes: mergedPasses,
+      deletedRefs,
       companions: mergedCompanions,
       savedBranches: mergedBranches,
       checkins: mergedCheckins,
@@ -497,6 +538,7 @@
         passes: Array.isArray(vaultData?.passes)
           ? vaultData.passes.map(p => normalizePassRecord(p)).filter(Boolean).slice(0, MAX_HISTORY_PASSES)
           : [],
+        deletedRefs: normalizeDeletedRefs(vaultData?.deletedRefs || []),
         companions: normalizeCompanions(vaultData?.companions || []),
         savedBranches: normalizeSavedBranches(vaultData?.savedBranches || []),
         checkins: vaultData?.checkins && typeof vaultData.checkins === 'object' ? vaultData.checkins : {},
@@ -562,6 +604,7 @@
     return JSON.stringify({
       profile: normalizeProfile(v.profile || {}),
       passes: Array.isArray(v.passes) ? v.passes.map(p => normalizePassRecord(p)).filter(Boolean) : [],
+      deletedRefs: normalizeDeletedRefs(v.deletedRefs || []),
       companions: normalizeCompanions(v.companions || []),
       savedBranches: normalizeSavedBranches(v.savedBranches || []),
       checkins: mergePreCheckins(v.checkins || {}, {}),
@@ -594,12 +637,14 @@
     profileOverride = null,
     companionsOverride = undefined,
     savedBranchesOverride = undefined,
+    deletedRefsOverride = undefined,
     serverBookings = [],
     relayHistory = [],
     forcePush = false,
     fetchImpl = fetch,
   } = {}) {
-    const token = String(accessToken || getAccessToken()).trim();
+    const guestEmail = String(guest?.email || '').trim().toLowerCase();
+    const token = String(accessToken || getAccessToken(guestEmail)).trim();
     if (!token) {
       setSyncMeta({ status: 'token_expired' });
       return { ok: false, status: 'token_expired', reason: 'token_expired' };
@@ -612,7 +657,6 @@
     }
 
     const passApi = globalScope.IlongostanPass;
-    const guestEmail = String(guest?.email || '').trim().toLowerCase();
     const localProfile = passApi?.getGuestPrefill?.() || null;
     const accountPasses = guestEmail && passApi?.getAccountHistory ? passApi.getAccountHistory(guestEmail) : [];
     const devicePassesRaw = passApi?.getDevicePasses?.() || [];
@@ -623,6 +667,7 @@
         })
       : devicePassesRaw;
     const localPasses = [...accountPasses, ...scopedDevicePasses];
+    const localDeletedRefs = passApi?.getDeletedHistoryRefs?.(guestEmail) || [];
     const localCompanions = passApi?.getCompanions?.() || [];
     const localSavedBranches = passApi?.getSavedBranches?.() || [];
     const localCheckins = passApi?.getPreCheckinMap?.() || {};
@@ -633,6 +678,8 @@
       profileOverride,
       companionsOverride,
       savedBranchesOverride,
+      deletedRefsOverride,
+      localDeletedRefs,
       serverBookings,
       relayHistory,
       localCompanions,
@@ -641,6 +688,11 @@
       localActivity,
     });
 
+    const deletedSet = new Set(merged.deletedRefs);
+    if (merged.deletedRefs.length && passApi?.addDeletedHistoryRefs) {
+      passApi.addDeletedHistoryRefs(guestEmail, merged.deletedRefs);
+    }
+
     if (passApi?.saveGuestPrefill) {
       passApi.saveGuestPrefill({
         ...merged.profile,
@@ -648,16 +700,17 @@
         updatedAt: merged.updatedAt,
       });
     }
-    if (guestEmail && passApi?.replaceAccountHistory && merged.passes.length) {
+    if (guestEmail && passApi?.replaceAccountHistory) {
       passApi.replaceAccountHistory(guestEmail, merged.passes);
     }
-    if (passApi?.replaceDevicePasses && merged.passes.length) {
+    if (passApi?.replaceDevicePasses && (merged.passes.length || scopedDevicePasses.length || deletedSet.size)) {
       // Keep device passes capped & up-to-date while preserving any passes from other local bookings
       const mergedByRef = new Map(merged.passes.map(p => [p.bookingRef, p]));
       const keptForeign = devicePassesRaw.filter(p => {
         const ref = String(p?.bookingRef || '').toUpperCase();
+        if (!ref || deletedSet.has(ref) || mergedByRef.has(ref)) return false;
         const owner = String(p?.ownerEmail || p?.guestEmail || '').trim().toLowerCase();
-        return ref && !mergedByRef.has(ref) && (!guestEmail || !owner || owner !== guestEmail);
+        return !guestEmail || !owner || owner !== guestEmail;
       });
       passApi.replaceDevicePasses([...merged.passes, ...keptForeign]);
     }
@@ -679,6 +732,7 @@
       profileOverride ||
       companionsOverride !== undefined ||
       savedBranchesOverride !== undefined ||
+      deletedRefsOverride !== undefined ||
       !loadRes.exists ||
       vaultContentSignature(loadRes.vault) !== vaultContentSignature(merged)
     );
@@ -698,7 +752,7 @@
     const mergedRefs = new Set(merged.passes.map(p => p.bookingRef));
     const acknowledgedRelayRefs = (Array.isArray(relayHistory) ? relayHistory : [])
       .map(r => String(r?.bookingRef || '').trim().toUpperCase())
-      .filter(ref => ref && mergedRefs.has(ref));
+      .filter(ref => ref && (mergedRefs.has(ref) || deletedSet.has(ref)));
 
     setSyncMeta({
       fileId,
@@ -717,12 +771,13 @@
   }
 
   async function syncLatestLocalChangesInBackground(guest = null, extras = {}) {
-    const token = getAccessToken();
+    const token = getAccessToken(guest?.email || '');
     if (!token) return { ok: false, skipped: true };
     try {
       return await syncWithGoogleAccount({
         accessToken: token,
         guest,
+        deletedRefsOverride: extras?.deletedRefsOverride,
         serverBookings: extras?.serverBookings || [],
         relayHistory: extras?.relayHistory || [],
         forcePush: true,
@@ -741,12 +796,14 @@
       const owner = String(p?.ownerEmail || p?.guestEmail || '').trim().toLowerCase();
       return Boolean(owner && owner === guestEmail);
     });
+    const localDeletedRefs = passApi?.getDeletedHistoryRefs?.(guestEmail) || [];
     return mergeVaultData(
       null,
       passApi?.getGuestPrefill?.() || null,
       [...acctPasses, ...devPasses],
       {
         guest,
+        localDeletedRefs,
         localCompanions: passApi?.getCompanions?.() || [],
         localSavedBranches: passApi?.getSavedBranches?.() || [],
         localCheckins: passApi?.getPreCheckinMap?.() || {},
@@ -759,6 +816,7 @@
     SCOPE,
     VAULT_FILENAME,
     MAX_HISTORY_PASSES,
+    MAX_DELETED_REFS,
     saveAccessToken,
     getAccessToken,
     clearAccessToken,
@@ -767,6 +825,7 @@
     normalizePassRecord,
     normalizeCompanions,
     normalizeSavedBranches,
+    normalizeDeletedRefs,
     normalizePreCheckinRecord,
     mergeVaultData,
     loadVault,
