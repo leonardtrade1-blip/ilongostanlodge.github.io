@@ -473,6 +473,16 @@ export async function reconcileSnapshotToD1(db, snapshot, statusLabel = 'synced'
           )
         );
       } else if (pmsStatus === 'checked_out') {
+        if (prev && prev.status !== 'checked_out' && prev.status !== 'cancelled') {
+          transitions.push({
+            bookingRef,
+            hotelId,
+            kind: 'checked_out',
+            checkedInAt: eventIso(statusEntry.checkedInAt) || '',
+            checkedOutAt: checkedOutAtIso,
+            stayId: String(statusEntry.stayId || '').trim(),
+          });
+        }
         statements.push(
           db.prepare(
             `UPDATE bookings
@@ -490,6 +500,15 @@ export async function reconcileSnapshotToD1(db, snapshot, statusLabel = 'synced'
           )
         );
       } else if (pmsStatus === 'checked_in') {
+        if (prev && prev.status !== 'checked_in' && prev.status !== 'checked_out' && prev.status !== 'cancelled') {
+          transitions.push({
+            bookingRef,
+            hotelId,
+            kind: 'checked_in',
+            checkedInAt: checkedInAtIso,
+            stayId: String(statusEntry.stayId || '').trim(),
+          });
+        }
         statements.push(
           db.prepare(
             `UPDATE bookings
