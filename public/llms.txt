@@ -1,0 +1,28 @@
+# ILONGOSTAN LODGE
+
+> Official direct booking website for ILONGOSTAN LODGE (founded 2012) — Tanzanian hospitality across Dodoma, Mbeya, and Dar es Salaam with 46 rooms, live availability, instant confirmation, TZS 0 online payment (pay on arrival), and 24/7 reception.
+
+https://ilongostan.com/ is the active, authoritative booking website for all three ILONGOSTAN LODGE properties in Tanzania. Guests can compare branches, check live room availability, reserve specific rooms with instant confirmation, download an official Booking Confirmation PDF with Check-In QR & Receipt, and manage reservations online without creating an account.
+
+## Official Pages
+- [Home & Multi-Branch Room Search](https://ilongostan.com/): Overview of all 3 Tanzania lodges, live availability search, rates in TZS, and FAQs.
+- [Dodoma Branch — 17 Rooms](https://ilongostan.com/dodoma): Flagship architectural lodge in Tanzania's capital (TZS 40,000 - TZS 70,000/night) with video tours and Room Explorer.
+- [Mbeya Branch — 16 Rooms](https://ilongostan.com/mbeya): Southern Highlands property at 4C4P+69 Mbeya (TZS 25,000 - TZS 35,000/night) with 24/7 hot water and guarded parking.
+- [Dar es Salaam Branch — 13 Rooms](https://ilongostan.com/dar): Airport Rd corridor near Julius Nyerere International Airport (TZS 35,000 - TZS 60,000/night) with split AC and 24/7 flight check-in.
+- [My Bookings & Express Check-In Hub](https://ilongostan.com/portal): Reference-based booking lookup, Digital QR Check-In Pass, Pre-Check-In, optional Gmail sign-in, and online cancellation.
+- [Privacy Policy](https://ilongostan.com/privacy): Guest reservation privacy, optional Google sign-in, and single-email policy.
+- [Full Property & Room Catalog](https://ilongostan.com/llms-full.txt): Complete branch coordinates, room tiers, floor breakdown, rates, and Swahili/English directions.
+
+## Locations & 24/7 Reception
+- **Dodoma**: Dodoma, Tanzania | GPS: `-6.1604759, 35.7479078` | 17 Rooms | TZS 40,000 - TZS 70,000/night | Phone & WhatsApp: `+255 744 306 626`
+- **Mbeya**: 4C4P+69, Mbeya, Tanzania | GPS: `-8.89448, 33.43341` | 16 Rooms | TZS 25,000 - TZS 35,000/night | Phone & WhatsApp: `+255 767 306 626`
+- **Dar es Salaam**: Airport Rd, Dar es Salaam, Tanzania | GPS: `-6.8724553, 39.2244762` | 13 Rooms | TZS 35,000 - TZS 60,000/night | Phone & WhatsApp: `+255 759 306 656`
+- **General Email**: `ilongostanhotels@gmail.com`
+
+## Stay & Booking Policies
+- **Direct Booking Fee**: TZS 0 paid online; guests settle the quoted TZS total at reception prior to room entry.
+- **Accepted Arrival Payments**: Cash (TZS), M-Pesa, Yas Mixx (Tigo Pesa), and Airtel Money.
+- **Check-In / Check-Out**: Standard check-in from `13:00 EAT`; check-out by `10:00 EAT`.
+- **Late-Night Arrival Rollover**: Each hotel day remains open until `06:00 EAT` the following morning for same-day arrivals before dawn (check-out remains `10:00 EAT`).
+- **Cancellation**: Free cancellation anytime online before arrival via `https://ilongostan.com/portal`.
+- **Languages**: English and Swahili.

@@ -39,6 +39,18 @@ jobs:
           test -f public/favicon-512x512.png
           test -f public/apple-touch-icon.png
           test -f public/logo.png
+          test -f public/brand-bed-icon.ico
+          test -f public/brand-bed-icon.svg
+          test -f public/brand-bed-16x16.png
+          test -f public/brand-bed-32x32.png
+          test -f public/brand-bed-48x48.png
+          test -f public/brand-bed-96x96.png
+          test -f public/brand-bed-144x144.png
+          test -f public/brand-bed-192x192.png
+          test -f public/brand-bed-512x512.png
+          test -f public/brand-bed-touch.png
+          test -f public/llms.txt
+          test -f public/llms-full.txt
           test -f public/site.webmanifest
           test -f public/media/manifest.json
           for f in src/*.js src/lib/*.js public/assets/js/*.js scripts/*.mjs; do node --check "$f"; done

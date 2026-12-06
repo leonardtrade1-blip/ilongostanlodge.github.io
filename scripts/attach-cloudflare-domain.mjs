@@ -87,6 +87,8 @@ const PUBLIC_ORIGIN_FILES = [
   'public/privacy.html',
   'public/sitemap.xml',
   'public/robots.txt',
+  'public/llms.txt',
+  'public/llms-full.txt',
 ];
 
 function escapeRegExp(val) {

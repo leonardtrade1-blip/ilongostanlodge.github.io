@@ -467,6 +467,21 @@ export function generateBookingConfirmationPdf(bookingInput, hotel = null, extra
     );
   };
 
+  const drawBedEmblem = (crestX, crestTop, crestSize, rgb) => {
+    const bw = 24.0;
+    const bh = 14.6;
+    const bx = crestX + (crestSize - bw) / 2;
+    const by = crestTop + (crestSize - bh) / 2;
+    // Left headboard extending smoothly into left foot
+    roundRectFill(bx, by, 3.6, bh, 1.3, rgb);
+    // Horizontal bed rail and right foot
+    roundRectFill(bx + 2.5, by + 8.5, bw - 2.5, 3.3, 1.0, rgb);
+    roundRectFill(bx + bw - 4.4, by + 9.4, 4.4, 5.2, 1.2, rgb);
+    // Guest head & rounded duvet matching the official bed logo silhouette
+    circleFill(bx + 6.9, by + 5.1, 2.25, rgb);
+    roundRectFill(bx + 9.9, by + 3.6, bw - 9.9, 4.1, 1.8, rgb);
+  };
+
   const drawText = (text, x, baselineTop, fontKey, size, rgb) => {
     const safe = pdfEscape(text);
     if (!safe) return;
@@ -522,7 +537,7 @@ export function generateBookingConfirmationPdf(bookingInput, hotel = null, extra
   roundRectFill(crestX + 1.5, crestTop + 1.5, crestSize, crestSize, 9, SHADOW_TINT);
   roundRectFillStroke(crestX, crestTop, crestSize, crestSize, 9, CHAMPAGNE, GOLD, 1.3);
   roundRectFillStroke(crestX + 3.5, crestTop + 3.5, crestSize - 7, crestSize - 7, 6, GOLD_SOFT_BG, GOLD_BORDER, 0.65);
-  drawTextCenter('IL', crestX + crestSize / 2, crestTop + 28, 'F4', 18, NAVY);
+  drawBedEmblem(crestX, crestTop, crestSize, NAVY);
 
   const brandX = crestX + crestSize + 13;
   drawText('ILONGOSTAN LODGE', brandX, 36, 'F4', 19.5, NAVY);

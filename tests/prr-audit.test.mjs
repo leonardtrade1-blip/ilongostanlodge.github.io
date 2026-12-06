@@ -768,7 +768,7 @@ test('PRR Gate 7: Chaos drills — PMS 503 preserves read availability, SQLITE_B
   assert.equal(retriedRes.status, 200);
 });
 
-test('SEO Launch Gate: Favicons, Web Manifest, Schema.org JSON-LD, IndexNow key & Image Sitemap hold', async t => {
+test('SEO Launch Gate: Favicons, Web Manifest, Schema.org JSON-LD, llms.txt, 301 Canonicals & Image Sitemap hold', async t => {
   const { worker, env, ctx } = makeEnv(t);
   const pngAssets = [
     'public/favicon-16x16.png',
@@ -779,14 +779,26 @@ test('SEO Launch Gate: Favicons, Web Manifest, Schema.org JSON-LD, IndexNow key 
     'public/favicon-192x192.png',
     'public/favicon-512x512.png',
     'public/apple-touch-icon.png',
+    'public/brand-bed-16x16.png',
+    'public/brand-bed-32x32.png',
+    'public/brand-bed-48x48.png',
+    'public/brand-bed-96x96.png',
+    'public/brand-bed-144x144.png',
+    'public/brand-bed-192x192.png',
+    'public/brand-bed-512x512.png',
+    'public/brand-bed-touch.png',
     'public/logo.png',
   ];
   const requiredFiles = [
     'public/favicon.ico',
     'public/favicon.svg',
+    'public/brand-bed-icon.ico',
+    'public/brand-bed-icon.svg',
     ...pngAssets,
     'public/site.webmanifest',
     'public/c94b146f417b3a9d7533a93d31ec346c.txt',
+    'public/llms.txt',
+    'public/llms-full.txt',
   ];
   for (const rel of requiredFiles) {
     const abs = path.join(ROOT, rel);
@@ -798,12 +810,16 @@ test('SEO Launch Gate: Favicons, Web Manifest, Schema.org JSON-LD, IndexNow key 
     const hdr = fs.readFileSync(path.join(ROOT, rel)).subarray(0, 4);
     assert.deepEqual([...hdr], [0x89, 0x50, 0x4e, 0x47], `${rel} is not a valid PNG`);
   }
-  const icoHdr = fs.readFileSync(path.join(ROOT, 'public/favicon.ico')).subarray(0, 4);
-  assert.deepEqual([...icoHdr], [0x00, 0x00, 0x01, 0x00], 'public/favicon.ico is not a valid ICO');
+  for (const icoRel of ['public/favicon.ico', 'public/brand-bed-icon.ico']) {
+    const icoHdr = fs.readFileSync(path.join(ROOT, icoRel)).subarray(0, 4);
+    assert.deepEqual([...icoHdr], [0x00, 0x00, 0x01, 0x00], `${icoRel} is not a valid ICO`);
+  }
 
-  const faviconSvg = fs.readFileSync(path.join(ROOT, 'public/favicon.svg'), 'utf8');
-  assert.equal(faviconSvg.includes('>IL<'), false, 'public/favicon.svg still contains placeholder IL text');
-  assert.match(faviconSvg, /xlink:href="data:image\/png;base64,/, 'public/favicon.svg missing xlink:href compatibility');
+  for (const svgRel of ['public/favicon.svg', 'public/brand-bed-icon.svg']) {
+    const faviconSvg = fs.readFileSync(path.join(ROOT, svgRel), 'utf8');
+    assert.equal(faviconSvg.includes('>IL<'), false, `${svgRel} still contains placeholder IL text`);
+    assert.match(faviconSvg, /xlink:href="data:image\/png;base64,/, `${svgRel} missing xlink:href compatibility`);
+  }
 
   const indexHtml = fs.readFileSync(path.join(ROOT, 'public/index.html'), 'utf8');
   assert.match(indexHtml, /<title>ILONGOSTAN LODGE<\/title>/);
@@ -814,40 +830,110 @@ test('SEO Launch Gate: Favicons, Web Manifest, Schema.org JSON-LD, IndexNow key 
   const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'public/site.webmanifest'), 'utf8'));
   assert.equal(manifest.name, 'ILONGOSTAN LODGE');
   assert.ok(Array.isArray(manifest.icons) && manifest.icons.length >= 2);
-  assert.ok(manifest.icons.some(i => String(i.src || '').includes('?v=2')), 'site.webmanifest missing cache-busted ?v=2 icon paths');
+  assert.ok(manifest.icons.some(i => String(i.src || '').includes('/brand-bed-')), 'site.webmanifest missing /brand-bed- icon paths');
 
   const keyFileText = fs.readFileSync(path.join(ROOT, 'public/c94b146f417b3a9d7533a93d31ec346c.txt'), 'utf8').trim();
   assert.equal(keyFileText, 'c94b146f417b3a9d7533a93d31ec346c');
 
   for (const page of ['index.html', 'dodoma.html', 'mbeya.html', 'dar.html', 'portal.html', 'privacy.html', '404.html']) {
     const html = fs.readFileSync(path.join(ROOT, 'public', page), 'utf8');
-    assert.match(html, /rel="shortcut icon" href="\/favicon\.ico\?v=2"/, `${page} missing shortcut icon link`);
-    assert.match(html, /href="\/favicon\.ico\?v=2"/, `${page} missing favicon.ico?v=2 link`);
-    assert.match(html, /href="\/favicon-16x16\.png\?v=2"/, `${page} missing favicon-16x16.png?v=2 link`);
-    assert.match(html, /href="\/favicon-32x32\.png\?v=2"/, `${page} missing favicon-32x32.png?v=2 link`);
-    assert.match(html, /href="\/favicon-48x48\.png\?v=2"/, `${page} missing favicon-48x48.png?v=2 link`);
-    assert.match(html, /href="\/favicon-96x96\.png\?v=2"/, `${page} missing favicon-96x96.png?v=2 link`);
-    assert.match(html, /href="\/favicon-144x144\.png\?v=2"/, `${page} missing favicon-144x144.png?v=2 link`);
-    assert.match(html, /href="\/favicon-192x192\.png\?v=2"/, `${page} missing favicon-192x192.png?v=2 link`);
-    assert.match(html, /href="\/apple-touch-icon\.png\?v=2"/, `${page} missing apple-touch-icon.png?v=2 link`);
-    assert.match(html, /href="\/favicon\.svg\?v=2"/, `${page} missing favicon.svg?v=2 link`);
-    assert.match(html, /href="\/site\.webmanifest\?v=2"/, `${page} missing site.webmanifest?v=2 link`);
-    assert.match(html, /<div class="nav-logo-icon"><img src="\/favicon-96x96\.png\?v=2"/, `${page} missing bed logo img inside .nav-logo-icon`);
+    assert.match(html, /rel="shortcut icon" href="\/brand-bed-icon\.ico"/, `${page} missing shortcut icon link`);
+    assert.match(html, /href="\/brand-bed-icon\.ico"/, `${page} missing brand-bed-icon.ico link`);
+    assert.match(html, /href="\/brand-bed-16x16\.png"/, `${page} missing brand-bed-16x16.png link`);
+    assert.match(html, /href="\/brand-bed-32x32\.png"/, `${page} missing brand-bed-32x32.png link`);
+    assert.match(html, /href="\/brand-bed-48x48\.png"/, `${page} missing brand-bed-48x48.png link`);
+    assert.match(html, /href="\/brand-bed-96x96\.png"/, `${page} missing brand-bed-96x96.png link`);
+    assert.match(html, /href="\/brand-bed-144x144\.png"/, `${page} missing brand-bed-144x144.png link`);
+    assert.match(html, /href="\/brand-bed-192x192\.png"/, `${page} missing brand-bed-192x192.png link`);
+    assert.match(html, /href="\/brand-bed-touch\.png"/, `${page} missing brand-bed-touch.png link`);
+    assert.match(html, /href="\/brand-bed-icon\.svg"/, `${page} missing brand-bed-icon.svg link`);
+    assert.match(html, /href="\/site\.webmanifest\?v=3"/, `${page} missing site.webmanifest?v=3 link`);
+    assert.match(html, /<div class="nav-logo-icon"><img src="\/brand-bed-96x96\.png"/, `${page} missing bed logo img inside .nav-logo-icon`);
     const matches = [...html.matchAll(/<script\s+type="application\/ld\+json">([\s\S]*?)<\/script>/gi)];
     for (const m of matches) {
       assert.doesNotThrow(() => JSON.parse(m[1]), `Invalid JSON-LD block in ${page}`);
     }
   }
 
-  for (const legacyPage of ['index.html', 'dodoma.html']) {
-    const legacyHtml = fs.readFileSync(path.join(ROOT, legacyPage), 'utf8');
-    assert.equal(legacyHtml.includes('<div class="nav-logo-icon">IL</div>'), false, `Root ${legacyPage} still contains IL text badge`);
-    assert.match(legacyHtml, /<div class="nav-logo-icon"><img src="\/favicon-96x96\.png\?v=2"/, `Root ${legacyPage} missing bed logo img`);
+  const darHtml = fs.readFileSync(path.join(ROOT, 'public/dar.html'), 'utf8');
+  assert.equal(darHtml.includes('Dd 66'), false, 'public/dar.html still contains Dd 66 typo');
+  assert.equal(darHtml.includes('Dg 66'), true, 'public/dar.html missing Dg 66 room name');
+
+  // Legacy GitHub Pages static root files removed cleanly (keeping TOUR/ and rooms explore/ for media pipeline)
+  for (const removedRoot of ['index.html', 'dodoma.html', 'style.css', 'dodoma.css', 'script.js', 'robots.txt', 'sitemap.xml']) {
+    assert.equal(fs.existsSync(path.join(ROOT, removedRoot)), false, `Legacy GitHub Pages file still exists at root: ${removedRoot}`);
   }
 
-  const smRes = await worker.fetch(new Request('https://ilongostan.com/sitemap.xml'), { ...env, CANONICAL_DOMAIN: 'ilongostan.com' }, ctx);
+  const canonEnv = { ...env, CANONICAL_DOMAIN: 'ilongostan.com' };
+  const llmsRes = await worker.fetch(new Request('https://ilongostan.com/llms.txt'), canonEnv, ctx);
+  assert.equal(llmsRes.status, 200);
+  assert.match(llmsRes.headers.get('content-type') || '', /text\/markdown;\s*charset=utf-8/i);
+  const llmsText = await llmsRes.text();
+  assert.match(llmsText, /https:\/\/ilongostan\.com\//);
+  assert.match(llmsText, /Dodoma[\s\S]*Mbeya[\s\S]*Dar es Salaam/);
+
+  const llmsFullRes = await worker.fetch(new Request('https://ilongostan.com/llms-full.txt'), canonEnv, ctx);
+  assert.equal(llmsFullRes.status, 200);
+  assert.match(llmsFullRes.headers.get('content-type') || '', /text\/markdown;\s*charset=utf-8/i);
+  const llmsFullText = await llmsFullRes.text();
+  assert.match(llmsFullText, /Royal King Suite/);
+  assert.match(llmsFullText, /Highland Standard Room/);
+  assert.match(llmsFullText, /Dar Deluxe Suite/);
+
+  const robotsRes = await worker.fetch(new Request('https://ilongostan.com/robots.txt'), canonEnv, ctx);
+  assert.equal(robotsRes.status, 200);
+  const robotsText = await robotsRes.text();
+  for (const bot of ['OAI-SearchBot', 'GPTBot', 'PerplexityBot', 'Google-Extended', 'ClaudeBot']) {
+    assert.match(robotsText, new RegExp(`User-agent:\\s*${bot}`));
+  }
+  assert.match(robotsText, /Sitemap:\s*https:\/\/ilongostan\.com\/sitemap\.xml/);
+
+  const smRes = await worker.fetch(new Request('https://ilongostan.com/sitemap.xml'), canonEnv, ctx);
   assert.equal(smRes.status, 200);
   const smXml = await smRes.text();
   assert.match(smXml, /<lastmod>\d{4}-\d{2}-\d{2}<\/lastmod>/);
   assert.match(smXml, /<image:image><image:loc>https:\/\/ilongostan\.com\/media\/tour\//);
+  assert.match(smXml, /Royal King Suite/);
+  assert.match(smXml, /Mbeya Executive Suite/);
+  assert.match(smXml, /Dar 1st Floor Deluxe Suite/);
+
+  // 301 canonical redirects for .html, trailing-slash, and legacy aliases (zero 307s)
+  const expectedRedirects = [
+    ['/index.html', '/'],
+    ['/dodoma/', '/dodoma'],
+    ['/dodoma.html', '/dodoma'],
+    ['/mbeya/', '/mbeya'],
+    ['/mbeya.html', '/mbeya'],
+    ['/dar/', '/dar'],
+    ['/dar.html', '/dar'],
+    ['/dar-es-salaam', '/dar'],
+    ['/portal/', '/portal'],
+    ['/portal.html', '/portal'],
+    ['/my-bookings', '/portal'],
+    ['/privacy/', '/privacy'],
+    ['/privacy.html', '/privacy'],
+  ];
+  for (const [srcPath, destPath] of expectedRedirects) {
+    const res = await worker.fetch(new Request(`https://ilongostan.com${srcPath}?utm=seo`), canonEnv, ctx);
+    assert.equal(res.status, 301, `${srcPath} expected 301, got ${res.status}`);
+    assert.equal(res.headers.get('location'), `https://ilongostan.com${destPath}?utm=seo`);
+  }
+
+  // HTML UTF-8 normalization & API X-Robots-Tag
+  const healthRes = await worker.fetch(new Request('https://ilongostan.com/api/health'), canonEnv, ctx);
+  assert.equal(healthRes.headers.get('x-robots-tag'), 'noindex, nofollow');
+
+  const noCharsetEnv = {
+    ...canonEnv,
+    ASSETS: {
+      async fetch() {
+        return new Response('<!DOCTYPE html><html><body>OK</body></html>', {
+          status: 200,
+          headers: { 'Content-Type': 'text/html' },
+        });
+      },
+    },
+  };
+  const pageRes = await worker.fetch(new Request('https://ilongostan.com/dodoma'), noCharsetEnv, ctx);
+  assert.equal(pageRes.headers.get('content-type'), 'text/html; charset=utf-8');
 });

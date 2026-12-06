@@ -1661,6 +1661,7 @@ test('All-in-One Vector PDF generator produces bright luxury layout, valid dynam
   assert.match(rawPdf, /Free anytime before arrival/);
   assert.match(rawPdf, /24\/7 RECEPTION:/);
   assert.equal(rawPdf.includes('0.0431 0.0510 0.0941 rg'), false); // No heavy dark obsidian banner slab
+  assert.equal(rawPdf.includes('(IL) Tj'), false); // Bed emblem crest replaced 'IL' monogram
 
   // Conditional omission when specialRequests is empty / whitespace
   const noReqPdf = generateBookingConfirmationPdf({ ...sampleBooking, specialRequests: '   ' }, null, {

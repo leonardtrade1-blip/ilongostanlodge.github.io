@@ -11,7 +11,7 @@
 
 ## Live Platform URL
 
-- **Production Worker**: [ilongostan-lodge-web.ilongostanlodge.workers.dev](https://ilongostan-lodge-web.ilongostanlodge.workers.dev)
+- **Official Website**: [ilongostan.com](https://ilongostan.com) (`www.ilongostan.com` and `.workers.dev` `301` redirect to `https://ilongostan.com`)
 
 ## Architecture Highlights
 

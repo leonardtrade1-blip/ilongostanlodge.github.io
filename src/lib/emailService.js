@@ -542,9 +542,18 @@ export function buildGuestBookingEmailHtml(booking, hotel = null, publicOrigin =
         <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:600px;width:100%;margin:0 auto;background:#ffffff;border-radius:14px;overflow:hidden;border:1px solid #e5e7eb;">
           <tr>
             <td class="ilo-email-pad" style="background:#0b0d18;padding:22px 24px;border-bottom:4px solid #d4a853;text-align:left;">
-              <div style="font-size:11px;letter-spacing:2px;color:#d4a853;font-weight:700;text-transform:uppercase;">Ilongostan Lodge &bull; Tanzania</div>
-              <h1 style="margin:6px 0 4px;font-size:21px;line-height:1.25;color:#ffffff;font-weight:700;">${isCancelled ? 'Reservation Cancellation Notice' : 'Your Stay &amp; Check-In PDF Are Ready'}</h1>
-              <div style="font-size:13px;line-height:1.4;color:#cbd5e1;">${htmlEsc(b.hotelName)} &bull; Ref <strong style="color:#d4a853;white-space:nowrap;">${htmlEsc(b.bookingRef)}</strong></div>
+              <table role="presentation" width="100%" cellspacing="0" cellpadding="0">
+                <tr>
+                  <td width="44" valign="middle" style="padding-right:12px;">
+                    <img src="${htmlEsc(origin)}/brand-bed-96x96.png" width="36" height="36" alt="ILONGOSTAN LODGE" style="display:block;width:36px;height:36px;border-radius:8px;border:1px solid #d4a853;">
+                  </td>
+                  <td valign="middle">
+                    <div style="font-size:11px;letter-spacing:2px;color:#d4a853;font-weight:700;text-transform:uppercase;">Ilongostan Lodge &bull; Tanzania</div>
+                    <h1 style="margin:4px 0 3px;font-size:21px;line-height:1.25;color:#ffffff;font-weight:700;">${isCancelled ? 'Reservation Cancellation Notice' : 'Your Stay &amp; Check-In PDF Are Ready'}</h1>
+                    <div style="font-size:13px;line-height:1.4;color:#cbd5e1;">${htmlEsc(b.hotelName)} &bull; Ref <strong style="color:#d4a853;white-space:nowrap;">${htmlEsc(b.bookingRef)}</strong></div>
+                  </td>
+                </tr>
+              </table>
             </td>
           </tr>
           <tr>
@@ -1117,9 +1126,18 @@ export async function sendGuestStatusEmail(
     <tr><td align="center">
       <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:580px;background:#ffffff;border-radius:14px;overflow:hidden;border:1px solid #e5e7eb;">
         <tr><td style="background:#0b0d18;padding:22px 24px;border-bottom:4px solid #d4a853;">
-          <div style="font-size:11px;letter-spacing:2px;color:#d4a853;font-weight:700;text-transform:uppercase;">Ilongostan Lodge &bull; Tanzania</div>
-          <h1 style="margin:6px 0 4px;font-size:20px;color:#ffffff;font-weight:700;">${htmlEsc(heading)}</h1>
-          <div style="font-size:13px;color:#cbd5e1;">${htmlEsc(b.hotelName)} &bull; Ref <strong style="color:#d4a853;">${htmlEsc(b.bookingRef)}</strong></div>
+          <table role="presentation" width="100%" cellspacing="0" cellpadding="0">
+            <tr>
+              <td width="44" valign="middle" style="padding-right:12px;">
+                <img src="${htmlEsc(origin)}/brand-bed-96x96.png" width="36" height="36" alt="ILONGOSTAN LODGE" style="display:block;width:36px;height:36px;border-radius:8px;border:1px solid #d4a853;">
+              </td>
+              <td valign="middle">
+                <div style="font-size:11px;letter-spacing:2px;color:#d4a853;font-weight:700;text-transform:uppercase;">Ilongostan Lodge &bull; Tanzania</div>
+                <h1 style="margin:4px 0 3px;font-size:20px;color:#ffffff;font-weight:700;">${htmlEsc(heading)}</h1>
+                <div style="font-size:13px;color:#cbd5e1;">${htmlEsc(b.hotelName)} &bull; Ref <strong style="color:#d4a853;">${htmlEsc(b.bookingRef)}</strong></div>
+              </td>
+            </tr>
+          </table>
         </td></tr>
         <tr><td style="padding:22px 24px;font-size:14px;line-height:1.6;color:#334155;">
           <p style="margin:0 0 12px;">Dear <strong>${htmlEsc(b.guestName)}</strong>,</p>

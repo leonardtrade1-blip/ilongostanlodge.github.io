@@ -38,6 +38,7 @@ import {
 import { generateBookingConfirmationPdf, buildBookingPdfFilename } from './lib/bookingPdf.js';
 import { checkRateLimit } from './lib/rateLimit.js';
 import { computeBookingLifecycle } from './lib/bookingLifecycle.js';
+import { buildLlmsTxt, buildLlmsFullTxt } from './lib/llmsContent.js';
 
 const HISTORY_RELAY_TTL_MS = 60 * 86400_000;
 const CHECKOUT_PRUNE_GRACE_MS = 2 * 3600_000;
@@ -135,6 +136,10 @@ function withSecurityHeaders(response, { isHtml = false, isHttps = true } = {}) 
     headers.set('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
   }
   if (isHtml) {
+    const ct = headers.get('Content-Type') || '';
+    if (!ct || (ct.toLowerCase().startsWith('text/html') && !ct.toLowerCase().includes('charset'))) {
+      headers.set('Content-Type', 'text/html; charset=utf-8');
+    }
     headers.set('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
     headers.set('Content-Security-Policy', HTML_CSP_POLICY);
   }
@@ -153,6 +158,7 @@ function jsonRes(data, status = 200, extraHeaders = {}) {
       'Content-Type': 'application/json; charset=utf-8',
       'Cache-Control': 'no-store',
       'X-Content-Type-Options': 'nosniff',
+      'X-Robots-Tag': 'noindex, nofollow',
       'Referrer-Policy': 'strict-origin-when-cross-origin',
       'X-Frame-Options': 'DENY',
       'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
@@ -814,11 +820,74 @@ export function createWebsiteWorker({ rawFetch = fetch, nowFn = () => Date.now()
 
       if (path === '/robots.txt' && (method === 'GET' || method === 'HEAD')) {
         const origin = getSafePublicOrigin(url, env);
-        const body = `User-agent: *\nAllow: /\nDisallow: /api/\nDisallow: /webhooks/\nSitemap: ${origin}/sitemap.xml\n`;
-        return withSecurityHeaders(new Response(body, {
+        const body = [
+          'User-agent: Googlebot',
+          'Allow: /',
+          'Disallow: /api/',
+          'Disallow: /webhooks/',
+          '',
+          'User-agent: Googlebot-Image',
+          'Allow: /',
+          '',
+          'User-agent: Google-Extended',
+          'Allow: /',
+          '',
+          'User-agent: Bingbot',
+          'Allow: /',
+          'Disallow: /api/',
+          'Disallow: /webhooks/',
+          '',
+          'User-agent: OAI-SearchBot',
+          'Allow: /',
+          'Disallow: /api/',
+          'Disallow: /webhooks/',
+          '',
+          'User-agent: GPTBot',
+          'Allow: /',
+          'Disallow: /api/',
+          'Disallow: /webhooks/',
+          '',
+          'User-agent: ChatGPT-User',
+          'Allow: /',
+          '',
+          'User-agent: PerplexityBot',
+          'Allow: /',
+          'Disallow: /api/',
+          'Disallow: /webhooks/',
+          '',
+          'User-agent: ClaudeBot',
+          'Allow: /',
+          'Disallow: /api/',
+          'Disallow: /webhooks/',
+          '',
+          'User-agent: Applebot-Extended',
+          'Allow: /',
+          '',
+          'User-agent: *',
+          'Allow: /',
+          'Disallow: /api/',
+          'Disallow: /webhooks/',
+          '',
+          `Sitemap: ${origin}/sitemap.xml`,
+          `# LLM Knowledge Index: ${origin}/llms.txt`,
+          '',
+        ].join('\n');
+        return withSecurityHeaders(new Response(method === 'HEAD' ? null : body, {
           status: 200,
           headers: {
             'Content-Type': 'text/plain; charset=utf-8',
+            'Cache-Control': 'public, max-age=3600',
+          },
+        }), { isHttps });
+      }
+
+      if ((path === '/llms.txt' || path === '/llms-full.txt') && (method === 'GET' || method === 'HEAD')) {
+        const origin = getSafePublicOrigin(url, env);
+        const body = path === '/llms-full.txt' ? buildLlmsFullTxt(origin) : buildLlmsTxt(origin);
+        return withSecurityHeaders(new Response(method === 'HEAD' ? null : body, {
+          status: 200,
+          headers: {
+            'Content-Type': 'text/markdown; charset=utf-8',
             'Cache-Control': 'public, max-age=3600',
           },
         }), { isHttps });
@@ -828,21 +897,62 @@ export function createWebsiteWorker({ rawFetch = fetch, nowFn = () => Date.now()
         const origin = xmlEsc(getSafePublicOrigin(url, env));
         const lastmod = todayEatIso(nowFn());
         const pages = [
-          { path: '/', priority: '1.0', changefreq: 'daily', image: '/media/tour/IMG-20260330-WA0016.webp?v=hd2', title: 'ILONGOSTAN LODGE' },
-          { path: '/dodoma', priority: '0.9', changefreq: 'daily', image: '/media/tour/IMG-20260330-WA0016.webp?v=hd2', title: 'Ilongostan Lodge Dodoma — 17 Luxury Rooms' },
-          { path: '/mbeya', priority: '0.9', changefreq: 'daily', image: '/media/tour/IMG-20260330-WA0018.webp?v=hd2', title: 'Ilongostan Lodge Mbeya — Southern Highlands' },
-          { path: '/dar', priority: '0.9', changefreq: 'daily', image: '/media/tour/IMG-20260330-WA0015.webp?v=hd2', title: 'Ilongostan Lodge Dar es Salaam — Airport Rd' },
-          { path: '/portal', priority: '0.7', changefreq: 'weekly' },
-          { path: '/privacy', priority: '0.4', changefreq: 'monthly' },
+          {
+            path: '/',
+            priority: '1.0',
+            changefreq: 'daily',
+            images: [
+              { loc: '/media/tour/IMG-20260330-WA0016.webp?v=hd2', title: 'ILONGOSTAN LODGE', caption: 'Official Tanzania hospitality flagship across Dodoma, Mbeya, and Dar es Salaam' },
+              { loc: '/media/tour/IMG-20260330-WA0018.webp?v=hd2', title: 'Ilongostan Lodge Mbeya', caption: 'Southern Highlands property at 4C4P+69 Mbeya' },
+              { loc: '/media/tour/IMG-20260330-WA0015.webp?v=hd2', title: 'Ilongostan Lodge Dar es Salaam', caption: 'Airport Rd property near Julius Nyerere International Airport' },
+            ],
+          },
+          {
+            path: '/dodoma',
+            priority: '0.9',
+            changefreq: 'daily',
+            images: [
+              { loc: '/media/tour/IMG-20260330-WA0016.webp?v=hd2', title: 'Ilongostan Lodge Dodoma — 17 Luxury Rooms', caption: 'Dodoma flagship exterior in Tanzania capital city' },
+              { loc: '/media/rooms/standard/20260401_093044.webp?v=hd2', title: 'Dodoma Standard Room', caption: 'Handcrafted dark wood room from TZS 40,000 per night' },
+              { loc: '/media/rooms/executive/20260401_092037.webp?v=hd2', title: 'Dodoma Executive Suite', caption: 'Spacious business suite from TZS 50,000 per night' },
+              { loc: '/media/rooms/queen/20260401_100005.webp?v=hd2', title: 'Dodoma Royal Queen Suite', caption: 'Balcony suite from TZS 60,000 per night' },
+              { loc: '/media/rooms/prince/20260401_091329.webp?v=hd2', title: 'Dodoma Royal Prince Suite', caption: 'Generous lounge suite at TZS 70,000 per night' },
+              { loc: '/media/rooms/king/20260401_093636.webp?v=hd2', title: 'Dodoma Royal King Suite', caption: 'Top-floor panoramic suite at TZS 70,000 per night' },
+            ],
+          },
+          {
+            path: '/mbeya',
+            priority: '0.9',
+            changefreq: 'daily',
+            images: [
+              { loc: '/media/tour/IMG-20260330-WA0018.webp?v=hd2', title: 'Ilongostan Lodge Mbeya — Southern Highlands', caption: 'Mbeya branch at 4C4P+69 with 16 rooms' },
+              { loc: '/media/rooms/standard/20260401_093044.webp?v=hd2', title: 'Mbeya Highland Standard Room', caption: 'Cozy highland room from TZS 25,000 per night' },
+              { loc: '/media/tour/IMG-20260330-WA0013.webp?v=hd2', title: 'Mbeya Highland Comfort Room', caption: 'Spacious double room from TZS 30,000 per night' },
+              { loc: '/media/rooms/prince/20260401_091329.webp?v=hd2', title: 'Mbeya Executive Suite', caption: 'Premier suite from TZS 35,000 per night' },
+            ],
+          },
+          {
+            path: '/dar',
+            priority: '0.9',
+            changefreq: 'daily',
+            images: [
+              { loc: '/media/tour/IMG-20260330-WA0015.webp?v=hd2', title: 'Ilongostan Lodge Dar es Salaam — Airport Rd', caption: '13 air-conditioned rooms minutes from JNIA Airport' },
+              { loc: '/media/rooms/standard/20260401_093044.webp?v=hd2', title: 'Dar Coastal Standard Room', caption: 'Air-conditioned Airport Rd room from TZS 35,000 per night' },
+              { loc: '/media/rooms/executive/20260401_092116.webp?v=hd2', title: 'Dar Executive Room', caption: 'Business room with dedicated workspace at TZS 45,000 per night' },
+              { loc: '/media/rooms/king/20260401_093636.webp?v=hd2', title: 'Dar 1st Floor Deluxe Suite', caption: 'Elevated suite up to TZS 60,000 per night' },
+            ],
+          },
+          { path: '/portal', priority: '0.7', changefreq: 'weekly', images: [] },
+          { path: '/privacy', priority: '0.4', changefreq: 'monthly', images: [] },
         ];
         const urlsXml = pages.map(p => {
-          const imgBlock = p.image
-            ? `<image:image><image:loc>${origin}${xmlEsc(p.image)}</image:loc><image:title>${xmlEsc(p.title)}</image:title></image:image>`
-            : '';
+          const imgBlock = (p.images || [])
+            .map(img => `<image:image><image:loc>${origin}${xmlEsc(img.loc)}</image:loc><image:title>${xmlEsc(img.title)}</image:title>${img.caption ? `<image:caption>${xmlEsc(img.caption)}</image:caption>` : ''}</image:image>`)
+            .join('');
           return `  <url><loc>${origin}${p.path}</loc><lastmod>${lastmod}</lastmod><changefreq>${p.changefreq}</changefreq><priority>${p.priority}</priority>${imgBlock}</url>`;
         }).join('\n');
         const xml = `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:image="http://www.google.com/schemas/sitemap-image/1.1">\n${urlsXml}\n</urlset>\n`;
-        return withSecurityHeaders(new Response(xml, {
+        return withSecurityHeaders(new Response(method === 'HEAD' ? null : xml, {
           status: 200,
           headers: {
             'Content-Type': 'application/xml; charset=utf-8',
@@ -851,11 +961,28 @@ export function createWebsiteWorker({ rawFetch = fetch, nowFn = () => Date.now()
         }), { isHttps });
       }
 
-      if ((method === 'GET' || method === 'HEAD') && path === '/my-bookings') {
-        return withSecurityHeaders(Response.redirect(`${url.origin}/portal${url.search}`, 301), { isHttps });
-      }
-      if ((method === 'GET' || method === 'HEAD') && path === '/dar-es-salaam') {
-        return withSecurityHeaders(Response.redirect(`${url.origin}/dar${url.search}`, 301), { isHttps });
+      const CANONICAL_PATH_REDIRECTS = {
+        '/index.html': '/',
+        '/dodoma.html': '/dodoma',
+        '/dodoma/': '/dodoma',
+        '/mbeya.html': '/mbeya',
+        '/mbeya/': '/mbeya',
+        '/dar.html': '/dar',
+        '/dar/': '/dar',
+        '/dar-es-salaam': '/dar',
+        '/dar-es-salaam/': '/dar',
+        '/portal.html': '/portal',
+        '/portal/': '/portal',
+        '/my-bookings': '/portal',
+        '/my-bookings/': '/portal',
+        '/privacy.html': '/privacy',
+        '/privacy/': '/privacy',
+      };
+      if ((method === 'GET' || method === 'HEAD') && Object.prototype.hasOwnProperty.call(CANONICAL_PATH_REDIRECTS, path)) {
+        return withSecurityHeaders(
+          Response.redirect(`${url.origin}${CANONICAL_PATH_REDIRECTS[path]}${url.search}`, 301),
+          { isHttps }
+        );
       }
 
       if (path.startsWith('/media/') && (method === 'GET' || method === 'HEAD')) {
@@ -2190,8 +2317,10 @@ export function createWebsiteWorker({ rawFetch = fetch, nowFn = () => Date.now()
           const notFoundUrl = new URL('/404.html', url.origin);
           const nfRes = await env.ASSETS.fetch(new Request(notFoundUrl.toString(), { method })).catch(() => null);
           if (nfRes && nfRes.ok) {
+            const nfHeaders = new Headers(nfRes.headers);
+            nfHeaders.set('X-Robots-Tag', 'noindex, follow');
             return withSecurityHeaders(
-              new Response(method === 'HEAD' ? null : nfRes.body, { status: 404, headers: nfRes.headers }),
+              new Response(method === 'HEAD' ? null : nfRes.body, { status: 404, headers: nfHeaders }),
               { isHtml: true, isHttps }
             );
           }

@@ -16,7 +16,7 @@ DEFAULT_SOURCE = Path(
     r"C:\Users\MKT\.gemini\antigravity\brain\4bedb136-014b-4af5-bc48-97409e065b5c\.user_uploaded\media_1796321976266_6794e1c8.jpg"
 )
 PREVIEW_PATH = Path(
-    r"C:\Users\MKT\.gemini\antigravity\brain\1563dcde-2d07-4f34-ae56-610f9ff45775\favicon-preview-sheet.png"
+    r"C:\Users\MKT\.gemini\antigravity\brain\3daf9c5a-d925-41a5-b1c9-d7c7e00d3eb0\scratch\favicon-preview-sheet.png"
 )
 
 BG_RGB = (24, 24, 24)  # #181818
@@ -223,29 +223,43 @@ def main() -> None:
     icon180 = resize_icon(serp_master, 180, sharpen_small=False)
     icon144 = resize_icon(serp_master, 144, sharpen_small=False)
     icon96 = resize_icon(serp_master, 96, sharpen_small=False)
-    icon48 = resize_icon(serp_master, 48, sharpen_small=True)
-    icon32 = resize_icon(tab_master, 32, sharpen_small=True)
-    icon16 = resize_icon(tab_master, 16, sharpen_small=True)
+    icon48 = resize_icon(serp_master, 48, sharpen_small=False)
+    icon32 = resize_icon(tab_master, 32, sharpen_small=False)
+    icon16 = resize_icon(tab_master, 16, sharpen_small=False)
 
-    icon512.save(PUBLIC_DIR / "favicon-512x512.png", format="PNG", optimize=True)
-    icon192.save(PUBLIC_DIR / "favicon-192x192.png", format="PNG", optimize=True)
-    icon180.save(PUBLIC_DIR / "apple-touch-icon.png", format="PNG", optimize=True)
-    icon144.save(PUBLIC_DIR / "favicon-144x144.png", format="PNG", optimize=True)
-    icon96.save(PUBLIC_DIR / "favicon-96x96.png", format="PNG", optimize=True)
-    icon48.save(PUBLIC_DIR / "favicon-48x48.png", format="PNG", optimize=True)
-    icon32.save(PUBLIC_DIR / "favicon-32x32.png", format="PNG", optimize=True)
-    icon16.save(PUBLIC_DIR / "favicon-16x16.png", format="PNG", optimize=True)
+    png_targets = [
+        ("favicon-512x512.png", icon512),
+        ("favicon-192x192.png", icon192),
+        ("apple-touch-icon.png", icon180),
+        ("favicon-144x144.png", icon144),
+        ("favicon-96x96.png", icon96),
+        ("favicon-48x48.png", icon48),
+        ("favicon-32x32.png", icon32),
+        ("favicon-16x16.png", icon16),
+        ("brand-bed-512x512.png", icon512),
+        ("brand-bed-192x192.png", icon192),
+        ("brand-bed-touch.png", icon180),
+        ("brand-bed-144x144.png", icon144),
+        ("brand-bed-96x96.png", icon96),
+        ("brand-bed-48x48.png", icon48),
+        ("brand-bed-32x32.png", icon32),
+        ("brand-bed-16x16.png", icon16),
+    ]
+    for fname, im_obj in png_targets:
+        im_obj.save(PUBLIC_DIR / fname, format="PNG", optimize=True)
 
     # Multi-size ICO: 48px circular-safe + crisp 32px/16px tab icons
-    icon48.save(
-        PUBLIC_DIR / "favicon.ico",
-        format="ICO",
-        sizes=[(48, 48), (32, 32), (16, 16)],
-        append_images=[icon32, icon16],
-    )
+    for ico_name in ("favicon.ico", "brand-bed-icon.ico"):
+        icon48.save(
+            PUBLIC_DIR / ico_name,
+            format="ICO",
+            sizes=[(48, 48), (32, 32), (16, 16)],
+            append_images=[icon32, icon16],
+        )
 
     # 4. Self-contained crisp SVG (tab_master proportions + dual href/xlink:href)
     write_favicon_svg(emblem_trimmed, PUBLIC_DIR / "favicon.svg")
+    write_favicon_svg(emblem_trimmed, PUBLIC_DIR / "brand-bed-icon.svg")
 
     # 5. Visual QA preview contact sheet
     generate_preview_sheet(
@@ -271,6 +285,16 @@ def main() -> None:
         "favicon-192x192.png",
         "favicon-512x512.png",
         "apple-touch-icon.png",
+        "brand-bed-icon.ico",
+        "brand-bed-icon.svg",
+        "brand-bed-16x16.png",
+        "brand-bed-32x32.png",
+        "brand-bed-48x48.png",
+        "brand-bed-96x96.png",
+        "brand-bed-144x144.png",
+        "brand-bed-192x192.png",
+        "brand-bed-512x512.png",
+        "brand-bed-touch.png",
     ]:
         p = PUBLIC_DIR / fname
         print(f"Wrote {p.relative_to(ROOT)} ({p.stat().st_size} bytes)")
