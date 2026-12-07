@@ -477,6 +477,10 @@ async function enqueueRetryJob(env, jobType, hotelId, payload) {
 
 async function drainRetryQueue(env, rawFetch = fetch) {
   const nowMs = Date.now();
+  const staleProcessingIso = new Date(nowMs - 15 * 60_000).toISOString();
+  await env.DB.prepare(
+    "UPDATE sync_retry_queue SET status = 'pending', updated_at = ? WHERE status = 'processing' AND updated_at < ?"
+  ).bind(new Date(nowMs).toISOString(), staleProcessingIso).run().catch(() => {});
   const due = await env.DB.prepare(
     "SELECT * FROM sync_retry_queue WHERE status = 'pending' AND next_retry_at <= ? ORDER BY next_retry_at ASC LIMIT 20"
   ).bind(nowMs).all();
@@ -790,7 +794,10 @@ export async function pruneUnusedServerData(db, nowMs = Date.now()) {
     }
   };
 
-  const prunedCalendar = await runDelete('DELETE FROM availability_calendar WHERE date < ?', businessDayEat);
+  const prunedCalendar = await runDelete(
+    "DELETE FROM availability_calendar WHERE hotel_id IN ('lodge1', 'lodge2', 'lodge3') AND date < ?",
+    businessDayEat
+  );
 
   // Terminal bookings (stay ended after check-out time + grace, or cancelled > 1h ago) leave D1.
   // Their final record is handed to the short-lived Google-vault relay and never kept permanently.
@@ -867,14 +874,20 @@ export async function pruneUnusedServerData(db, nowMs = Date.now()) {
   const prunedRelay = await runDelete('DELETE FROM guest_history_relay WHERE expires_at < ?', nowIso);
   const prunedEmailLocks = await runDelete(
     `DELETE FROM booking_guest_emails
-     WHERE COALESCE(sent_at, claimed_at) < ?
+     WHERE status IN ('sent', 'failed_retryable', 'sending')
+       AND claimed_at < ?
+       AND (sent_at IS NULL OR sent_at < ?)
        AND booking_ref NOT IN (SELECT booking_ref FROM bookings)`,
+    cutoff24hIso,
     cutoff24hIso
   );
   const prunedCheckoutEmailLocks = await runDelete(
     `DELETE FROM booking_checkout_emails
-     WHERE COALESCE(sent_at, claimed_at) < ?
+     WHERE status IN ('sent', 'failed_retryable', 'sending')
+       AND claimed_at < ?
+       AND (sent_at IS NULL OR sent_at < ?)
        AND booking_ref NOT IN (SELECT booking_ref FROM bookings)`,
+    cutoff7dIso,
     cutoff7dIso
   );
   const prunedEmailLogs = await runDelete('DELETE FROM email_alerts_log WHERE created_at < ?', cutoff7dIso);
@@ -1244,6 +1257,13 @@ export function createWebsiteWorker({ rawFetch = fetch, nowFn = () => Date.now()
         const minCheckIn = businessDayInfo.businessDay;
         const rawCheckIn = clip(url.searchParams.get('checkIn') || '', 20);
         const rawCheckOut = clip(url.searchParams.get('checkOut') || '', 20);
+        const isValidCalendarIso = (d) => /^\d{4}-\d{2}-\d{2}$/.test(d) && addDaysIso(d, 0) === d;
+        if (rawCheckIn && !isValidCalendarIso(rawCheckIn)) {
+          return jsonRes({ code: 'INVALID_DATE_RANGE', error: 'Invalid date range (must be 1 to 60 nights)' }, 400);
+        }
+        if (rawCheckOut && !isValidCalendarIso(rawCheckOut)) {
+          return jsonRes({ code: 'INVALID_DATE_RANGE', error: 'Invalid date range (must be 1 to 60 nights)' }, 400);
+        }
         let checkIn = rawCheckIn || minCheckIn;
         let checkOut = rawCheckOut;
         let clampedFromPastDate = false;
@@ -1369,7 +1389,11 @@ export function createWebsiteWorker({ rawFetch = fetch, nowFn = () => Date.now()
           return jsonRes({
             ok: true,
             idempotent: true,
-            booking: formatBookingRecord(existingIdemp),
+            booking: formatBookingRecord({
+              ...existingIdemp,
+              hotel_unpaid_hold_until: hotel.unpaid_hold_until,
+              hotel_check_out_time: hotel.check_out_time,
+            }, nowFn()),
             emailReceipt: {
               eligible: Boolean(session?.email),
               status: 'idempotent_existing',
@@ -2100,6 +2124,11 @@ export function createWebsiteWorker({ rawFetch = fetch, nowFn = () => Date.now()
             await withD1Retry(() =>
               env.DB.prepare("UPDATE bookings SET status = 'checked_in', updated_at = ? WHERE id = ?").bind(healIso, row.id).run()
             ).catch(() => {});
+          } else if (pmsReply.status === 409 && pmsCode === 'BOOKING_ALREADY_CHECKED_OUT') {
+            await withD1Retry(() =>
+              env.DB.prepare("UPDATE bookings SET status = 'checked_out', checked_out_at = COALESCE(checked_out_at, ?), updated_at = ? WHERE id = ?")
+                .bind(healIso, healIso, row.id).run()
+            ).catch(() => {});
           } else if (pmsReply.status === 409 && pmsCode === 'BOOKING_CANCELLED') {
             const pmsCancelSource = ['guest_online', 'guest_via_reception', 'hotel_cancel', 'hotel_delete'].includes(String(pmsReply.data?.cancelSource || '').toLowerCase())
               ? String(pmsReply.data.cancelSource).toLowerCase()
@@ -2177,11 +2206,13 @@ export function createWebsiteWorker({ rawFetch = fetch, nowFn = () => Date.now()
         const hotel = await withD1Retry(() => env.DB.prepare('SELECT * FROM hotels WHERE id = ?').bind(row.hotel_id).first());
         const pubOrigin = getSafePublicOrigin(url, env);
         if (ctx?.waitUntil) {
-          ctx.waitUntil(
-            fetchPmsSnapshot(env, row.hotel_id, rawFetch)
-              .then(snap => (snap?.ok && snap.data?.rooms ? reconcileSnapshotToD1(env.DB, snap.data, 'synced_on_cancel') : null))
-              .catch(() => {})
-          );
+          if (!pmsReply.data?.snapshot?.rooms) {
+            ctx.waitUntil(
+              fetchPmsSnapshot(env, row.hotel_id, rawFetch)
+                .then(snap => (snap?.ok && snap.data?.rooms ? reconcileSnapshotToD1(env.DB, snap.data, 'synced_on_cancel') : null))
+                .catch(() => {})
+            );
+          }
           ctx.waitUntil(
             sendStaffBookingEmail(env, env.DB, row, hotel, 'CANCELLED_BOOKING', rawFetch)
               .then(r => {
@@ -2550,9 +2581,10 @@ export function createWebsiteWorker({ rawFetch = fetch, nowFn = () => Date.now()
         } catch (err) {
           return jsonRes({ code: err?.code || 'PAYLOAD_TOO_LARGE', error: err?.message || 'Payload too large' }, err?.status || 413);
         }
-        const auth = verifyBridgeHeaders(request, rawBytes, env);
+        const curNowMs = nowFn();
+        const auth = verifyBridgeHeaders(request, rawBytes, env, curNowMs);
         if (!auth.ok) return jsonRes({ code: auth.code, error: auth.error }, auth.status);
-        const nonceClaimed = await claimBridgeNonce(env.DB, auth.nonce, Date.now());
+        const nonceClaimed = await claimBridgeNonce(env.DB, auth.nonce, curNowMs);
         if (!nonceClaimed) {
           return jsonRes({ code: 'BRIDGE_NONCE_REPLAYED', error: 'Bridge request nonce already consumed' }, 401);
         }
@@ -2580,9 +2612,10 @@ export function createWebsiteWorker({ rawFetch = fetch, nowFn = () => Date.now()
         } catch (err) {
           return jsonRes({ code: err?.code || 'PAYLOAD_TOO_LARGE', error: err?.message || 'Payload too large' }, err?.status || 413);
         }
-        const auth = verifyBridgeHeaders(request, rawBytes, env);
+        const curNowMs = nowFn();
+        const auth = verifyBridgeHeaders(request, rawBytes, env, curNowMs);
         if (!auth.ok) return jsonRes({ code: auth.code, error: auth.error }, auth.status);
-        const nonceClaimed = await claimBridgeNonce(env.DB, auth.nonce, Date.now());
+        const nonceClaimed = await claimBridgeNonce(env.DB, auth.nonce, curNowMs);
         if (!nonceClaimed) {
           return jsonRes({ code: 'BRIDGE_NONCE_REPLAYED', error: 'Bridge request nonce already consumed' }, 401);
         }
@@ -2651,8 +2684,9 @@ export function createWebsiteWorker({ rawFetch = fetch, nowFn = () => Date.now()
 
     async queue(batch, env) {
       for (const message of batch.messages || []) {
+        let job = null;
         try {
-          const job = message.body || {};
+          job = message.body || {};
           if (job.jobId && env.DB) {
             const claim = await env.DB.prepare(
               "UPDATE sync_retry_queue SET status = 'processing', updated_at = ? WHERE id = ? AND status = 'pending'"
@@ -2739,6 +2773,10 @@ export function createWebsiteWorker({ rawFetch = fetch, nowFn = () => Date.now()
           }
           message.retry();
         } catch {
+          if (job?.jobId && env.DB) {
+            await env.DB.prepare("UPDATE sync_retry_queue SET status = 'pending', updated_at = ? WHERE id = ? AND status = 'processing'")
+              .bind(new Date().toISOString(), String(job.jobId)).run().catch(() => {});
+          }
           message.retry();
         }
       }

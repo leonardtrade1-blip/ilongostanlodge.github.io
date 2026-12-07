@@ -16,6 +16,7 @@
   const MEDIA_VER = 'hd2';
   const withMediaVer = src => (src && src.startsWith('/media/') && !src.includes('?') ? `${src}?v=${MEDIA_VER}` : src);
   const VALID_TABS = new Set(['overview', 'stays', 'passes', 'preferences', 'book']);
+  const PORTAL_GOOGLE_REDIRECT_KEY = 'ilo_portal_google_redirect_pending';
 
   function todayIso() {
     return bookingApi.todayIso();
@@ -1467,6 +1468,7 @@
               try {
                 const { auth, authMod } = await getFirebaseClient();
                 if (googleBtnLabel) googleBtnLabel.textContent = 'Redirecting to Google...';
+                try { window.sessionStorage?.setItem(PORTAL_GOOGLE_REDIRECT_KEY, '1'); } catch {}
                 await authMod.signInWithRedirect(auth, buildGoogleProvider(authMod, '', true));
                 return;
               } catch {}
@@ -3277,7 +3279,17 @@
     renderSignedOutDevicePasses();
     refreshSession();
 
-    if (fbCfg) {
+    const pendingPortalRedirect = (() => {
+      try {
+        const flag = window.sessionStorage?.getItem(PORTAL_GOOGLE_REDIRECT_KEY) === '1';
+        if (flag) window.sessionStorage?.removeItem(PORTAL_GOOGLE_REDIRECT_KEY);
+        return flag;
+      } catch {
+        return false;
+      }
+    })();
+
+    if (fbCfg && pendingPortalRedirect) {
       Promise.resolve().then(async () => {
         try {
           const { auth, authMod } = await getFirebaseClient();

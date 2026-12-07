@@ -20,8 +20,9 @@ Your Cloudflare-First 3-Hotel Showcase & Two-Way Booking Platform is **live on i
   - `/dar` (`/dar-es-salaam` -> `301`) — Dar es Salaam Airport Rd (13 Rooms, Live PMS Booking)
   - `/portal` (`/my-bookings` -> `301`) — Returning Guest Portal (Reference Lookup + Guest Account + Cancel)
   - `/privacy` — Guest Data, Firebase Auth & Transactional Email Privacy Policy
-  - `/sitemap.xml` & `/robots.txt` — Canonical `https://ilongostan.com` image-annotated sitemap & crawler rules
-- **Website D1 SQL Database**: `ilongostan-lodge-db` (`81d32e5b-ad17-4af1-976f-689e55bf1e5a`)
+  - `/sitemap.xml`, `/robots.txt`, `/llms.txt` & `/llms-full.txt` — Canonical `https://ilongostan.com` image-annotated sitemap, crawler rules & LLM knowledge files
+- **Website D1 SQL Database**: `ilongostan-lodge-db` (`81d32e5b-ad17-4af1-976f-689e55bf1e5a`, migrations `0001`–`0007`)
+- **Guest Hub Auth**: Gmail-only Firebase Auth (`ilongostan-lodge-guests-tz`) + Zero-DB Google Drive `appDataFolder` Guest Vault (custom password registration/login permanently returns `410 GMAIL_SIGNIN_ONLY`)
 - **HOTEL PMS Gateway Worker (`leonardmalaysian@gmail.com`)**: `https://ilongostan-hotel-gateway.leonardmalaysian.workers.dev` (`WEBSITE_SYNC_WEBHOOK_URL = "https://ilongostan.com/webhooks/pms-sync"`)
 - **Staff PWA / Updater Hosting (`leonardmalaysian@gmail.com`)**: `https://hotel-de5f8.web.app`
 

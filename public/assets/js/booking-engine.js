@@ -2852,7 +2852,31 @@
           });
         });
       };
-      setTimeout(renderSecondaryPanels, 0);
+      if (token > 1 || (window.scrollY || 0) > 120) {
+        requestAnimationFrame(renderSecondaryPanels);
+      } else {
+        let secondaryDone = false;
+        const runSecondaryOnce = () => {
+          if (secondaryDone || renderAvailability._seq !== token) return;
+          secondaryDone = true;
+          renderSecondaryPanels();
+        };
+        if ('IntersectionObserver' in window) {
+          const secTarget = document.getElementById('branchRoomComparison') || heatmapEl;
+          if (secTarget) {
+            const secObs = new IntersectionObserver(entries => {
+              if (entries.some(e => e.isIntersecting)) {
+                secObs.disconnect();
+                runSecondaryOnce();
+              }
+            }, { rootMargin: '450px 0px' });
+            secObs.observe(secTarget);
+          }
+        }
+        ['scroll', 'pointerdown', 'keydown', 'touchstart'].forEach(evt => {
+          window.addEventListener(evt, runSecondaryOnce, { once: true, passive: true });
+        });
+      }
     }
 
     async function load() {

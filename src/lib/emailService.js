@@ -88,7 +88,7 @@ export async function countRecentOutboundEmails(db, hours = 24) {
     const row = await db.prepare(
       `SELECT COUNT(*) AS cnt
        FROM email_alerts_log
-       WHERE direction IN ('outbound', 'outbound_guest', 'outbound_guest_checkout')
+       WHERE direction IN ('outbound', 'outbound_guest', 'outbound_guest_checkout', 'outbound_guest_status')
          AND status = 'sent'
          AND created_at >= ?`
     ).bind(cutoffIso).first();
@@ -1489,7 +1489,7 @@ export async function sendGuestStatusEmail(
   } = {}
 ) {
   const b = normalizePdfBooking(booking, hotel);
-  const recipient = String(booking?.guestEmail || booking?.guest_email || b.guestEmail || '').trim().toLowerCase();
+  const recipient = stripCrLf(booking?.guestEmail || booking?.guest_email || b.guestEmail || '').toLowerCase();
   if (!recipient || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(recipient) || !b.bookingRef) {
     return { ok: false, status: 'skipped_no_email' };
   }

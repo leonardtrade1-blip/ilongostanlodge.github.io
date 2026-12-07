@@ -162,7 +162,7 @@ export function buildBookingPdfFilename(booking = {}) {
 
 function formatTzs(amount) {
   const n = Math.round(Number(amount || 0) || 0);
-  return `TZS ${n.toLocaleString('en-US')}`;
+  return `TZS ${String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ',')}`;
 }
 
 function formatHumanDate(isoDate) {
@@ -176,11 +176,20 @@ function formatHumanDate(isoDate) {
   return `${days[d.getUTCDay()]}, ${String(d.getUTCDate()).padStart(2, '0')} ${months[d.getUTCMonth()]} ${d.getUTCFullYear()}`;
 }
 
+const CLEAN_ASCII_RE = /^[\x20-\x7E]*$/;
+const RGB_FILL_CACHE = new WeakMap();
+const RGB_STROKE_CACHE = new WeakMap();
+
 /**
  * Normalizes arbitrary Unicode text into safe single-byte ASCII/WinAnsi for PDF Type1 standard fonts.
  */
 function sanitizePdfText(val) {
-  let s = String(val ?? '')
+  const raw = String(val ?? '');
+  if (!raw) return '';
+  if (CLEAN_ASCII_RE.test(raw) && !raw.includes('  ')) {
+    return raw.trim();
+  }
+  let s = raw
     .replace(/[\r\n\t]+/g, ' ')
     .replace(/[\u2013\u2014]/g, '-')
     .replace(/[\u2018\u2019]/g, "'")
@@ -207,7 +216,11 @@ function sanitizePdfText(val) {
 }
 
 function pdfEscape(val) {
-  return sanitizePdfText(val)
+  const clean = sanitizePdfText(val);
+  if (!clean.includes('\\') && !clean.includes('(') && !clean.includes(')')) {
+    return clean;
+  }
+  return clean
     .replace(/\\/g, '\\\\')
     .replace(/\(/g, '\\(')
     .replace(/\)/g, '\\)');
@@ -273,11 +286,21 @@ function wrapTextToWidth(text, maxWidthPt, fontKey, fontSize, maxLines = 3) {
 }
 
 function rgbFill(rgb) {
-  return `${(rgb[0] / 255).toFixed(4)} ${(rgb[1] / 255).toFixed(4)} ${(rgb[2] / 255).toFixed(4)} rg`;
+  let cached = RGB_FILL_CACHE.get(rgb);
+  if (!cached) {
+    cached = `${(rgb[0] / 255).toFixed(4)} ${(rgb[1] / 255).toFixed(4)} ${(rgb[2] / 255).toFixed(4)} rg`;
+    RGB_FILL_CACHE.set(rgb, cached);
+  }
+  return cached;
 }
 
 function rgbStroke(rgb) {
-  return `${(rgb[0] / 255).toFixed(4)} ${(rgb[1] / 255).toFixed(4)} ${(rgb[2] / 255).toFixed(4)} RG`;
+  let cached = RGB_STROKE_CACHE.get(rgb);
+  if (!cached) {
+    cached = `${(rgb[0] / 255).toFixed(4)} ${(rgb[1] / 255).toFixed(4)} ${(rgb[2] / 255).toFixed(4)} RG`;
+    RGB_STROKE_CACHE.set(rgb, cached);
+  }
+  return cached;
 }
 
 function topY(topPt) {
@@ -749,6 +772,7 @@ export function generateBookingConfirmationPdf(bookingInput, hotel = null, extra
   );
 
   ops.push(rgbFill([15, 23, 42]));
+  const qrRects = [];
   for (let row = 0; row < modCount; row++) {
     let runStart = -1;
     for (let col = 0; col <= modCount; col++) {
@@ -760,10 +784,13 @@ export function generateBookingConfirmationPdf(bookingInput, hotel = null, extra
         const rTop = qrOriginTop + (quiet + row) * modSize;
         const rw = (col - runStart) * modSize;
         const rh = modSize;
-        ops.push(`${rx.toFixed(3)} ${topY(rTop + rh).toFixed(3)} ${rw.toFixed(3)} ${rh.toFixed(3)} re f`);
+        qrRects.push(`${rx.toFixed(3)} ${topY(rTop + rh).toFixed(3)} ${rw.toFixed(3)} ${rh.toFixed(3)} re`);
         runStart = -1;
       }
     }
+  }
+  if (qrRects.length) {
+    ops.push(`${qrRects.join(' ')} f`);
   }
 
   const qrCaptionTop = qrOriginTop + qrRenderBox + 16;

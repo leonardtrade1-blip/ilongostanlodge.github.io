@@ -340,7 +340,8 @@ export async function reconcileSnapshotToD1(db, snapshot, statusLabel = 'synced'
     curSync?.business_day === windowStart &&
     curSync?.last_status &&
     curSync.last_status !== 'degraded' &&
-    curSync.last_status !== 'seeded'
+    curSync.last_status !== 'seeded' &&
+    curSync.last_status !== 'booking_locked'
   ) {
     await db.prepare(
       'UPDATE sync_state SET last_synced_at = ?, last_status = ?, last_error = NULL WHERE hotel_id = ?'

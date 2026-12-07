@@ -18,6 +18,7 @@ document.addEventListener('DOMContentLoaded', () => {
   initFaqAccordion();
   initInteractiveDelegation();
   initResponsiveUI();
+  initLazyMaps();
   loadDisplayFonts();
   dismissPreloader();
   const deferIdle = () => {
@@ -721,7 +722,18 @@ function initWhatsAppConcierge() {
   };
   window.addEventListener('scroll', scheduleSync, { passive: true });
   window.addEventListener('resize', scheduleSync, { passive: true });
-  syncVisibility();
+  if ('IntersectionObserver' in window && footer) {
+    let sawFirstCheck = false;
+    const fabObs = new IntersectionObserver(entries => {
+      const hit = entries.some(e => e.isIntersecting);
+      if (!sawFirstCheck) {
+        sawFirstCheck = true;
+        if (!hit) return;
+      }
+      scheduleSync();
+    }, { rootMargin: '40px 0px' });
+    fabObs.observe(footer);
+  }
 }
 
 function switchMap(branch) {
@@ -737,6 +749,7 @@ function switchMap(branch) {
 
   mapFrame.style.opacity = '0.4';
   setTimeout(() => {
+    mapFrame.removeAttribute('data-lazy-src');
     mapFrame.src = maps[branch] || maps.dodoma;
     mapFrame.style.opacity = '1';
   }, 260);
@@ -747,6 +760,29 @@ function switchMap(branch) {
   });
 }
 window.switchMap = switchMap;
+
+function initLazyMaps() {
+  const frames = document.querySelectorAll('iframe[data-lazy-src]');
+  if (!frames.length) return;
+  const loadFrame = el => {
+    const targetSrc = el.getAttribute('data-lazy-src');
+    if (!targetSrc) return;
+    el.removeAttribute('data-lazy-src');
+    if (!el.getAttribute('src')) el.setAttribute('src', targetSrc);
+  };
+  if (!('IntersectionObserver' in window)) {
+    frames.forEach(loadFrame);
+    return;
+  }
+  const obs = new IntersectionObserver(entries => {
+    entries.forEach(entry => {
+      if (!entry.isIntersecting) return;
+      obs.unobserve(entry.target);
+      loadFrame(entry.target);
+    });
+  }, { rootMargin: '350px 0px' });
+  frames.forEach(f => obs.observe(f));
+}
 
 function initResponsiveUI() {
   // Handled cleanly via CSS media queries without triggering full-body class relayout

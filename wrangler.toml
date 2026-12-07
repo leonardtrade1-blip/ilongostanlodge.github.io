@@ -35,6 +35,18 @@ migrations_dir = "migrations"
 [triggers]
 crons = ["*/5 * * * *"]
 
+[observability]
+enabled = true
+head_sampling_rate = 1
+
+[observability.logs]
+enabled = true
+invocation_logs = true
+
+[observability.traces]
+enabled = true
+head_sampling_rate = 0.1
+
 # Optional zero-egress R2 bucket (enable R2 in Cloudflare Dashboard, then uncomment or run scripts/bootstrap-cloudflare.mjs):
 # [[r2_buckets]]
 # binding = "MEDIA_BUCKET"

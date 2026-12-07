@@ -4176,3 +4176,22 @@ input[type="date"] {
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+/* Isolate dynamic availability and portal card reflows */
+#liveBranchAvailability,
+#branchRoomComparison,
+.avail-tier-card,
+.portal-card {
+  contain: layout style;
+}
+
+#availTierGrid {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 760px;
+}
+
+#branchRoomComparison,
+#availHeatmap {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 360px;
+}

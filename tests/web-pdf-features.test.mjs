@@ -89,6 +89,7 @@ function makeTestEnv(t, { fetchImpl } = {}) {
     '0004_single_booking_email.sql',
     '0005_guest_history_lifecycle.sql',
     '0006_checkout_invoice_tracking.sql',
+    '0007_query_plan_indexes.sql',
   ]) {
     sqlite.exec(fs.readFileSync(path.join(ROOT, 'migrations', m), 'utf8'));
   }
@@ -482,6 +483,7 @@ test('web.pdf #3: Checkout webhook pulls HMAC folio, stores folio_json, emails M
     '0004_single_booking_email.sql',
     '0005_guest_history_lifecycle.sql',
     '0006_checkout_invoice_tracking.sql',
+    '0007_query_plan_indexes.sql',
   ]) {
     sqlite.exec(fs.readFileSync(path.join(ROOT, 'migrations', m), 'utf8'));
   }

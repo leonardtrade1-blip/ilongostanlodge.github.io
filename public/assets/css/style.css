@@ -1515,3 +1515,18 @@ footer.footer {
 img[loading="lazy"] {
   opacity: 1;
 }
+
+/* Skip off-screen layout & paint work until scrolled into view */
+#branches,
+#about,
+#why-us,
+#faq,
+#contact {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 700px;
+}
+
+.footer {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 320px;
+}
