@@ -333,9 +333,9 @@ function formatPaymentMethodLabel(p) {
     ''
   ).trim();
   if (upper === 'MOBILE' || upper === 'MOBILE MONEY' || carrier) {
-    return `Mobile (${carrier || 'Network'})`;
+    return carrier || 'Mobile Money';
   }
-  if (upper === 'CASH') return 'Cash (TZS)';
+  if (upper === 'CASH') return 'Cash';
   return rawMethod;
 }
 
@@ -366,7 +366,7 @@ export function normalizeMasterFolioData(bookingInput = {}, folioInput = null, h
     roomName: bIn.roomName || bIn.room_name || rawFolio?.roomName || 'Assigned',
     roomFloor: bIn.roomFloor || bIn.room_floor || rawFolio?.roomFloor || '',
     roomTypeName: bIn.roomTypeName || bIn.room_type_name || rawFolio?.roomTypeName || '',
-    guestName: bIn.guestName || bIn.guest_name || rawFolio?.customerName || rawFolio?.guestName || 'Valued Guest',
+    guestName: bIn.guestName || bIn.guest_name || rawFolio?.customerName || rawFolio?.guestName || 'Guest',
     guestPhone: bIn.guestPhone || bIn.guest_phone || rawFolio?.customerPhone || rawFolio?.guestPhone || '',
     guestEmail: bIn.guestEmail || bIn.guest_email || rawFolio?.customerEmail || rawFolio?.guestEmail || '',
     checkInDate: normalizeIsoDate(bIn.checkInDate || bIn.check_in_date || rawFolio?.checkInDate || rawFolio?.checkInBusinessDay) || '',
@@ -408,11 +408,11 @@ export function normalizeMasterFolioData(bookingInput = {}, folioInput = null, h
 
   const checkInFallbackLabel = b.expectedArrivalTime
     ? `${b.expectedArrivalTime} EAT`
-    : (b.lateNightNotice?.isSameDayImmediate ? 'Immediate (<06:00 EAT)' : '13:00 EAT');
+    : (b.lateNightNotice?.isSameDayImmediate ? 'Before 06:00 EAT' : '13:00 EAT');
   const checkOutPolicyTime = String(bIn.checkOutTime || bIn.hotel_check_out_time || hotel?.check_out_time || '10:00').trim();
 
   const checkInFmt = formatEatDateAndTime(checkedInTs, checkInDate, checkInFallbackLabel);
-  const checkOutFmt = formatEatDateAndTime(checkedOutTs, checkOutDate, `Est. ${checkOutPolicyTime} EAT`);
+  const checkOutFmt = formatEatDateAndTime(checkedOutTs, checkOutDate, `By ${checkOutPolicyTime} EAT`);
 
   const isCheckedOut = Boolean(
     rawFolio?.status === 'checked_out' ||
@@ -421,8 +421,8 @@ export function normalizeMasterFolioData(bookingInput = {}, folioInput = null, h
   );
   const isCancelled = b.status === 'cancelled';
   const roomClearedLabel = isCheckedOut
-    ? 'YES (Room Cleared / Vacated)'
-    : (isCancelled ? 'CANCELLED (Released)' : 'NO (Active Stay / In-House)');
+    ? 'Yes (Checked Out)'
+    : (isCancelled ? 'Cancelled' : 'No (In-House)');
 
   const paymentState = String(bIn.paymentState || bIn.payment_state || '').trim().toLowerCase();
   const rawCharges = Array.isArray(rawFolio?.charges) ? rawFolio.charges : [];
@@ -443,7 +443,7 @@ export function normalizeMasterFolioData(bookingInput = {}, folioInput = null, h
       const desc = String(
         c?.description ||
         c?.itemName ||
-        (dept === 'kitchen' ? 'Kitchen & Bar Item' : `Room ${b.roomName} - Night ${Math.max(1, roomIdx)}`)
+        (dept === 'kitchen' ? 'Kitchen Item' : `Room ${b.roomName} - Night ${Math.max(1, roomIdx)}`)
       ).trim();
       return {
         id: String(c?.id || `chg-${idx + 1}`),
@@ -471,7 +471,7 @@ export function normalizeMasterFolioData(bookingInput = {}, folioInput = null, h
         id: `chg-room-${i + 1}`,
         businessDay: nightDate,
         department: 'room',
-        description: `Room ${b.roomName}${b.roomTypeName ? ` (${b.roomTypeName})` : ''} - Night ${i + 1} of ${nights}`,
+        description: `Room ${b.roomName} - Night ${i + 1}`,
         amount: nightAmt,
         status: defaultStatus,
         settledPaymentMethod: defaultStatus === 'PAID' ? 'CASH' : '',
@@ -538,29 +538,22 @@ export function normalizeMasterFolioData(bookingInput = {}, folioInput = null, h
   if (depositCredited > 0) {
     paymentRows.push({
       date: checkInDate || 'Check-In',
-      description: 'Pre-Paid Advance Deposit',
-      method: 'FOLIO CREDIT',
+      description: 'Advance Deposit',
+      method: 'Credit',
       amount: depositCredited,
       status: 'Applied',
     });
   }
   for (const p of payments) {
     const mobilePhone = String(p.mobilePushDetails?.phone || p.mobilePushDetails?.phoneNumber || p.mobilePhone || '').trim();
-    const mobileCarrier = String(
-      p.mobilePushDetails?.carrier ||
-      p.mobilePushDetails?.provider ||
-      p.mobilePushDetails?.network ||
-      ''
-    ).trim();
-    const payerSuffix = mobilePhone
-      ? ` (Payer: ${b.guestName} - ${mobilePhone}${mobileCarrier ? ` ${mobileCarrier}` : ''})`
-      : '';
+    const hasRcpt = Boolean(p.receiptNumber && p.receiptNumber !== 'OK');
+    const phoneSuffix = mobilePhone ? ` (${mobilePhone})` : '';
     paymentRows.push({
       date: p.businessDay || checkInDate,
-      description: `Settlement (Receipt ${p.receiptNumber || 'OK'})${payerSuffix}`,
+      description: hasRcpt ? `Receipt ${p.receiptNumber}${phoneSuffix}` : `Payment${phoneSuffix}`,
       method: formatPaymentMethodLabel(p),
       amount: p.amount,
-      status: 'Settled',
+      status: 'Paid',
     });
   }
   if (paidFromCharges > directPayments + depositCredited) {
@@ -568,10 +561,10 @@ export function normalizeMasterFolioData(bookingInput = {}, folioInput = null, h
     if (gapAmt > 0) {
       paymentRows.push({
         date: checkOutFmt.dateStr || checkInDate,
-        description: `Front-Desk Stay Settlement (${b.bookingRef})`,
-        method: 'Reception Settlement',
+        description: 'Reception Payment',
+        method: 'Reception',
         amount: gapAmt,
-        status: 'Settled',
+        status: 'Paid',
       });
     }
   }
@@ -817,7 +810,7 @@ export function generateMasterStayInvoicePdf(bookingInput = {}, folioInput = nul
   const hasPendingBalance = totals.balanceDue > 0;
   const statusLabel = hasPendingBalance
     ? 'BALANCE DUE'
-    : (data.isCheckedOut ? 'SETTLED - CHECKED OUT' : 'SETTLED');
+    : (data.isCheckedOut ? 'PAID - CHECKED OUT' : 'PAID');
   const pillFill = hasPendingBalance ? ROSE_BG : EMERALD_BG;
   const pillBorder = hasPendingBalance ? ROSE_BDR : EMERALD_BDR;
   const pillInk = hasPendingBalance ? ROSE_INK : EMERALD_INK;
@@ -847,7 +840,7 @@ export function generateMasterStayInvoicePdf(bookingInput = {}, folioInput = nul
       drawText('ILONGOSTAN LODGE', brandX, 35.5, 'F4', 19.2, NAVY);
       const branchLine = `${b.hotelName}  |  ${b.hotelAddress}  |  Tel: ${b.hotelPhone}`;
       drawText(clipTextToWidth(branchLine, 290, 'F2', 7.3), brandX, 49.0, 'F2', 7.3, GOLD_INK);
-      drawText('MASTER GUEST STAY FOLIO INVOICE', brandX, 62.5, 'F2', 8.2, NAVY);
+      drawText('MASTER STAY INVOICE', brandX, 62.5, 'F2', 8.2, NAVY);
 
       const pillTextW = measureTextWidth(statusLabel, 'F2', 7.8);
       const pillW = Math.max(106, pillTextW + 32);
@@ -864,7 +857,7 @@ export function generateMasterStayInvoicePdf(bookingInput = {}, folioInput = nul
       drawText(statusLabel, pillX + 23, pillTop + 13.8, 'F2', 7.8, pillInk);
 
       drawTextRight(`Invoice #${data.invoiceNumber}`, PAGE_W - MARGIN_X, 55.5, 'F2', 7.6, NAVY);
-      drawTextRight(`Booking Ref ${b.bookingRef}`, PAGE_W - MARGIN_X, 65.5, 'F1', 7.2, SLATE_500);
+      drawTextRight(`Ref: ${b.bookingRef}`, PAGE_W - MARGIN_X, 65.5, 'F1', 7.2, SLATE_500);
 
       hLine(MARGIN_X, MARGIN_X + 150, 76, GOLD, 1.6);
       hLine(MARGIN_X + 150, PAGE_W - MARGIN_X, 76, BORDER, 0.8);
@@ -873,7 +866,7 @@ export function generateMasterStayInvoicePdf(bookingInput = {}, folioInput = nul
 
     // Compact Continuation Letterhead (Page 2+)
     roundRectFill(MARGIN_X, 18, 3.5, 22, 1.5, GOLD);
-    drawText('ILONGOSTAN LODGE  |  MASTER GUEST STAY FOLIO INVOICE', MARGIN_X + 10, 27.5, 'F4', 10.5, NAVY);
+    drawText('ILONGOSTAN LODGE  |  MASTER STAY INVOICE', MARGIN_X + 10, 27.5, 'F4', 10.5, NAVY);
     drawText(
       clipTextToWidth(`${b.hotelName}  |  Guest: ${b.guestName}  |  Room ${b.roomName}`, 320, 'F1', 7.5),
       MARGIN_X + 10,
@@ -928,7 +921,7 @@ export function generateMasterStayInvoicePdf(bookingInput = {}, folioInput = nul
     while (rowIndex < rows.length) {
       if (chunkNumber > 0) {
         cursorY = startNewPage(true);
-        cursorY = drawSectionHeader(cursorY, `${sectionTitle} (CONTINUED)`, badgeText);
+        cursorY = drawSectionHeader(cursorY, `${sectionTitle} (CONT.)`, badgeText);
       }
 
       const tableTop = cursorY;
@@ -1033,7 +1026,7 @@ export function generateMasterStayInvoicePdf(bookingInput = {}, folioInput = nul
   roundTopBandFill(MARGIN_X, cursorY, CONTENT_W, 3.2, 8, GOLD);
   hLine(MARGIN_X, PAGE_W - MARGIN_X, cursorY + 33, GOLD_LIGHT, 0.75);
 
-  drawText('STAY FOLIO & BOOKING REFERENCE:', MARGIN_X + 12, cursorY + 14.5, 'F2', 6.8, GOLD_INK);
+  drawText('BOOKING REFERENCE', MARGIN_X + 12, cursorY + 14.5, 'F2', 6.8, GOLD_INK);
   const refBanner = (data.stayId && data.stayId !== b.bookingRef && data.stayId !== 'LOCKED')
     ? `${b.bookingRef}   |   Stay ID: ${data.stayId}`
     : b.bookingRef;
@@ -1057,15 +1050,15 @@ export function generateMasterStayInvoicePdf(bookingInput = {}, folioInput = nul
   };
 
   const guestContact = [b.guestPhone, b.guestEmail].filter(Boolean).join('  |  ') || 'Direct Stay';
-  const roomCat = [b.roomTypeName, b.roomFloor].filter(Boolean).join(' - ') || 'Assigned Room';
+  const roomCat = [b.roomTypeName, b.roomFloor].filter(Boolean).join(' - ');
 
-  drawMetaPair(col1X, cursorY + 46, 'GUEST NAME & CONTACT', b.guestName, guestContact, INK, col1MaxW);
-  drawMetaPair(col2X, cursorY + 46, 'ROOM & FLOOR / CATEGORY', `Room ${b.roomName}`, roomCat, INK, col2MaxW);
+  drawMetaPair(col1X, cursorY + 46, 'GUEST', b.guestName, guestContact, INK, col1MaxW);
+  drawMetaPair(col2X, cursorY + 46, 'ROOM', `Room ${b.roomName}`, roomCat, INK, col2MaxW);
 
-  drawMetaPair(col1X, cursorY + 79, 'CHECK-IN DATE & TIME (EAT)', data.checkInDisplay, '', NAVY, col1MaxW);
-  drawMetaPair(col2X, cursorY + 79, 'CHECK-OUT DATE & TIME (EAT)', data.checkOutDisplay, '', NAVY, col2MaxW);
+  drawMetaPair(col1X, cursorY + 79, 'CHECK-IN', data.checkInDisplay, '', NAVY, col1MaxW);
+  drawMetaPair(col2X, cursorY + 79, 'CHECK-OUT', data.checkOutDisplay, '', NAVY, col2MaxW);
 
-  drawMetaPair(col1X, cursorY + 109, 'PAYER NAME', data.payerText, '', INK, col1MaxW);
+  drawMetaPair(col1X, cursorY + 109, 'PAYER', data.payerText, '', INK, col1MaxW);
   drawMetaPair(
     col2X,
     cursorY + 109,
@@ -1088,13 +1081,13 @@ export function generateMasterStayInvoicePdf(bookingInput = {}, folioInput = nul
   vLine(MARGIN_X + thirdW, cursorY + 8, cursorY + topBandH - 8, BORDER, 0.65);
   vLine(MARGIN_X + thirdW * 2, cursorY + 8, cursorY + topBandH - 8, BORDER, 0.65);
 
-  drawText('TOTAL STAY CHARGES', MARGIN_X + 14, cursorY + 18, 'F2', 7.0, SLATE_500);
+  drawText('TOTAL CHARGES', MARGIN_X + 14, cursorY + 18, 'F2', 7.0, SLATE_500);
   drawText(formatTzs(totals.totalCharges), MARGIN_X + 14, cursorY + 38, 'F4', 14.0, NAVY);
 
-  drawText('TOTAL PAID / CREDITED', MARGIN_X + thirdW + 14, cursorY + 18, 'F2', 7.0, SLATE_500);
+  drawText('TOTAL PAID', MARGIN_X + thirdW + 14, cursorY + 18, 'F2', 7.0, SLATE_500);
   drawText(formatTzs(totals.totalPaid), MARGIN_X + thirdW + 14, cursorY + 38, 'F4', 14.0, EMERALD_INK);
 
-  drawText('NET BALANCE DUE', MARGIN_X + thirdW * 2 + 14, cursorY + 18, 'F2', 7.0, SLATE_500);
+  drawText('BALANCE DUE', MARGIN_X + thirdW * 2 + 14, cursorY + 18, 'F2', 7.0, SLATE_500);
   drawText(
     formatTzs(totals.balanceDue),
     MARGIN_X + thirdW * 2 + 14,
@@ -1108,10 +1101,7 @@ export function generateMasterStayInvoicePdf(bookingInput = {}, folioInput = nul
   const breakH = sumCardH - topBandH;
   roundBottomBandFill(MARGIN_X, breakTop, CONTENT_W, breakH, 8, totals.balanceDue > 0 ? GOLD_SOFT_BG : CHAMPAGNE);
   hLine(MARGIN_X, PAGE_W - MARGIN_X, breakTop, GOLD_LIGHT, 0.75);
-  const kitchenPendingLabel = totals.kitchenPending > 0
-    ? formatTzs(totals.kitchenPending)
-    : 'TZS 0 (No Kitchen Pending)';
-  const breakdownLine = `SECTION PENDING BREAKDOWN:   ROOM PENDING: ${formatTzs(totals.roomPending)}   |   KITCHEN PENDING: ${kitchenPendingLabel}`;
+  const breakdownLine = `PENDING:   Room: ${formatTzs(totals.roomPending)}   |   Kitchen & Bar: ${formatTzs(totals.kitchenPending)}`;
   drawText(clipTextToWidth(breakdownLine, CONTENT_W - 24, 'F2', 7.6), MARGIN_X + 12, breakTop + 16.5, 'F2', 7.6, GOLD_INK);
   ops.push(`0.90 w ${rgbStroke(BORDER)} ${roundRectPath(MARGIN_X, cursorY, CONTENT_W, sumCardH, 8)} S`);
 
@@ -1120,24 +1110,24 @@ export function generateMasterStayInvoicePdf(bookingInput = {}, folioInput = nul
   // d) DEPARTMENT SECTION SUMMARY (ROOM vs. KITCHEN)
   cursorY = renderPaginatedTable({
     startY: cursorY,
-    sectionTitle: 'DEPARTMENT SECTION SUMMARY (ROOM vs. KITCHEN)',
-    badgeText: '2 DEPARTMENTS',
+    sectionTitle: 'SUMMARY BY DEPARTMENT',
+    badgeText: '2 SECTIONS',
     headerFill: TABLE_DEPT_HDR,
     headerInk: WHITE,
     striped: false,
     columns: [
-      { label: 'DEPARTMENT SECTION', x: MARGIN_X + 10, maxW: 185 },
-      { label: 'TOTAL CHARGES', x: MARGIN_X + 286, align: 'right', maxW: 85 },
-      { label: 'PAID / SETTLED', x: MARGIN_X + 388, align: 'right', maxW: 88 },
-      { label: 'PENDING BALANCE', x: PAGE_W - MARGIN_X - 10, align: 'right', maxW: 118 },
+      { label: 'DEPARTMENT', x: MARGIN_X + 10, maxW: 185 },
+      { label: 'CHARGES', x: MARGIN_X + 286, align: 'right', maxW: 85 },
+      { label: 'PAID', x: MARGIN_X + 388, align: 'right', maxW: 88 },
+      { label: 'PENDING', x: PAGE_W - MARGIN_X - 10, align: 'right', maxW: 118 },
     ],
     rows: [
       [
-        { text: 'ROOM ACCOMMODATION', font: 'F2', size: 8.0, rgb: NAVY },
+        { text: 'ROOM', font: 'F2', size: 8.0, rgb: NAVY },
         { text: formatTzs(totals.roomChargesTotal), font: 'F1', size: 8.0, rgb: INK },
         { text: formatTzs(totals.roomPaid), font: 'F1', size: 8.0, rgb: EMERALD_INK },
         {
-          text: totals.roomPending > 0 ? `${formatTzs(totals.roomPending)} (ROOM PENDING)` : 'TZS 0 (Settled)',
+          text: totals.roomPending > 0 ? formatTzs(totals.roomPending) : 'TZS 0',
           font: 'F2',
           size: 7.7,
           rgb: totals.roomPending > 0 ? ROSE_INK : EMERALD_INK,
@@ -1148,7 +1138,7 @@ export function generateMasterStayInvoicePdf(bookingInput = {}, folioInput = nul
         { text: formatTzs(totals.kitchenChargesTotal), font: 'F1', size: 8.0, rgb: INK },
         { text: formatTzs(totals.kitchenPaid), font: 'F1', size: 8.0, rgb: EMERALD_INK },
         {
-          text: totals.kitchenPending > 0 ? `${formatTzs(totals.kitchenPending)} (KITCHEN PENDING)` : 'TZS 0 (No Kitchen Pending)',
+          text: totals.kitchenPending > 0 ? formatTzs(totals.kitchenPending) : 'TZS 0',
           font: 'F2',
           size: 7.7,
           rgb: totals.kitchenPending > 0 ? ROSE_INK : SLATE_700,
@@ -1162,16 +1152,16 @@ export function generateMasterStayInvoicePdf(bookingInput = {}, folioInput = nul
   // e) ITEMIZED STAY CHARGES & INCIDENTALS (auto-paginating)
   cursorY = renderPaginatedTable({
     startY: cursorY,
-    sectionTitle: 'ITEMIZED STAY CHARGES & INCIDENTALS',
-    badgeText: `${charges.length} LINE ITEM${charges.length === 1 ? '' : 'S'}`,
+    sectionTitle: 'STAY CHARGES',
+    badgeText: `${charges.length} ITEM${charges.length === 1 ? '' : 'S'}`,
     headerFill: TABLE_CHARGES_HDR,
     headerInk: WHITE,
     striped: true,
     columns: [
       { label: 'DATE', x: MARGIN_X + 10, maxW: 66 },
-      { label: 'DESCRIPTION', x: MARGIN_X + 82, maxW: 206, wrap: true },
+      { label: 'ITEM', x: MARGIN_X + 82, maxW: 206, wrap: true },
       { label: 'DEPT', x: MARGIN_X + 298, maxW: 54 },
-      { label: 'AMOUNT (TZS)', x: MARGIN_X + 432, align: 'right', maxW: 76 },
+      { label: 'AMOUNT', x: MARGIN_X + 432, align: 'right', maxW: 76 },
       { label: 'STATUS', x: PAGE_W - MARGIN_X - 10, align: 'right', maxW: 84 },
     ],
     rows: charges.map(c => {
@@ -1183,7 +1173,7 @@ export function generateMasterStayInvoicePdf(bookingInput = {}, folioInput = nul
         { text: deptUpper, font: 'F2', size: 7.4, rgb: deptUpper === 'KITCHEN' ? GOLD_INK : NAVY },
         { text: formatTzs(c.amount), font: 'F2', size: 7.9, rgb: INK },
         {
-          text: isPaid ? 'PAID' : `PENDING (${deptUpper})`,
+          text: isPaid ? 'PAID' : 'PENDING',
           font: 'F2',
           size: 7.3,
           rgb: isPaid ? EMERALD_INK : ROSE_INK,
@@ -1199,24 +1189,24 @@ export function generateMasterStayInvoicePdf(bookingInput = {}, folioInput = nul
     ? paymentRows
     : [{
         date: b.checkInDate || '-',
-        description: 'No direct payments or advance credits recorded on folio',
-        method: 'Pay at Reception',
+        description: 'No payments recorded',
+        method: '-',
         amount: 0,
-        status: totals.balanceDue > 0 ? 'Pending' : 'Settled',
+        status: totals.balanceDue > 0 ? 'Pending' : 'Paid',
       }];
 
   cursorY = renderPaginatedTable({
     startY: cursorY,
-    sectionTitle: 'PAYMENTS & CREDITS RECORDED',
+    sectionTitle: 'PAYMENTS',
     badgeText: `${paymentRows.length} PAYMENT${paymentRows.length === 1 ? '' : 'S'}`,
     headerFill: TABLE_PAYMENTS_HDR,
     headerInk: WHITE,
     striped: true,
     columns: [
       { label: 'DATE', x: MARGIN_X + 10, maxW: 66 },
-      { label: 'DESCRIPTION', x: MARGIN_X + 82, maxW: 196, wrap: true },
+      { label: 'DETAIL', x: MARGIN_X + 82, maxW: 196, wrap: true },
       { label: 'METHOD', x: MARGIN_X + 288, maxW: 86 },
-      { label: 'AMOUNT (TZS)', x: MARGIN_X + 462, align: 'right', maxW: 82 },
+      { label: 'AMOUNT', x: MARGIN_X + 462, align: 'right', maxW: 82 },
       { label: 'STATUS', x: PAGE_W - MARGIN_X - 10, align: 'right', maxW: 54 },
     ],
     rows: displayPaymentRows.map(p => [
@@ -1239,14 +1229,14 @@ export function generateMasterStayInvoicePdf(bookingInput = {}, folioInput = nul
   roundRectFillStroke(MARGIN_X, cursorY, CONTENT_W, stripH, 7, CHAMPAGNE, GOLD_BORDER, 0.85);
   rectFill(MARGIN_X, cursorY + 4, 3.5, stripH - 8, GOLD);
   drawText(
-    clipTextToWidth(`ASANTE SANA - THANK YOU FOR STAYING AT ${b.hotelName.toUpperCase()}`, CONTENT_W - 24, 'F2', 8.0),
+    clipTextToWidth(`THANK YOU FOR STAYING AT ${b.hotelName.toUpperCase()}`, CONTENT_W - 24, 'F2', 8.0),
     MARGIN_X + 12,
     cursorY + 16,
     'F2',
     8.0,
     NAVY
   );
-  const contactStr = `We look forward to welcoming you again across Dodoma, Mbeya & Dar es Salaam  |  24/7 Desk: ${b.hotelPhone}  |  WhatsApp: +${b.hotelWhatsapp}`;
+  const contactStr = `We hope to welcome you again.  |  Tel: ${b.hotelPhone}  |  WhatsApp: +${b.hotelWhatsapp}`;
   drawText(
     clipTextToWidth(contactStr, CONTENT_W - 24, 'F1', 7.5),
     MARGIN_X + 12,
@@ -1265,7 +1255,7 @@ export function generateMasterStayInvoicePdf(bookingInput = {}, folioInput = nul
 
     hLine(MARGIN_X, PAGE_W - MARGIN_X, 796, BORDER, 0.75);
     drawText(
-      `Ilongostan Lodge Tanzania  |  Master Guest Stay Folio Invoice  |  ${b.bookingRef}`,
+      `Ilongostan Lodge  |  Master Stay Invoice  |  ${b.bookingRef}`,
       MARGIN_X,
       812,
       'F1',
@@ -1310,7 +1300,7 @@ export function generateMasterStayInvoicePdf(bookingInput = {}, folioInput = nul
   objects.push('7 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Times-Roman /Encoding /WinAnsiEncoding >>\nendobj\n');
   // 8: Document Metadata (/Info)
   objects.push(
-    `${INFO_OBJ_ID} 0 obj\n<< /Title (${pdfEscape(`Ilongostan Lodge Master Stay Invoice - ${data.invoiceNumber}`)}) /Author (Ilongostan Lodge) /Subject (${pdfEscape(`${b.hotelName} Room ${b.roomName} Master Guest Stay Folio Invoice`)}) /Creator (Ilongostan Lodge Master Folio System) >>\nendobj\n`
+    `${INFO_OBJ_ID} 0 obj\n<< /Title (${pdfEscape(`Ilongostan Lodge Master Stay Invoice - ${data.invoiceNumber}`)}) /Author (Ilongostan Lodge) /Subject (${pdfEscape(`${b.hotelName} Room ${b.roomName} Master Stay Invoice`)}) /Creator (Ilongostan Lodge) >>\nendobj\n`
   );
 
   // Page, Stream, and Link Annotation objects per page

@@ -966,11 +966,10 @@ const CHECKOUT_BRANCH_PROFILES = {
     phone: '0744306626',
     whatsapp: '255744306626',
     rebookPath: '/dodoma',
-    landmark: "in the heart of Tanzania's capital city, Dodoma",
-    headline: "Asante Sana for Staying With Us in Tanzania's Capital",
-    openingNote: "It was a genuine privilege to welcome you to our flagship capital branch in Dodoma. Whether your visit brought you to Tanzania's capital for executive engagements or a tranquil city retreat, we trust our handcrafted rooms, serene courtyard, and attentive 24/7 reception team made every moment effortless.",
-    closingNote: 'Whenever your schedule brings you back to Dodoma, your preferred suite awaits with instant direct booking and around-the-clock hospitality.',
-    teamSignature: 'The General Manager & Front Desk Team, Ilongostan Lodge Dodoma',
+    headline: 'Asante Sana for Staying With Us',
+    openingNote: 'Thank you for staying with us at Ilongostan Lodge Dodoma. We hope you had a comfortable stay and wish you safe travels ahead.',
+    closingNote: 'We look forward to welcoming you again on your next visit to Dodoma.',
+    teamSignature: 'Ilongostan Lodge Dodoma Team',
   },
   mbeya: {
     slug: 'mbeya',
@@ -981,11 +980,10 @@ const CHECKOUT_BRANCH_PROFILES = {
     phone: '0767306626',
     whatsapp: '255767306626',
     rebookPath: '/mbeya',
-    landmark: 'at 4C4P+69 in the cool Southern Highlands of Mbeya',
-    headline: 'Asante Sana for Visiting Us in the Southern Highlands',
-    openingNote: 'Thank you for making our heritage Southern Highlands branch at 4C4P+69 your home in Mbeya. Surrounded by crisp highland air and quiet courtyard greenery, our entire hospitality team takes deep pride in providing genuine Tanzanian warmth, spotless rooms, and attentive 24/7 care.',
-    closingNote: 'We look forward to welcoming you back to the peaceful Southern Highlands of Mbeya on your next journey south.',
-    teamSignature: 'The General Manager & Hospitality Team, Ilongostan Lodge Mbeya',
+    headline: 'Asante Sana for Staying With Us',
+    openingNote: 'Thank you for staying with us at Ilongostan Lodge Mbeya. We hope you rested well and wish you a safe journey onward.',
+    closingNote: 'We hope to welcome you back whenever you visit Mbeya again.',
+    teamSignature: 'Ilongostan Lodge Mbeya Team',
   },
   dar: {
     slug: 'dar',
@@ -996,11 +994,10 @@ const CHECKOUT_BRANCH_PROFILES = {
     phone: '0759306656',
     whatsapp: '255759306656',
     rebookPath: '/dar',
-    landmark: 'along Airport Rd, minutes from Julius Nyerere International Airport',
-    headline: 'Asante Sana & Safe Travels From Dar es Salaam',
-    openingNote: 'Thank you for choosing Ilongostan Lodge Dar es Salaam on Airport Rd, just minutes from Julius Nyerere International Airport. Whether you paused with us between coastal flights or concluded business in Dar es Salaam, we hope our cool, quiet air-conditioned rooms and 24/7 reception brought calm and comfort to your journey.',
-    closingNote: 'Wishing you smooth onward travels — whenever you land in Dar es Salaam again, our Airport Rd team is ready to welcome you home.',
-    teamSignature: 'The General Manager & Airport Corridor Team, Ilongostan Lodge Dar es Salaam',
+    headline: 'Asante Sana & Safe Travels',
+    openingNote: 'Thank you for staying with us at Ilongostan Lodge Dar es Salaam. We hope you had a restful stay and wish you a smooth, safe trip ahead.',
+    closingNote: 'We would be glad to welcome you again next time you are in Dar es Salaam.',
+    teamSignature: 'Ilongostan Lodge Dar es Salaam Team',
   },
 };
 
@@ -1025,54 +1022,43 @@ export function buildGuestCheckoutThankYouText(booking, folio = null, hotel = nu
   const rebookUrl = `${origin}${profile.rebookPath}`;
   const portalUrl = `${origin}/portal#stays`;
   const balanceText = totals.balanceDue > 0
-    ? `${fmtTzsEmail(totals.balanceDue)} (Balance Due)`
-    : 'TZS 0 (Settled in Full)';
+    ? `${fmtTzsEmail(totals.balanceDue)} (Due)`
+    : 'TZS 0 (Paid)';
 
   return [
-    `ILONGOSTAN LODGE - THANK YOU FOR YOUR STAY & MASTER STAY INVOICE`,
-    `${profile.headline.toUpperCase()}`,
+    `ILONGOSTAN LODGE - MASTER STAY INVOICE`,
     ``,
     `Dear ${b.guestName},`,
     ``,
     profile.openingNote,
     ``,
-    `OFFICIAL MASTER STAY INVOICE ATTACHED (PDF)`,
-    `------------------------------------------`,
-    `Your itemized Master Guest Stay Folio Invoice (${data.filename} | Invoice #${data.invoiceNumber}) is attached to this email for your personal or corporate expense records.`,
+    `Your Master Stay Invoice is attached as a PDF.`,
     ``,
-    `STAY & FOLIO SUMMARY`,
-    `--------------------`,
-    `Booking Reference : ${b.bookingRef}`,
-    `Invoice Number    : ${data.invoiceNumber}`,
-    `Branch            : ${b.hotelName} (${profile.landmark})`,
-    `Room              : Room ${b.roomName}${b.roomTypeName ? ` - ${b.roomTypeName}` : ''}${b.roomFloor ? ` (${b.roomFloor})` : ''}`,
-    `Check-In (EAT)    : ${data.checkInDisplay}`,
-    `Check-Out (EAT)   : ${data.checkOutDisplay}`,
-    `Total Nights      : ${b.nights} night(s)`,
-    `Room Cleared      : ${data.roomClearedLabel}`,
-    `Room Charges      : ${fmtTzsEmail(totals.roomChargesTotal)}`,
-    totals.kitchenChargesTotal > 0 ? `Kitchen & Bar     : ${fmtTzsEmail(totals.kitchenChargesTotal)}` : '',
-    `Total Stay Charges: ${fmtTzsEmail(totals.totalCharges)}`,
-    `Total Paid        : ${fmtTzsEmail(totals.totalPaid)}`,
-    `Balance Status    : ${balanceText}`,
+    `STAY SUMMARY`,
+    `------------`,
+    `Booking Ref  : ${b.bookingRef}`,
+    `Invoice      : ${data.invoiceNumber}`,
+    `Branch       : ${b.hotelName}`,
+    `Room         : Room ${b.roomName}${b.roomTypeName ? ` (${b.roomTypeName})` : ''}`,
+    `Check-In     : ${data.checkInDisplay}`,
+    `Check-Out    : ${data.checkOutDisplay} (${b.nights} night${b.nights > 1 ? 's' : ''})`,
+    totals.kitchenChargesTotal > 0 ? `Room Charges : ${fmtTzsEmail(totals.roomChargesTotal)}` : null,
+    totals.kitchenChargesTotal > 0 ? `Kitchen & Bar: ${fmtTzsEmail(totals.kitchenChargesTotal)}` : null,
+    `Total        : ${fmtTzsEmail(totals.totalCharges)}`,
+    `Paid         : ${fmtTzsEmail(totals.totalPaid)}`,
+    `Balance      : ${balanceText}`,
     ``,
-    `SHARE YOUR FEEDBACK & STAY CONNECTED`,
-    `------------------------------------`,
-    `Your comfort matters deeply to us. Reply directly to this email or message our 24/7 reception team anytime if we can assist with receipts, feedback, or future stays.`,
-    `Direct Rebook (${profile.city})      : ${rebookUrl}`,
-    `Guest Stays & History Portal    : ${portalUrl}`,
-    `24/7 Reception Phone / WhatsApp : ${b.hotelPhone} / +${b.hotelWhatsapp}`,
+    `If you have any questions or feedback, reply to this email or message us on WhatsApp (+${b.hotelWhatsapp}).`,
     ``,
-    `OUR SISTER BRANCHES ACROSS TANZANIA`,
-    `-----------------------------------`,
-    `Dodoma        : ${origin}/dodoma | 0744306626 (+255744306626)`,
-    `Mbeya         : ${origin}/mbeya | 0767306626 (+255767306626)`,
-    `Dar es Salaam : ${origin}/dar | 0759306656 (+255759306656)`,
+    `Book again : ${rebookUrl}`,
+    `My stays   : ${portalUrl}`,
     ``,
     profile.closingNote,
+    ``,
     `Warm regards,`,
     profile.teamSignature,
-  ].filter(line => line !== '').join('\n');
+    `Tel: ${b.hotelPhone} | WhatsApp: +${b.hotelWhatsapp}`,
+  ].filter(line => line !== null).join('\n');
 }
 
 export function buildGuestCheckoutThankYouHtml(booking, folio = null, hotel = null, publicOrigin = 'https://ilongostan.com') {
@@ -1085,19 +1071,8 @@ export function buildGuestCheckoutThankYouHtml(booking, folio = null, hotel = nu
   const waUrl = `https://wa.me/${b.hotelWhatsapp}`;
   const hasBalanceDue = totals.balanceDue > 0;
   const balanceBadge = hasBalanceDue
-    ? `<strong style="color:#be123c;font-size:14px;">${htmlEsc(fmtTzsEmail(totals.balanceDue))}</strong> <span style="color:#be123c;font-size:12px;">(Balance Due)</span>`
-    : `<strong style="color:#047857;font-size:14px;">TZS 0</strong> <span style="color:#047857;font-size:12px;">(Settled in Full &bull; Checked Out)</span>`;
-
-  const sisterCards = Object.values(CHECKOUT_BRANCH_PROFILES).map(br => {
-    const isCurrent = br.slug === profile.slug;
-    return `<td width="33.33%" valign="top" style="padding:6px;">
-      <div style="background:${isCurrent ? '#fffbeb' : '#ffffff'};border:1px solid ${isCurrent ? '#d4a853' : '#e2e8f0'};border-radius:8px;padding:10px 8px;text-align:center;">
-        <div style="font-size:11px;font-weight:700;color:#0b0d18;margin-bottom:3px;">${htmlEsc(br.city)}</div>
-        <div style="font-size:11px;color:#475569;margin-bottom:5px;">${htmlEsc(br.phone)}</div>
-        <a href="${htmlEsc(`${origin}${br.rebookPath}`)}" style="font-size:11px;font-weight:700;color:#8a6a28;text-decoration:none;">Explore &rarr;</a>
-      </div>
-    </td>`;
-  }).join('');
+    ? `<strong style="color:#be123c;font-size:14px;">${htmlEsc(fmtTzsEmail(totals.balanceDue))}</strong> <span style="color:#be123c;font-size:12px;">(Due)</span>`
+    : `<strong style="color:#047857;font-size:14px;">TZS 0</strong> <span style="color:#047857;font-size:12px;">(Paid)</span>`;
 
   return `<!DOCTYPE html>
 <html lang="en">
@@ -1142,56 +1117,52 @@ export function buildGuestCheckoutThankYouHtml(booking, folio = null, hotel = nu
               <p style="margin:0 0 12px;font-size:15px;line-height:1.55;color:#1e293b;">
                 Dear <strong>${htmlEsc(b.guestName)}</strong>,
               </p>
-              <p style="margin:0 0 16px;font-size:14px;line-height:1.65;color:#334155;">
+              <p style="margin:0 0 12px;font-size:14px;line-height:1.6;color:#334155;">
                 ${htmlEsc(profile.openingNote)}
               </p>
-
-              <div style="background:#fffbeb;border:1px solid #d4a853;border-left:4px solid #d4a853;border-radius:10px;padding:13px 15px;margin-bottom:18px;">
-                <div style="font-size:11px;font-weight:700;letter-spacing:1.1px;text-transform:uppercase;color:#8a6a28;margin-bottom:4px;">Master Stay Invoice Attached (PDF)</div>
-                <div style="font-size:13px;line-height:1.5;color:#451a03;">
-                  Your official itemized <strong>Master Guest Stay Folio Invoice</strong> (<strong style="word-break:break-word;">${htmlEsc(data.filename)}</strong>) is attached to this email with your EAT check-in &amp; check-out timestamps, room &amp; incidental charges, and payment records.
-                </div>
-              </div>
+              <p style="margin:0 0 18px;font-size:14px;line-height:1.55;color:#334155;">
+                Your <strong>Master Stay Invoice</strong> is attached as a PDF.
+              </p>
 
               <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#fdfbf7;border:1px solid #e7d9b8;border-radius:10px;margin-bottom:18px;border-collapse:separate;">
                 <tr>
                   <td class="ilo-summary-pad" style="padding:16px 18px;">
-                    <div style="font-size:11px;font-weight:700;color:#8a6a28;letter-spacing:1.2px;text-transform:uppercase;margin-bottom:10px;">Stay Timeline &amp; Master Folio Summary</div>
+                    <div style="font-size:11px;font-weight:700;color:#8a6a28;letter-spacing:1.2px;text-transform:uppercase;margin-bottom:10px;">Stay Summary</div>
                     <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="width:100%;border-collapse:collapse;font-size:13px;color:#0f172a;">
                       <tr>
                         <td class="ilo-kv-label" style="width:118px;white-space:nowrap;color:#64748b;font-size:12px;font-weight:600;padding:7px 12px 7px 0;vertical-align:top;border-bottom:1px solid #f1e8d4;">Booking Ref</td>
-                        <td class="ilo-kv-val" style="padding:7px 0;font-family:'Courier New',Courier,monospace;font-weight:700;color:#0b0d18;border-bottom:1px solid #f1e8d4;">${htmlEsc(b.bookingRef)} <span style="font-family:sans-serif;font-weight:400;color:#64748b;font-size:12px;">(${htmlEsc(data.invoiceNumber)})</span></td>
-                      </tr>
-                      <tr>
-                        <td class="ilo-kv-label" style="width:118px;white-space:nowrap;color:#64748b;font-size:12px;font-weight:600;padding:7px 12px 7px 0;vertical-align:top;border-bottom:1px solid #f1e8d4;">Property &amp; Room</td>
-                        <td class="ilo-kv-val" style="padding:7px 0;border-bottom:1px solid #f1e8d4;"><strong>${htmlEsc(b.hotelName)}</strong> &middot; Room ${htmlEsc(b.roomName)}${b.roomTypeName ? ` (${htmlEsc(b.roomTypeName)})` : ''}</td>
-                      </tr>
-                      <tr>
-                        <td class="ilo-kv-label" style="width:118px;white-space:nowrap;color:#64748b;font-size:12px;font-weight:600;padding:7px 12px 7px 0;vertical-align:top;border-bottom:1px solid #f1e8d4;">Check-In (EAT)</td>
-                        <td class="ilo-kv-val" style="padding:7px 0;border-bottom:1px solid #f1e8d4;"><strong>${htmlEsc(data.checkInDisplay)}</strong></td>
-                      </tr>
-                      <tr>
-                        <td class="ilo-kv-label" style="width:118px;white-space:nowrap;color:#64748b;font-size:12px;font-weight:600;padding:7px 12px 7px 0;vertical-align:top;border-bottom:1px solid #f1e8d4;">Check-Out (EAT)</td>
-                        <td class="ilo-kv-val" style="padding:7px 0;border-bottom:1px solid #f1e8d4;"><strong>${htmlEsc(data.checkOutDisplay)}</strong> <span style="color:#64748b;font-size:12px;">(${b.nights} night${b.nights > 1 ? 's' : ''})</span></td>
+                        <td class="ilo-kv-val" style="padding:7px 0;font-family:'Courier New',Courier,monospace;font-weight:700;color:#0b0d18;border-bottom:1px solid #f1e8d4;">${htmlEsc(b.bookingRef)}</td>
                       </tr>
                       <tr>
                         <td class="ilo-kv-label" style="width:118px;white-space:nowrap;color:#64748b;font-size:12px;font-weight:600;padding:7px 12px 7px 0;vertical-align:top;border-bottom:1px solid #f1e8d4;">Room</td>
-                        <td class="ilo-kv-val" style="padding:7px 0;border-bottom:1px solid #f1e8d4;">${htmlEsc(fmtTzsEmail(totals.roomChargesTotal))}</td>
+                        <td class="ilo-kv-val" style="padding:7px 0;border-bottom:1px solid #f1e8d4;"><strong>Room ${htmlEsc(b.roomName)}</strong>${b.roomTypeName ? ` (${htmlEsc(b.roomTypeName)})` : ''} &middot; ${htmlEsc(b.hotelName)}</td>
+                      </tr>
+                      <tr>
+                        <td class="ilo-kv-label" style="width:118px;white-space:nowrap;color:#64748b;font-size:12px;font-weight:600;padding:7px 12px 7px 0;vertical-align:top;border-bottom:1px solid #f1e8d4;">Check-In</td>
+                        <td class="ilo-kv-val" style="padding:7px 0;border-bottom:1px solid #f1e8d4;"><strong>${htmlEsc(data.checkInDisplay)}</strong></td>
+                      </tr>
+                      <tr>
+                        <td class="ilo-kv-label" style="width:118px;white-space:nowrap;color:#64748b;font-size:12px;font-weight:600;padding:7px 12px 7px 0;vertical-align:top;border-bottom:1px solid #f1e8d4;">Check-Out</td>
+                        <td class="ilo-kv-val" style="padding:7px 0;border-bottom:1px solid #f1e8d4;"><strong>${htmlEsc(data.checkOutDisplay)}</strong> <span style="color:#64748b;font-size:12px;">(${b.nights} night${b.nights > 1 ? 's' : ''})</span></td>
                       </tr>
                       ${totals.kitchenChargesTotal > 0 ? `<tr>
+                        <td class="ilo-kv-label" style="width:118px;white-space:nowrap;color:#64748b;font-size:12px;font-weight:600;padding:7px 12px 7px 0;vertical-align:top;border-bottom:1px solid #f1e8d4;">Room Charges</td>
+                        <td class="ilo-kv-val" style="padding:7px 0;border-bottom:1px solid #f1e8d4;">${htmlEsc(fmtTzsEmail(totals.roomChargesTotal))}</td>
+                      </tr>
+                      <tr>
                         <td class="ilo-kv-label" style="width:118px;white-space:nowrap;color:#64748b;font-size:12px;font-weight:600;padding:7px 12px 7px 0;vertical-align:top;border-bottom:1px solid #f1e8d4;">Kitchen &amp; Bar</td>
                         <td class="ilo-kv-val" style="padding:7px 0;border-bottom:1px solid #f1e8d4;">${htmlEsc(fmtTzsEmail(totals.kitchenChargesTotal))}</td>
                       </tr>` : ''}
                       <tr>
-                        <td class="ilo-kv-label" style="width:118px;white-space:nowrap;color:#64748b;font-size:12px;font-weight:600;padding:7px 12px 7px 0;vertical-align:top;border-bottom:1px solid #f1e8d4;">Total Charges</td>
+                        <td class="ilo-kv-label" style="width:118px;white-space:nowrap;color:#64748b;font-size:12px;font-weight:600;padding:7px 12px 7px 0;vertical-align:top;border-bottom:1px solid #f1e8d4;">Total</td>
                         <td class="ilo-kv-val" style="padding:7px 0;border-bottom:1px solid #f1e8d4;"><strong>${htmlEsc(fmtTzsEmail(totals.totalCharges))}</strong></td>
                       </tr>
                       <tr>
-                        <td class="ilo-kv-label" style="width:118px;white-space:nowrap;color:#64748b;font-size:12px;font-weight:600;padding:7px 12px 7px 0;vertical-align:top;border-bottom:1px solid #f1e8d4;">Total Paid</td>
+                        <td class="ilo-kv-label" style="width:118px;white-space:nowrap;color:#64748b;font-size:12px;font-weight:600;padding:7px 12px 7px 0;vertical-align:top;border-bottom:1px solid #f1e8d4;">Paid</td>
                         <td class="ilo-kv-val" style="padding:7px 0;border-bottom:1px solid #f1e8d4;"><strong style="color:#047857;">${htmlEsc(fmtTzsEmail(totals.totalPaid))}</strong></td>
                       </tr>
                       <tr>
-                        <td class="ilo-kv-label" style="width:118px;white-space:nowrap;color:#64748b;font-size:12px;font-weight:600;padding:9px 12px 2px 0;vertical-align:top;">Balance Status</td>
+                        <td class="ilo-kv-label" style="width:118px;white-space:nowrap;color:#64748b;font-size:12px;font-weight:600;padding:9px 12px 2px 0;vertical-align:top;">Balance</td>
                         <td class="ilo-kv-val" style="padding:8px 0 2px;vertical-align:top;">${balanceBadge}</td>
                       </tr>
                     </table>
@@ -1199,31 +1170,26 @@ export function buildGuestCheckoutThankYouHtml(booking, folio = null, hotel = nu
                 </tr>
               </table>
 
-              <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:12px 14px;margin-bottom:18px;font-size:13px;line-height:1.55;color:#334155;">
-                <strong>We Value Your Stay Feedback:</strong> How was your time at ${htmlEsc(b.hotelName)}? Reply directly to this email or message our 24/7 front desk on <a href="${htmlEsc(waUrl)}" style="color:#047857;font-weight:600;text-decoration:none;">WhatsApp (+${htmlEsc(b.hotelWhatsapp)})</a> &mdash; our General Manager personally reviews every guest note.
-              </div>
-
-              <div style="margin:0 0 18px;">
-                <a class="ilo-cta-btn" href="${htmlEsc(rebookUrl)}" style="display:inline-block;background:#d4a853;color:#0b0d18;text-decoration:none;font-weight:700;font-size:13px;padding:11px 16px;border-radius:8px;margin:0 8px 8px 0;white-space:nowrap;">Book ${htmlEsc(profile.city)} Direct</a><a class="ilo-cta-btn" href="${htmlEsc(portalUrl)}" style="display:inline-block;background:#0b0d18;color:#ffffff;text-decoration:none;font-weight:600;font-size:13px;padding:11px 16px;border-radius:8px;margin:0 0 8px 0;white-space:nowrap;">View My Stays &amp; History</a>
-              </div>
-
-              <p style="margin:0 0 18px;font-size:13px;line-height:1.6;color:#334155;">
-                ${htmlEsc(profile.closingNote)}<br>
-                <strong style="color:#0b0d18;">${htmlEsc(profile.teamSignature)}</strong><br>
-                <span style="font-size:12px;color:#64748b;">24/7 Reception: ${htmlEsc(b.hotelPhone)} &bull; WhatsApp: +${htmlEsc(b.hotelWhatsapp)}</span>
+              <p style="margin:0 0 16px;font-size:13px;line-height:1.55;color:#334155;">
+                If you have any questions or feedback, reply to this email or message us on <a href="${htmlEsc(waUrl)}" style="color:#047857;font-weight:600;text-decoration:none;">WhatsApp (+${htmlEsc(b.hotelWhatsapp)})</a>.
               </p>
 
-              <div style="border-top:1px solid #e2e8f0;padding-top:14px;">
-                <div style="font-size:11px;font-weight:700;color:#64748b;letter-spacing:1px;text-transform:uppercase;margin-bottom:8px;text-align:center;">Our Sister Branches Across Tanzania</div>
-                <table role="presentation" width="100%" cellspacing="0" cellpadding="0">
-                  <tr>${sisterCards}</tr>
-                </table>
+              <div style="margin:0 0 18px;">
+                <a class="ilo-cta-btn" href="${htmlEsc(rebookUrl)}" style="display:inline-block;background:#d4a853;color:#0b0d18;text-decoration:none;font-weight:700;font-size:13px;padding:11px 16px;border-radius:8px;margin:0 8px 8px 0;white-space:nowrap;">Book Again</a><a class="ilo-cta-btn" href="${htmlEsc(portalUrl)}" style="display:inline-block;background:#0b0d18;color:#ffffff;text-decoration:none;font-weight:600;font-size:13px;padding:11px 16px;border-radius:8px;margin:0 0 8px 0;white-space:nowrap;">My Stays</a>
               </div>
+
+              <p style="margin:0;font-size:13px;line-height:1.6;color:#334155;">
+                ${htmlEsc(profile.closingNote)}<br><br>
+                Warm regards,<br>
+                <strong style="color:#0b0d18;">${htmlEsc(profile.teamSignature)}</strong><br>
+                <span style="font-size:12px;color:#64748b;">Tel: ${htmlEsc(b.hotelPhone)} &bull; WhatsApp: +${htmlEsc(b.hotelWhatsapp)}</span>
+              </p>
             </td>
           </tr>
           <tr>
             <td style="background:#f8fafc;padding:14px 20px;border-top:1px solid #e5e7eb;font-size:11px;color:#64748b;text-align:center;">
               &copy; ${new Date().getFullYear()} ILONGOSTAN LODGE &bull; ${htmlEsc(b.hotelAddress)}
+              <div style="margin-top:4px;">Branches: <a href="${htmlEsc(`${origin}/dodoma`)}" style="color:#64748b;text-decoration:none;">Dodoma</a> &bull; <a href="${htmlEsc(`${origin}/mbeya`)}" style="color:#64748b;text-decoration:none;">Mbeya</a> &bull; <a href="${htmlEsc(`${origin}/dar`)}" style="color:#64748b;text-decoration:none;">Dar es Salaam</a></div>
             </td>
           </tr>
         </table>
@@ -1236,8 +1202,8 @@ export function buildGuestCheckoutThankYouHtml(booking, folio = null, hotel = nu
 }
 
 /**
- * Generates the Master Stay Invoice PDF and emails a branch-tailored 5-star thank-you
- * + itemized folio summary strictly ONCE per checked-out booking.
+ * Generates the Master Stay Invoice PDF and emails a branch-tailored thank-you
+ * and stay summary strictly ONCE per checked-out booking.
  */
 export async function sendGuestCheckoutThankYouEmail(
   env,
@@ -1294,7 +1260,7 @@ export async function sendGuestCheckoutThankYouEmail(
   try {
     const pdf = generateMasterStayInvoicePdf(b, folio, hotel, { lodgeSettings, publicOrigin });
     const fromName = stripCrLf(env?.BOOKING_FROM_NAME || 'ILONGOSTAN');
-    const subject = `Thank You for Staying at ${b.hotelName} - Master Stay Invoice (${b.bookingRef})`;
+    const subject = `Thank you for staying at ${b.hotelName} - Master Stay Invoice (${b.bookingRef})`;
     const textBody = buildGuestCheckoutThankYouText(b, folio, hotel, publicOrigin);
     const htmlBody = buildGuestCheckoutThankYouHtml(b, folio, hotel, publicOrigin);
 

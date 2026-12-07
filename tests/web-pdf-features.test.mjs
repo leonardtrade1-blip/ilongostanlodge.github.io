@@ -214,7 +214,13 @@ test('web.pdf #3: Master Stay Invoice PDF builds multi-page vector PDF from HOTE
   assert.ok(raw.startsWith('%PDF-1.4'));
   assert.ok(raw.includes('%%EOF'));
   assert.match(raw, /ILONGOSTAN LODGE DODOMA/);
-  assert.match(raw, /MASTER GUEST STAY FOLIO INVOICE/);
+  assert.match(raw, /MASTER STAY INVOICE/);
+  assert.match(raw, /SUMMARY BY DEPARTMENT/);
+  assert.match(raw, /STAY CHARGES/);
+  assert.match(raw, /PAYMENTS/);
+  assert.match(raw, /Yes \\\(Checked Out\\\)/);
+  assert.match(raw, /PENDING:\s+Room:/);
+  assert.doesNotMatch(raw, /SECTION PENDING BREAKDOWN|No Kitchen Pending|Room Cleared \/ Vacated|Pre-Paid Advance Deposit|MASTER GUEST STAY FOLIO INVOICE/);
   assert.match(raw, /Amina \\\(VIP\\\) \\\\ Test/);
 
   if (HAS_HOTEL_BRIDGE) {
@@ -301,6 +307,7 @@ test('web.pdf #3: Branch-tailored checkout thank-you email differs per branch an
     { slug: 'dar', ref: 'ILO-DAR-TY1', expectedPhrase: /Dar es Salaam|Airport Road|coastal|gateway/i },
   ];
 
+  const branchTexts = {};
   for (const br of branches) {
     const b = {
       bookingRef: br.ref,
@@ -317,11 +324,51 @@ test('web.pdf #3: Branch-tailored checkout thank-you email differs per branch an
     };
     const txt = buildGuestCheckoutThankYouText(b, sampleFolio);
     const html = buildGuestCheckoutThankYouHtml(b, sampleFolio);
+    branchTexts[br.slug] = txt;
     assert.match(txt, br.expectedPhrase);
     assert.match(html, br.expectedPhrase);
     assert.match(txt, /Master Stay Invoice/i);
+    assert.match(txt, /Your Master Stay Invoice is attached as a PDF\./);
+    assert.match(html, /Your <strong>Master Stay Invoice<\/strong> is attached as a PDF\./);
+    assert.match(txt, /Room Charges\s*:[\s\S]*Kitchen & Bar:/);
+    assert.match(html, /Room Charges[\s\S]*Kitchen &amp; Bar/);
     assert.match(html, /TZS\s*184,000/);
+    const bloatedRe = /genuine privilege|flagship capital branch|handcrafted rooms|serene courtyard|Master Stay Invoice Attached|Your official itemized|We Value Your Stay Feedback|General Manager personally reviews|Our Sister Branches Across Tanzania/i;
+    assert.doesNotMatch(txt, bloatedRe);
+    assert.doesNotMatch(html, bloatedRe);
+    const wordCount = txt.trim().split(/\s+/).length;
+    assert.ok(wordCount < 180, `Expected concise checkout email (<180 words) for ${br.slug}, got ${wordCount}`);
   }
+  assert.notEqual(branchTexts.dodoma, branchTexts.mbeya);
+  assert.notEqual(branchTexts.dodoma, branchTexts.dar);
+  assert.notEqual(branchTexts.mbeya, branchTexts.dar);
+
+  const roomOnlyFolio = {
+    totalNights: 2,
+    status: 'checked_out',
+    charges: [
+      { id: 'r1', businessDay: '2026-12-01', department: 'room', description: 'Night 1', amount: 80000, status: 'PAID' },
+      { id: 'r2', businessDay: '2026-12-02', department: 'room', description: 'Night 2', amount: 80000, status: 'PAID' },
+    ],
+    payments: [{ id: 'p1', businessDay: '2026-12-02', amount: 160000, paymentMethod: 'CASH', receiptNumber: 'CS-2' }],
+  };
+  const roomOnlyBooking = {
+    bookingRef: 'ILO-DOD-ROOMONLY',
+    hotelSlug: 'dodoma',
+    roomName: 'SUITE-2',
+    guestName: 'Neema Guest',
+    guestEmail: 'neema@gmail.com',
+    checkInDate: '2026-12-01',
+    checkOutDate: '2026-12-03',
+    nights: 2,
+    pricePerNightTzs: 80000,
+    totalTzs: 160000,
+    status: 'checked_out',
+  };
+  const roomOnlyTxt = buildGuestCheckoutThankYouText(roomOnlyBooking, roomOnlyFolio);
+  const roomOnlyHtml = buildGuestCheckoutThankYouHtml(roomOnlyBooking, roomOnlyFolio);
+  assert.doesNotMatch(roomOnlyTxt, /Room Charges|Kitchen & Bar/);
+  assert.doesNotMatch(roomOnlyHtml, /Room Charges|Kitchen &amp; Bar/);
 
   const captureFetch = async (url, init) => {
     if (String(url).includes('brevo.com')) {
