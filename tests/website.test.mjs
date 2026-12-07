@@ -89,6 +89,7 @@ function makeTestEnv(t, { pmsHandler } = {}) {
   sqlite.exec(fs.readFileSync(path.join(ROOT, 'migrations/0003_hardening.sql'), 'utf8'));
   sqlite.exec(fs.readFileSync(path.join(ROOT, 'migrations/0004_single_booking_email.sql'), 'utf8'));
   sqlite.exec(fs.readFileSync(path.join(ROOT, 'migrations/0005_guest_history_lifecycle.sql'), 'utf8'));
+  sqlite.exec(fs.readFileSync(path.join(ROOT, 'migrations/0006_checkout_invoice_tracking.sql'), 'utf8'));
 
   const db = makeD1Shim(sqlite);
   const bridgeSecret = 'test-bridge-secret-32-bytes-long-abc123';
@@ -3389,16 +3390,16 @@ test('Hotel 06:00 EAT business-day rollover, 13:00 check-in / 10:00 check-out sc
 
   for (const page of ['index.html', 'dodoma.html', 'mbeya.html', 'dar.html', 'portal.html']) {
     const html = fs.readFileSync(path.join(ROOT, 'public', page), 'utf8');
-    assert.match(html, /booking-lifecycle\.js\?v=13\.1/, `${page} missing booking-lifecycle.js?v=13.1`);
-    assert.match(html, /booking-engine\.js\?v=13\.1/, `${page} missing booking-engine.js?v=13.1`);
-    assert.match(html, /qr-pass\.js\?v=13\.1/, `${page} missing qr-pass.js?v=13.1`);
-    assert.match(html, /booking\.css\?v=13\.1/, `${page} missing booking.css?v=13.1`);
+    assert.match(html, /booking-lifecycle\.js\?v=14\.0/, `${page} missing booking-lifecycle.js?v=14.0`);
+    assert.match(html, /booking-engine\.js\?v=14\.0/, `${page} missing booking-engine.js?v=14.0`);
+    assert.match(html, /qr-pass\.js\?v=14\.0/, `${page} missing qr-pass.js?v=14.0`);
+    assert.match(html, /booking\.css\?v=14\.0/, `${page} missing booking.css?v=14.0`);
     assert.equal(/\b(?:14:00|11:00)\b/.test(html), false, `${page} still contains stale 14:00 or 11:00`);
     if (page !== 'portal.html') {
       assert.match(html, /"checkinTime":\s*"13:00"/, `${page} JSON-LD checkinTime must be 13:00`);
       assert.match(html, /"checkoutTime":\s*"10:00"/, `${page} JSON-LD checkoutTime must be 10:00`);
     } else {
-      assert.match(html, /guest-portal\.js\?v=13\.1/, 'portal.html missing guest-portal.js?v=13.1');
+      assert.match(html, /guest-portal\.js\?v=14\.0/, 'portal.html missing guest-portal.js?v=14.0');
     }
   }
 
@@ -3656,6 +3657,7 @@ test('PMS Cancellation/Deletion Provenance & Deduped Status Email: webhook trans
     '0003_hardening.sql',
     '0004_single_booking_email.sql',
     '0005_guest_history_lifecycle.sql',
+    '0006_checkout_invoice_tracking.sql',
   ]) {
     sqlite.exec(fs.readFileSync(path.join(ROOT, 'migrations', m), 'utf8'));
   }
@@ -3819,9 +3821,12 @@ test('Portal History UI, Vault v3 (200 cap + ack), and per-account history helpe
   assert.match(qrPassJs, /ilongostan_acct_hist_v1:/);
   assert.match(qrPassJs, /saveAccountHistoryItem/);
   assert.match(qrPassJs, /replaceAccountHistory/);
-  assert.match(portalJs, /Load Full History from Google/);
+  assert.doesNotMatch(portalJs, /Load Full History from Google|Load \/ Sync Google History|Connect Google Profile|Express Check-In Readiness|Google Guest Profile|Profile Ready/);
+  assert.match(portalJs, /Delete Record/);
+  assert.match(portalJs, /Clear All History/);
+  assert.match(portalJs, /Master Invoice PDF/);
   assert.match(portalJs, /Export History \(\.json\)/);
-  assert.match(portalHtml, /booking-lifecycle\.js\?v=13\.1/);
+  assert.match(portalHtml, /booking-lifecycle\.js\?v=14\.0/);
 
   const vmCtx = {
     Math,
@@ -4132,10 +4137,10 @@ test('Audit #1-5: Guest Portal renders end-to-end in VM without crashes, Vault i
   await new Promise(r => setTimeout(r, 40));
 
   const dashHtml = domMap.get('portalDashboardView').innerHTML;
-  // Bug #1 fix: Overview renders cleanly without ReferenceError, shows custom 11:00 EAT check-out, KPI counts, and Google sync banner
+  // Bug #1 fix: Overview renders cleanly without ReferenceError, shows custom 11:00 EAT check-out, KPI counts, and clean header without manual sync boxes
   assert.match(dashHtml, /Welcome Home, Alice/);
   assert.match(dashHtml, /at 11:00 EAT/);
-  assert.match(dashHtml, /Load \/ Sync Google History/);
+  assert.doesNotMatch(dashHtml, /Load \/ Sync Google History|Connect Google Profile|Express Check-In Readiness|Google Guest Profile|Profile Ready/);
   assert.match(dashHtml, /Completed Stays &rarr;<\/span>\s*<strong class="kpi-value">1<\/strong>/);
   assert.match(dashHtml, /Expired \/ Cancelled &rarr;<\/span>\s*<strong class="kpi-value">2<\/strong>/);
 
@@ -4151,10 +4156,11 @@ test('Audit #1-5: Guest Portal renders end-to-end in VM without crashes, Vault i
   vmCtx.location.hash = '#passes';
   for (const fn of winListeners.get('hashchange') || []) fn();
   const passesHtml = domMap.get('portalDashboardView').innerHTML;
-  assert.match(passesHtml, /ILO-DOD-COMP1/);
-  // 2 server-live cards (ACT1, EXP1) render Download Booking once each; 2 relay-archived cards (COMP1, CANC1) render Print / Save Receipt once each
-  assert.equal((passesHtml.match(/Download Booking/g) || []).length, 2);
-  assert.equal((passesHtml.match(/Print \/ Save Receipt/g) || []).length, 2);
+  assert.match(passesHtml, /ILO-DOD-ACT1/);
+  assert.doesNotMatch(passesHtml, /ILO-DOD-COMP1|ILO-DOD-EXP1|ILO-DOD-CANC1/);
+  // web.pdf #5: #passes renders ONLY active (upcoming/in_house) stay -> 1 server-live card (ACT1) with Download Booking, 0 archived receipts
+  assert.equal((passesHtml.match(/Download Booking/g) || []).length, 1);
+  assert.equal((passesHtml.match(/Print \/ Save Receipt/g) || []).length, 0);
 
   // Bug #3 fix: 404 PDF fetch falls back to window.print() folio instead of downloading broken 404 URL
   const pdfFallbackRes = await vmCtx.IlongostanPass.downloadBookingPdf(mockSessionPayload.bookings[0], { auto: false });
@@ -4207,6 +4213,7 @@ test('Audit #6: Worker online cancel emails guest, /pdf serves owner relay recor
     '0003_hardening.sql',
     '0004_single_booking_email.sql',
     '0005_guest_history_lifecycle.sql',
+    '0006_checkout_invoice_tracking.sql',
   ]) {
     sqlite.exec(fs.readFileSync(path.join(ROOT, 'migrations', m), 'utf8'));
   }

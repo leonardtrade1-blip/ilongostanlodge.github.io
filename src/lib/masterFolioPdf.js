@@ -487,8 +487,12 @@ export function normalizeMasterFolioData(bookingInput = {}, folioInput = null, h
     amount: Math.max(0, Math.round(Number(p?.amount || 0) || 0)),
     paymentMethod: String(p?.paymentMethod || p?.method || 'CASH').trim(),
     receiptNumber: String(p?.receiptNumber || p?.receipt || 'OK').trim(),
-    mobilePhone: String(p?.mobilePhone || '').trim(),
-    mobilePushDetails: p?.mobilePushDetails && typeof p.mobilePushDetails === 'object' ? p.mobilePushDetails : null,
+    mobilePhone: String(p?.mobilePhone || p?.mobilePushDetails?.phone || '').trim(),
+    mobilePushDetails: p?.mobilePushDetails && typeof p.mobilePushDetails === 'object'
+      ? p.mobilePushDetails
+      : (p?.mobileCarrier || p?.mobilePhone
+          ? { carrier: String(p.mobileCarrier || '').trim(), phone: String(p.mobilePhone || '').trim() }
+          : null),
     notes: String(p?.notes || '').trim(),
     timestamp: String(p?.timestamp || '').trim(),
   }));
