@@ -16,7 +16,7 @@
     "mail:rotate-sender": "node scripts/rotate-gmail-sender.mjs"
   },
   "devDependencies": {
-    "wrangler": "^4.170.0"
+    "wrangler": "^4.171.1"
   },
   "dependencies": {
     "qrcode": "^1.5.4"
