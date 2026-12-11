@@ -11,7 +11,7 @@ ILONGOSTAN LODGE has operated hospitality properties across Tanzania since 2012.
 - **URL**: https://ilongostan.com/dodoma
 - **Location**: Dodoma, Tanzania (Capital City Core)
 - **GPS Coordinates**: `-6.1604759, 35.7479078`
-- **Google Maps**: https://www.google.com/maps/search/?api=1&query=-6.1604759,35.7479078
+- **Google Maps**: https://www.google.com/maps/place/?q=place_id:ChIJF2K2AgDlTRgR1ULYpWY2oDA
 - **24/7 Reception / WhatsApp**: `+255 744 306 626` (`0744 306 626`)
 - **Total Rooms**: 17 rooms across Ground, First, and Second floors
 - **Price Range**: TZS 40,000 - TZS 70,000 per night
@@ -47,7 +47,7 @@ ILONGOSTAN LODGE has operated hospitality properties across Tanzania since 2012.
 - **URL**: https://ilongostan.com/dar
 - **Address**: `Airport Rd, Dar es Salaam, Tanzania` (minutes from Julius Nyerere International Airport / JNIA)
 - **GPS Coordinates**: `-6.8724553, 39.2244762`
-- **Google Maps**: https://www.google.com/maps/search/?api=1&query=-6.8724553,39.2244762
+- **Google Maps**: https://www.google.com/maps/place/?q=place_id:ChIJOYxToNtJXBgRDrlUqMvhNno
 - **24/7 Reception / WhatsApp**: `+255 759 306 656` (`0759 306 656`)
 - **Total Rooms**: 13 rooms across Ground Floor (Dg 1, Dg 3, Dg 5, Dg 7, Dg 9, Dg 11, Dg 33, Dg 66) and 1st Floor (Ax640, MD717, Ap710, Ax730, Ax740)
 - **Price Range**: TZS 35,000 - TZS 60,000 per night

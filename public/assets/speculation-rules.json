@@ -1,0 +1,21 @@
+{
+  "prerender": [
+    {
+      "where": {
+        "and": [
+          { "href_matches": ["/", "/dodoma", "/mbeya", "/dar", "/privacy"] },
+          { "not": { "selector_matches": ".no-prerender" } }
+        ]
+      },
+      "eagerness": "moderate"
+    }
+  ],
+  "prefetch": [
+    {
+      "where": {
+        "href_matches": ["/portal", "/portal/*"]
+      },
+      "eagerness": "moderate"
+    }
+  ]
+}

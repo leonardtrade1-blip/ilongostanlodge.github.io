@@ -77,7 +77,7 @@ function makeD1Shim(sqlite) {
 function makeEnv(t, { pmsHandler, dbOverride } = {}) {
   const sqlite = new DatabaseSync(':memory:');
   t.after(() => sqlite.close());
-  for (const m of ['0001_initial_schema.sql', '0002_seed_hotels.sql', '0003_hardening.sql', '0004_single_booking_email.sql', '0005_guest_history_lifecycle.sql', '0006_checkout_invoice_tracking.sql', '0007_query_plan_indexes.sql']) {
+  for (const m of ['0001_initial_schema.sql', '0002_seed_hotels.sql', '0003_hardening.sql', '0004_single_booking_email.sql', '0005_guest_history_lifecycle.sql', '0006_checkout_invoice_tracking.sql', '0007_query_plan_indexes.sql', '0008_com_admin_hub.sql', '0009_archive_daily_staging.sql', '0010_booking_amendments.sql', '0011_booking_modes_and_membership.sql']) {
     sqlite.exec(fs.readFileSync(path.join(ROOT, 'migrations', m), 'utf8'));
   }
   const db = dbOverride || makeD1Shim(sqlite);
@@ -560,7 +560,15 @@ test('PRR Gate 4: Zero full table scans in EXPLAIN QUERY PLAN and <10ms CPU on P
     ['rate_prune', 'DELETE FROM rate_limits WHERE window_start < ?', [1000]],
     ['nonce_prune', 'DELETE FROM bridge_nonces WHERE expires_at < ?', [1000]],
     ['prune_calendar', "DELETE FROM availability_calendar WHERE hotel_id IN ('lodge1', 'lodge2', 'lodge3') AND date < ?", ['2026-12-07']],
-    ['prune_bookings', "SELECT b.id FROM bookings b WHERE (b.status = 'cancelled' AND b.updated_at < ?) OR (b.status = 'checked_out' AND b.updated_at < ?) OR b.check_out_date <= ? LIMIT 300", ['2026-12-07', '2026-12-07', '2026-12-07']],
+    ['prune_bookings', "SELECT b.id FROM bookings b WHERE (b.status = 'cancelled' AND b.updated_at <= ?) OR (b.status = 'checked_out' AND b.updated_at <= ?) OR b.check_out_date <= ? LIMIT 300", ['2026-12-07', '2026-12-07', '2026-12-07']],
+    ['archive_buf_past_dates', 'SELECT DISTINCT log_date FROM archive_day_buffer WHERE log_date < ? ORDER BY log_date ASC LIMIT 90', ['2026-12-08']],
+    ['archive_buf_today', 'SELECT log_date, booking_ref, record_type, hotel_id, hotel_slug, record_json, staged_at FROM archive_day_buffer WHERE log_date = ? ORDER BY staged_at ASC', ['2026-12-08']],
+    ['archive_buf_past_cnt', 'SELECT COUNT(*) AS cnt FROM archive_day_buffer WHERE log_date < ?', ['2026-12-08']],
+    ['archive_buf_del', 'DELETE FROM archive_day_buffer WHERE log_date = ? AND booking_ref = ?', ['2026-12-08', 'ILO-DOD-1']],
+    ['archive_buf_by_ref', 'SELECT record_type, record_json FROM archive_day_buffer WHERE booking_ref = ? LIMIT 1', ['ILO-DOD-1']],
+    ['archive_sys_audit', 'SELECT actor, role, action, target, created_at FROM admin_audit_logs WHERE created_at >= ? AND created_at < ? ORDER BY created_at DESC LIMIT 200', ['2026-12-07T21:00:00Z', '2026-12-08T21:00:00Z']],
+    ['archive_sys_email', 'SELECT status, COUNT(*) AS cnt FROM email_alerts_log WHERE created_at >= ? AND created_at < ? GROUP BY status', ['2026-12-07T21:00:00Z', '2026-12-08T21:00:00Z']],
+    ['archive_sys_retry', 'SELECT status, COUNT(*) AS cnt FROM sync_retry_queue WHERE created_at >= ? AND created_at < ? GROUP BY status', ['2026-12-07T21:00:00Z', '2026-12-08T21:00:00Z']],
     ['prune_email_locks', "DELETE FROM booking_guest_emails WHERE status IN ('sent', 'failed_retryable', 'sending') AND claimed_at < ? AND (sent_at IS NULL OR sent_at < ?) AND booking_ref NOT IN (SELECT booking_ref FROM bookings)", ['2026-12-06', '2026-12-06']],
     ['prune_checkout_locks', "DELETE FROM booking_checkout_emails WHERE status IN ('sent', 'failed_retryable', 'sending') AND claimed_at < ? AND (sent_at IS NULL OR sent_at < ?) AND booking_ref NOT IN (SELECT booking_ref FROM bookings)", ['2026-12-01', '2026-12-01']],
     ['relay_list_or', "SELECT booking_ref, record_json FROM guest_history_relay WHERE (guest_uid = ? AND ? != '') OR (guest_email_hash = ? AND ? != '') ORDER BY created_at DESC LIMIT 200", ['u1', 'u1', 'h1', 'h1']],
@@ -949,10 +957,43 @@ test('SEO Launch Gate: Favicons, Web Manifest, Schema.org JSON-LD, llms.txt, 301
   const robotsRes = await worker.fetch(new Request('https://ilongostan.com/robots.txt'), canonEnv, ctx);
   assert.equal(robotsRes.status, 200);
   const robotsText = await robotsRes.text();
-  for (const bot of ['OAI-SearchBot', 'GPTBot', 'PerplexityBot', 'Google-Extended', 'ClaudeBot']) {
+  for (const bot of ['OAI-SearchBot', 'GPTBot', 'PerplexityBot', 'Google-Extended', 'ClaudeBot', 'Google Favicon']) {
     assert.match(robotsText, new RegExp(`User-agent:\\s*${bot}`));
   }
   assert.match(robotsText, /Sitemap:\s*https:\/\/ilongostan\.com\/sitemap\.xml/);
+
+  // User Request #1 & SEO/AI Overview cleanup + icon link order + visible facts
+  assert.doesNotMatch(indexHtml, /TZS\s*25,?000\/night/i, 'index.html still contains TZS 25,000/night');
+  assert.doesNotMatch(
+    indexHtml.match(/<meta\s+(?:name|property)="(?:description|og:description|twitter:description)"[^>]+>/gi)?.join(' ') || '',
+    /pay on arrival/i,
+    'index.html meta/og/twitter descriptions still contain pay on arrival'
+  );
+  const mbeyaHtml = fs.readFileSync(path.join(ROOT, 'public/mbeya.html'), 'utf8');
+  assert.doesNotMatch(mbeyaHtml, /TZS\s*25,?000\/night/i, 'mbeya.html still contains TZS 25,000/night');
+  assert.doesNotMatch(
+    mbeyaHtml.match(/<meta\s+(?:name|property)="(?:description|og:description|twitter:description)"[^>]+>/gi)?.join(' ') || '',
+    /pay on arrival/i,
+    'mbeya.html meta/og/twitter descriptions still contain pay on arrival'
+  );
+  assert.doesNotMatch(llmsText, /\(pay on arrival\)/i, 'llms.txt tagline still contains (pay on arrival)');
+  assert.match(llmsText, /## What ilongostan\.com Offers/);
+
+  for (const contentPage of ['index.html', 'dodoma.html', 'mbeya.html', 'dar.html']) {
+    const html = fs.readFileSync(path.join(ROOT, 'public', contentPage), 'utf8');
+    assert.match(html, /SpeakableSpecification/, `${contentPage} missing SpeakableSpecification JSON-LD`);
+    assert.match(html, /class="seo-directory-table"/, `${contentPage} missing visible seo-directory-table`);
+    if (contentPage !== 'index.html') {
+      const rmMatch = html.match(/<p[^>]*id="roomDesc"[^>]*>([\s\S]*?)<\/p>/i);
+      assert.ok(rmMatch && rmMatch[1].trim().length > 20, `${contentPage} #roomDesc is empty without JS`);
+    }
+  }
+  for (const page of ['index.html', 'dodoma.html', 'mbeya.html', 'dar.html', 'portal.html', 'privacy.html', '404.html']) {
+    const html = fs.readFileSync(path.join(ROOT, 'public', page), 'utf8');
+    const idx32 = html.indexOf('href="/brand-bed-32x32.png"');
+    const idx192 = html.indexOf('href="/brand-bed-192x192.png"');
+    assert.ok(idx32 > 0 && idx192 > idx32, `${page} must list 32x32 bed icon before 192x192`);
+  }
 
   const smRes = await worker.fetch(new Request('https://ilongostan.com/sitemap.xml'), canonEnv, ctx);
   assert.equal(smRes.status, 200);
@@ -1206,3 +1247,129 @@ test('PRR 2026-12-07 Regressions: booking_locked reconciliation, queue recovery,
     assert.equal(coAvail.available, true);
   }
 });
+
+test('Performance & Portal Zero-Flash Regression Checks', async t => {
+  const fs = await import('node:fs');
+  const { fileURLToPath } = await import('node:url');
+  const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+  const publicDir = path.join(rootDir, 'public');
+
+  // (a) Self-hosted WOFF2 font binaries exist and begin with wOF2 signature
+  for (const fontFile of [
+    'cinzel-latin.woff2',
+    'playfair-display-latin.woff2',
+    'playfair-display-italic-latin.woff2',
+    'inter-latin.woff2',
+  ]) {
+    const fontPath = path.join(publicDir, 'assets', 'fonts', fontFile);
+    assert.ok(fs.existsSync(fontPath), `Missing font file: ${fontFile}`);
+    const bytes = fs.readFileSync(fontPath);
+    assert.ok(bytes.length > 10000, `Font file unexpectedly small: ${fontFile}`);
+    assert.equal(bytes.subarray(0, 4).toString('ascii'), 'wOF2', `Invalid wOF2 magic header in ${fontFile}`);
+  }
+
+  // (b) Responsive hero WebPs exist and are non-empty
+  for (const heroFile of [
+    'IMG-20260330-WA0016-hero.webp',
+    'IMG-20260330-WA0016-hero-mobile.webp',
+    'IMG-20260330-WA0018-hero.webp',
+    'IMG-20260330-WA0018-hero-mobile.webp',
+    'IMG-20260330-WA0015-hero.webp',
+    'IMG-20260330-WA0015-hero-mobile.webp',
+  ]) {
+    const heroPath = path.join(publicDir, 'media', 'tour', heroFile);
+    assert.ok(fs.existsSync(heroPath), `Missing hero WebP: ${heroFile}`);
+    assert.ok(fs.statSync(heroPath).size > 10000, `Hero WebP unexpectedly empty: ${heroFile}`);
+  }
+
+  // (c) Valid speculation-rules.json & zero content-visibility / overflow-anchor / Google Fonts JS injection
+  const specRaw = fs.readFileSync(path.join(publicDir, 'assets', 'speculation-rules.json'), 'utf8');
+  const specJson = JSON.parse(specRaw);
+  assert.ok(Array.isArray(specJson.prerender) && specJson.prerender.length > 0, 'speculation-rules.json missing prerender entries');
+
+  for (const cssFile of ['style.css', 'dodoma.css', 'booking.css']) {
+    const cssText = fs.readFileSync(path.join(publicDir, 'assets', 'css', cssFile), 'utf8');
+    assert.equal(/content-visibility\s*:\s*auto/i.test(cssText), false, `${cssFile} must not use content-visibility: auto`);
+    assert.equal(/overflow-anchor\s*:\s*none/i.test(cssText), false, `${cssFile} must not use overflow-anchor: none`);
+  }
+
+  const siteJsText = fs.readFileSync(path.join(publicDir, 'assets', 'js', 'site.js'), 'utf8');
+  assert.equal(/fonts\.googleapis\.com/i.test(siteJsText), false, 'site.js must not inject Google Fonts dynamically');
+
+  // (d) Worker response headers, speculation rules content-type, and SSR /portal auth zero-flash
+  const { worker, env, ctx } = makeEnv(t);
+  const assetEnv = {
+    ...env,
+    CANONICAL_DOMAIN: 'ilongostan.com',
+    ASSETS: {
+      async fetch(assetReq) {
+        const reqUrl = new URL(assetReq.url);
+        let rel = decodeURIComponent(reqUrl.pathname).replace(/^\/+/, '');
+        if (!rel) rel = 'index.html';
+        else if (!rel.includes('.')) rel = `${rel}.html`;
+        const fullPath = path.join(publicDir, rel);
+        if (!fs.existsSync(fullPath)) {
+          return new Response('Not Found', { status: 404 });
+        }
+        const ext = path.extname(fullPath).toLowerCase();
+        const type = ext === '.html' ? 'text/html; charset=utf-8'
+          : ext === '.json' ? 'application/json'
+          : 'application/octet-stream';
+        return new Response(fs.readFileSync(fullPath), { status: 200, headers: { 'Content-Type': type } });
+      },
+    },
+  };
+
+  const specRes = await worker.fetch(new Request('https://ilongostan.com/assets/speculation-rules.json'), assetEnv, ctx);
+  assert.equal(specRes.status, 200);
+  assert.match(specRes.headers.get('content-type') || '', /^application\/speculationrules\+json/i);
+
+  const homeRes = await worker.fetch(new Request('https://ilongostan.com/'), assetEnv, ctx);
+  assert.equal(homeRes.status, 200);
+  assert.equal(homeRes.headers.get('speculation-rules'), '"/assets/speculation-rules.json"');
+  assert.match(homeRes.headers.get('link') || '', /cinzel-latin\.woff2/);
+  assert.match(homeRes.headers.get('cache-control') || '', /s-maxage=300/);
+
+  const portalAnonRes = await worker.fetch(new Request('https://ilongostan.com/portal'), assetEnv, ctx);
+  assert.equal(portalAnonRes.status, 200);
+  assert.match(portalAnonRes.headers.get('cache-control') || '', /^private,\s*no-cache/i);
+  assert.match(portalAnonRes.headers.get('vary') || '', /Cookie/i);
+  const portalAnonHtml = await portalAnonRes.text();
+  assert.equal(portalAnonHtml.includes('portal-is-authed'), false, 'Anonymous /portal must not include portal-is-authed');
+
+  const unverifiedCookie = buildGuestCookieHeader(
+    issueGuestSessionToken({
+      uid: 'edge_test',
+      email: 'edge@example.com',
+      authProvider: 'edge_password',
+      emailVerified: false,
+    }, assetEnv),
+    3600
+  ).split(';')[0];
+  const portalUnverifiedRes = await worker.fetch(
+    new Request('https://ilongostan.com/portal', { headers: { Cookie: unverifiedCookie } }),
+    assetEnv,
+    ctx
+  );
+  assert.equal((await portalUnverifiedRes.text()).includes('portal-is-authed'), false, 'Non-firebase cookie must not trigger portal-is-authed');
+
+  const fbCookie = buildGuestCookieHeader(
+    issueGuestSessionToken({
+      uid: 'fb_ssr_test',
+      email: 'ssr.guest@gmail.com',
+      authProvider: 'firebase',
+      emailVerified: true,
+    }, assetEnv),
+    3600
+  ).split(';')[0];
+  const portalAuthedRes = await worker.fetch(
+    new Request('https://ilongostan.com/portal', { headers: { Cookie: fbCookie } }),
+    assetEnv,
+    ctx
+  );
+  assert.equal(portalAuthedRes.status, 200);
+  assert.match(portalAuthedRes.headers.get('cache-control') || '', /^private,\s*no-cache/i);
+  const portalAuthedHtml = await portalAuthedRes.text();
+  assert.match(portalAuthedHtml, /<html\b[^>]*class="[^"]*\bportal-is-authed\b/i, 'Verified Firebase session must inject portal-is-authed on /portal');
+});
+

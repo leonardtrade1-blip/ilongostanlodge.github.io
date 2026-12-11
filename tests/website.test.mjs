@@ -91,6 +91,10 @@ function makeTestEnv(t, { pmsHandler } = {}) {
   sqlite.exec(fs.readFileSync(path.join(ROOT, 'migrations/0005_guest_history_lifecycle.sql'), 'utf8'));
   sqlite.exec(fs.readFileSync(path.join(ROOT, 'migrations/0006_checkout_invoice_tracking.sql'), 'utf8'));
   sqlite.exec(fs.readFileSync(path.join(ROOT, 'migrations/0007_query_plan_indexes.sql'), 'utf8'));
+  sqlite.exec(fs.readFileSync(path.join(ROOT, 'migrations/0008_com_admin_hub.sql'), 'utf8'));
+  sqlite.exec(fs.readFileSync(path.join(ROOT, 'migrations/0009_archive_daily_staging.sql'), 'utf8'));
+  sqlite.exec(fs.readFileSync(path.join(ROOT, 'migrations/0010_booking_amendments.sql'), 'utf8'));
+  sqlite.exec(fs.readFileSync(path.join(ROOT, 'migrations/0011_booking_modes_and_membership.sql'), 'utf8'));
 
   const db = makeD1Shim(sqlite);
   const bridgeSecret = 'test-bridge-secret-32-bytes-long-abc123';
@@ -2119,7 +2123,8 @@ test('Booking PDF endpoints, signed-in ILONGOSTAN Gmail API delivery, Apps Scrip
   const mailEnv = {
     ...env,
     BOOKING_FROM_NAME: 'ILONGOSTAN',
-    GMAIL_SENDER_EMAIL: 'leonardtrade1@gmail.com',
+    GMAIL_SENDER_EMAIL: 'ilongostanhotels@gmail.com',
+    NO_REPLY_EMAIL: 'noreply@ilongostan.com',
     GMAIL_CLIENT_ID: 'cid-123',
     GMAIL_CLIENT_SECRET: 'csec-456',
     GMAIL_REFRESH_TOKEN: 'rtok-789',
@@ -2206,9 +2211,12 @@ test('Booking PDF endpoints, signed-in ILONGOSTAN Gmail API delivery, Apps Scrip
 
   const gmailCall = capturedPayloads.findLast(c => c.provider === 'gmail_api');
   const decodedMime = Buffer.from(gmailCall.bodyObj.raw, 'base64url').toString('utf8');
-  assert.match(decodedMime, /^From: ILONGOSTAN <leonardtrade1@gmail\.com>/m);
+  assert.match(decodedMime, /^From: ILONGOSTAN <ilongostanhotels@gmail\.com>/m);
   assert.match(decodedMime, /^To: <guest\.signedin@gmail\.com>/m);
-  assert.match(decodedMime, /^Reply-To: <ilongostanhotels@gmail\.com>/m);
+  assert.match(decodedMime, /^Reply-To: <noreply@ilongostan\.com>/m);
+  assert.match(decodedMime, /^Auto-Submitted: auto-generated/m);
+  assert.match(decodedMime, /^X-Auto-Response-Suppress: All/m);
+  assert.doesNotMatch(decodedMime, /leonardtrade1@gmail\.com/i);
   assert.match(decodedMime, /Content-Type: application\/pdf; name="Ilongostan-ILO-DOD-/);
   assert.match(decodedMime, /JVBERi0xLjQK/); // "%PDF-1.4\n" base64 prefix inside attachment!
 
@@ -2839,14 +2847,36 @@ test('Urgent-only staff alerts & inbound anti-noise filtering protect ilongostan
   }
   assert.equal(sentStaffPayloads.length, 0);
 
-  // 2. Urgent events (NEW_BOOKING, CANCELLED_BOOKING) dispatch normally
+  // 2. Both NEW_BOOKING and CANCELLED_BOOKING are skipped for business inbox (PMS tracks them automatically; confirmations go to guests), while SYSTEM_ALERT dispatches normally
   const newRes = await sendStaffBookingEmail(staffEnv, db, sampleBooking, hotel, 'NEW_BOOKING');
   const cancelRes = await sendStaffBookingEmail(staffEnv, db, sampleBooking, hotel, 'CANCELLED_BOOKING');
-  assert.equal(newRes.status, 'sent');
-  assert.equal(cancelRes.status, 'sent');
-  assert.equal(sentStaffPayloads.length, 2);
-  assert.match(sentStaffPayloads[0].subject, /^\[NEW BOOKING\]/);
-  assert.match(sentStaffPayloads[1].subject, /^\[CANCELLED\]/);
+  const sysRes = await sendStaffBookingEmail(staffEnv, db, { subject: '[SYSTEM ALERT] Daily Audit Notice', message: 'Audit check ok' }, hotel, 'SYSTEM_ALERT');
+  assert.equal(newRes.provider, 'filtered');
+  assert.equal(newRes.status, 'skipped_sender_owned');
+  assert.equal(cancelRes.provider, 'filtered');
+  assert.equal(cancelRes.status, 'skipped_sender_owned');
+  assert.equal(sysRes.status, 'sent');
+  assert.equal(sentStaffPayloads.length, 1);
+  assert.match(sentStaffPayloads[0].subject, /^\[SYSTEM ALERT\]/);
+
+  // 2b. Inbound replies to noreply@ilongostan.com are rejected and NEVER forwarded
+  const rejectedReasons = [];
+  const noreplyForwarded = [];
+  const noreplyRes = await handleInboundEmailMessage({
+    from: 'Guest <amina@gmail.com>',
+    to: 'noreply@ilongostan.com',
+    headers: new Headers({ subject: 'Re: ILONGOSTAN - Booking Confirmation' }),
+    setReject(reason) {
+      rejectedReasons.push(reason);
+    },
+    async forward(addr) {
+      noreplyForwarded.push(addr);
+    },
+  }, env);
+  assert.deepEqual(noreplyRes, { forwarded: false, rejected: true, status: 'rejected_noreply' });
+  assert.equal(noreplyForwarded.length, 0);
+  assert.equal(rejectedReasons.length, 1);
+  assert.match(rejectedReasons[0], /does not accept replies/i);
 
   // 3. Human guest email forwards to ilongostanhotels@gmail.com
   const forwardedTo = [];
@@ -2925,7 +2955,7 @@ test('Hotel 06:00 EAT business-day rollover, 13:00 check-in / 10:00 check-out sc
   let simulatedNowMs = Date.parse('2026-04-14T02:50:00Z'); // 05:50 EAT on Apr 14
   const sqlite = new DatabaseSync(':memory:');
   t.after(() => sqlite.close());
-  for (const m of ['0001_initial_schema.sql', '0002_seed_hotels.sql', '0003_hardening.sql', '0004_single_booking_email.sql']) {
+  for (const m of ['0001_initial_schema.sql', '0002_seed_hotels.sql', '0003_hardening.sql', '0004_single_booking_email.sql', '0005_guest_history_lifecycle.sql', '0006_checkout_invoice_tracking.sql', '0007_query_plan_indexes.sql', '0008_com_admin_hub.sql', '0009_archive_daily_staging.sql', '0010_booking_amendments.sql', '0011_booking_modes_and_membership.sql']) {
     sqlite.exec(fs.readFileSync(path.join(ROOT, 'migrations', m), 'utf8'));
   }
   const db = makeD1Shim(sqlite);
@@ -3391,16 +3421,16 @@ test('Hotel 06:00 EAT business-day rollover, 13:00 check-in / 10:00 check-out sc
 
   for (const page of ['index.html', 'dodoma.html', 'mbeya.html', 'dar.html', 'portal.html']) {
     const html = fs.readFileSync(path.join(ROOT, 'public', page), 'utf8');
-    assert.match(html, /booking-lifecycle\.js\?v=14\.0/, `${page} missing booking-lifecycle.js?v=14.0`);
-    assert.match(html, /booking-engine\.js\?v=14\.3/, `${page} missing booking-engine.js?v=14.3`);
-    assert.match(html, /qr-pass\.js\?v=14\.0/, `${page} missing qr-pass.js?v=14.0`);
-    assert.match(html, /booking\.css\?v=14\.3/, `${page} missing booking.css?v=14.3`);
+    assert.match(html, /booking-lifecycle\.js\?v=15\.2/, `${page} missing booking-lifecycle.js?v=15.2`);
+    assert.match(html, /booking-engine\.js\?v=16\.0/, `${page} missing booking-engine.js?v=16.0`);
+    assert.match(html, /qr-pass\.js\?v=15\.2/, `${page} missing qr-pass.js?v=15.2`);
+    assert.match(html, /booking\.css\?v=16\.0/, `${page} missing booking.css?v=16.0`);
     assert.equal(/\b(?:14:00|11:00)\b/.test(html), false, `${page} still contains stale 14:00 or 11:00`);
     if (page !== 'portal.html') {
       assert.match(html, /"checkinTime":\s*"13:00"/, `${page} JSON-LD checkinTime must be 13:00`);
       assert.match(html, /"checkoutTime":\s*"10:00"/, `${page} JSON-LD checkoutTime must be 10:00`);
     } else {
-      assert.match(html, /guest-portal\.js\?v=14\.1/, 'portal.html missing guest-portal.js?v=14.1');
+      assert.match(html, /guest-portal\.js\?v=16\.0/, 'portal.html missing guest-portal.js?v=16.0');
     }
   }
 
@@ -3431,7 +3461,7 @@ test('Hotel 06:00 EAT business-day rollover, 13:00 check-in / 10:00 check-out sc
   assert.equal(typeof safeNoop.close, 'function');
 });
 
-test('Lifecycle Engine Parity: server and browser enforce 21:00 EAT unpaid hold, late-night 06:00 EAT grace, paid checkout hold, checked-in stays, and all cancel sources', () => {
+test('Lifecycle Engine Parity: website expires non-checked-in bookings at checkOutTime EAT, checked-in until checkout, and all cancel sources', () => {
   const lifecycleSrc = fs.readFileSync(path.join(ROOT, 'public/assets/js/booking-lifecycle.js'), 'utf8');
   const vmCtx = { Math, Date, String, Number, Boolean, Array, Object, Set, Map, JSON };
   vm.createContext(vmCtx);
@@ -3460,39 +3490,39 @@ test('Lifecycle Engine Parity: server and browser enforce 21:00 EAT unpaid hold,
       tone: 'confirmed',
     },
     {
-      name: 'unpaid at 21:00 EAT -> expired',
+      name: 'unpaid at 21:30 EAT on check-in day still active until checkout -> upcoming',
       booking: baseUnpaid,
-      nowMs: Date.parse('2027-07-10T21:00:00+03:00'),
-      phase: 'expired',
-      isTerminal: true,
-      tone: 'expired',
-    },
-    {
-      name: 'late unpaid created >= 21:00 EAT holds until 06:00 EAT rollover',
-      booking: { ...baseUnpaid, bookingRef: 'ILO-DOD-LC-LATE', createdAt: '2027-07-10T22:15:00+03:00' },
-      nowMs: Date.parse('2027-07-11T05:45:00+03:00'),
+      nowMs: Date.parse('2027-07-10T21:30:00+03:00'),
       phase: 'upcoming',
       isTerminal: false,
       tone: 'confirmed',
     },
     {
-      name: 'late unpaid after 06:00 EAT next morning -> expired',
-      booking: { ...baseUnpaid, bookingRef: 'ILO-DOD-LC-LATE2', createdAt: '2027-07-10T22:15:00+03:00' },
-      nowMs: Date.parse('2027-07-11T06:05:00+03:00'),
+      name: 'unpaid just before checkOutDate 10:00 EAT -> upcoming',
+      booking: baseUnpaid,
+      nowMs: Date.parse('2027-07-12T09:59:00+03:00'),
+      phase: 'upcoming',
+      isTerminal: false,
+      tone: 'confirmed',
+    },
+    {
+      name: 'unpaid at checkOutDate 10:00 EAT if not checked in -> expired',
+      booking: baseUnpaid,
+      nowMs: Date.parse('2027-07-12T10:00:00+03:00'),
       phase: 'expired',
       isTerminal: true,
       tone: 'expired',
     },
     {
-      name: 'partial deposit still expires at 21:00 EAT',
+      name: 'partial deposit stays active past 21:00 EAT and expires at checkOutDate 10:00 EAT',
       booking: { ...baseUnpaid, bookingRef: 'ILO-DOD-LC-PART', status: 'deposit_paid', paymentState: 'partial' },
-      nowMs: Date.parse('2027-07-10T21:10:00+03:00'),
+      nowMs: Date.parse('2027-07-12T10:05:00+03:00'),
       phase: 'expired',
       isTerminal: true,
       tone: 'expired',
     },
     {
-      name: 'full paid holds past 21:00 EAT until checkOutDate 10:00 EAT',
+      name: 'full paid holds until checkOutDate 10:00 EAT',
       booking: { ...baseUnpaid, bookingRef: 'ILO-DOD-LC-PAID', status: 'deposit_paid', paymentState: 'paid' },
       nowMs: Date.parse('2027-07-12T09:30:00+03:00'),
       phase: 'upcoming',
@@ -3545,9 +3575,9 @@ test('Lifecycle Engine Parity: server and browser enforce 21:00 EAT unpaid hold,
     assert.equal(srv.isTerminal, true);
   }
 
-  // Deterministic transition timestamp & merge preference ordering
+  // Deterministic transition timestamp (check-out time 10:00 EAT) & merge preference ordering
   const nextMs = nextTransitionMs([baseUnpaid], Date.parse('2027-07-10T20:00:00+03:00'));
-  assert.equal(nextMs, Date.parse('2027-07-10T21:00:00+03:00'));
+  assert.equal(nextMs, Date.parse('2027-07-12T10:00:00+03:00'));
   const merged = mergeBookingRecords(
     { bookingRef: 'ILO-MERGE-1', status: 'confirmed_unpaid', guestEmail: 'a@gmail.com' },
     { bookingRef: 'ILO-MERGE-1', status: 'checked_in', checkedInAt: '2027-07-10T14:00:00Z' }
@@ -3660,6 +3690,10 @@ test('PMS Cancellation/Deletion Provenance & Deduped Status Email: webhook trans
     '0005_guest_history_lifecycle.sql',
     '0006_checkout_invoice_tracking.sql',
     '0007_query_plan_indexes.sql',
+    '0008_com_admin_hub.sql',
+    '0009_archive_daily_staging.sql',
+    '0010_booking_amendments.sql',
+    '0011_booking_modes_and_membership.sql',
   ]) {
     sqlite.exec(fs.readFileSync(path.join(ROOT, 'migrations', m), 'utf8'));
   }
@@ -3754,13 +3788,16 @@ test('PMS Cancellation/Deletion Provenance & Deduped Status Email: webhook trans
   assert.equal(r2.status, 200);
   assert.equal(sentEmails.length, 3);
 
-  const rowHc = sqlite.prepare("SELECT status, cancel_source, cancel_note FROM bookings WHERE booking_ref = 'ILO-DOD-HCANC'").get();
-  assert.equal(rowHc.status, 'cancelled');
-  assert.equal(rowHc.cancel_source, 'hotel_cancel');
-  assert.equal(rowHc.cancel_note, 'Scheduled generator upgrade');
+  const rowHcBuf = sqlite.prepare("SELECT record_type, record_json FROM archive_day_buffer WHERE booking_ref = 'ILO-DOD-HCANC'").get();
+  assert.ok(rowHcBuf, 'Cancelled booking should immediately move to archive_day_buffer');
+  assert.equal(rowHcBuf.record_type, 'cancelled');
+  const hcParsed = JSON.parse(rowHcBuf.record_json);
+  assert.equal(hcParsed.cancelSource, 'hotel_cancel');
+  assert.equal(hcParsed.cancelNote, 'Scheduled generator upgrade');
+  assert.equal(sqlite.prepare("SELECT id FROM bookings WHERE booking_ref = 'ILO-DOD-HCANC'").get(), undefined);
 });
 
-test('Expired Booking Guard & Online Cancel Provenance: expired reservations reject cancel/arrival with 409 BOOKING_EXPIRED while active online cancel stamps guest_online', async t => {
+test('Expired Booking Guard & Online Cancel Provenance: expired reservations reject cancel/arrival with 409 BOOKING_EXPIRED while active online cancel immediately archives with guest_online', async t => {
   const { worker, env, ctx, sqlite } = makeTestEnv(t, {
     pmsHandler: async () => Response.json({ ok: true, cancelled: true }),
   });
@@ -3774,17 +3811,18 @@ test('Expired Booking Guard & Online Cancel Provenance: expired reservations rej
   };
   const cookie = buildGuestCookieHeader(issueGuestSessionToken(owner, env), 3600).split(';')[0];
 
-  // Yesterday's unpaid booking -> past 21:00 EAT deadline (expired)
-  const yesterdayEat = addDaysIso(hotelBusinessDayEatIso(), -1);
+  // Check-out date 2 days ago -> past 10:00 EAT check-out deadline (expired)
+  const threeDaysAgo = addDaysIso(hotelBusinessDayEatIso(), -3);
+  const twoDaysAgo = addDaysIso(hotelBusinessDayEatIso(), -2);
   const todayEat = hotelBusinessDayEatIso();
   const futureIn = addDaysIso(todayEat, 7);
   const futureOut = addDaysIso(todayEat, 9);
-  const oldCreated = `${yesterdayEat}T10:00:00+03:00`;
+  const oldCreated = `${threeDaysAgo}T10:00:00+03:00`;
 
   sqlite.prepare(
     `INSERT INTO bookings(id, booking_ref, idempotency_key, hotel_id, room_type_id, room_id, room_name, guest_name, guest_phone, guest_email, guest_uid, check_in_date, check_out_date, nights, price_per_night_tzs, total_tzs, status, payment_state, created_at, updated_at)
      VALUES('b_exp_1', 'ILO-DOD-EXPIRED1', 'kexp1', 'lodge3', 'lodge3-standard', 'l3r1', 'DO-640', 'Guard Guest', '0744111333', 'guard.guest@gmail.com', 'fb:guard-guest', ?, ?, 1, 40000, 40000, 'confirmed_unpaid', 'unpaid', ?, ?)`
-  ).run(yesterdayEat, todayEat, oldCreated, oldCreated);
+  ).run(threeDaysAgo, twoDaysAgo, oldCreated, oldCreated);
   sqlite.prepare(
     `INSERT INTO bookings(id, booking_ref, idempotency_key, hotel_id, room_type_id, room_id, room_name, guest_name, guest_phone, guest_email, guest_uid, check_in_date, check_out_date, nights, price_per_night_tzs, total_tzs, status, payment_state, created_at, updated_at)
      VALUES('b_act_1', 'ILO-DOD-ACTIVE1', 'kact1', 'lodge3', 'lodge3-standard', 'l3r2', 'DO-J9', 'Guard Guest', '0744111333', 'guard.guest@gmail.com', 'fb:guard-guest', ?, ?, 2, 50000, 100000, 'confirmed_unpaid', 'unpaid', ?, ?)`
@@ -3800,16 +3838,21 @@ test('Expired Booking Guard & Online Cancel Provenance: expired reservations rej
     assert.equal((await res.json()).code, 'BOOKING_EXPIRED');
   }
 
-  // Active online cancel stamps cancel_source = 'guest_online'
+  // Active online cancel stamps cancel_source = 'guest_online', wipes from live bookings, stages into archive_day_buffer & relays to guest_history_relay
   const cancelOk = await worker.fetch(new Request('https://web.test/api/bookings/ILO-DOD-ACTIVE1/cancel', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Cookie: cookie, Origin: 'https://web.test' },
     body: JSON.stringify({ reason: 'Trip rescheduled' }),
   }), env, ctx);
   assert.equal(cancelOk.status, 200);
-  const cancelledRow = sqlite.prepare("SELECT status, cancel_source FROM bookings WHERE booking_ref = 'ILO-DOD-ACTIVE1'").get();
-  assert.equal(cancelledRow.status, 'cancelled');
-  assert.equal(cancelledRow.cancel_source, 'guest_online');
+  assert.equal(sqlite.prepare("SELECT id FROM bookings WHERE booking_ref = 'ILO-DOD-ACTIVE1'").get(), undefined);
+  const cancelledBuf = sqlite.prepare("SELECT record_type, record_json FROM archive_day_buffer WHERE booking_ref = 'ILO-DOD-ACTIVE1'").get();
+  assert.ok(cancelledBuf);
+  assert.equal(cancelledBuf.record_type, 'cancelled');
+  assert.equal(JSON.parse(cancelledBuf.record_json).cancelSource, 'guest_online');
+  const cancelledRelay = sqlite.prepare("SELECT final_phase, record_json FROM guest_history_relay WHERE booking_ref = 'ILO-DOD-ACTIVE1'").get();
+  assert.ok(cancelledRelay);
+  assert.equal(JSON.parse(cancelledRelay.record_json).cancelSource, 'guest_online');
 });
 
 test('Portal History UI, Vault v3 (200 cap + ack), and per-account history helpers render cleanly without banned jargon', () => {
@@ -3828,7 +3871,7 @@ test('Portal History UI, Vault v3 (200 cap + ack), and per-account history helpe
   assert.match(portalJs, /Clear All History/);
   assert.match(portalJs, /Master Invoice PDF/);
   assert.match(portalJs, /Export History \(\.json\)/);
-  assert.match(portalHtml, /booking-lifecycle\.js\?v=14\.0/);
+  assert.match(portalHtml, /booking-lifecycle\.js\?v=15\.2/);
 
   const vmCtx = {
     Math,
@@ -4217,6 +4260,10 @@ test('Audit #6: Worker online cancel emails guest, /pdf serves owner relay recor
     '0005_guest_history_lifecycle.sql',
     '0006_checkout_invoice_tracking.sql',
     '0007_query_plan_indexes.sql',
+    '0008_com_admin_hub.sql',
+    '0009_archive_daily_staging.sql',
+    '0010_booking_amendments.sql',
+    '0011_booking_modes_and_membership.sql',
   ]) {
     sqlite.exec(fs.readFileSync(path.join(ROOT, 'migrations', m), 'utf8'));
   }

@@ -103,6 +103,25 @@ export function normalizePdfBooking(booking = {}, hotel = null, extras = {}) {
     ? booking.lateNightNotice
     : (explicitCreatedAt ? getBookingLateNightInfo({ createdAt: explicitCreatedAt, checkInDate, checkOutDate }) : null);
 
+  const status = String(booking.status || 'confirmed_unpaid').trim().toLowerCase();
+  const rawPay = String(booking.paymentState || booking.payment_state || '').trim().toLowerCase();
+  const paymentState = (rawPay === 'paid' || rawPay === 'partial' || rawPay === 'unpaid')
+    ? rawPay
+    : (status === 'deposit_paid' || status === 'guaranteed_deposit' ? 'partial' : 'unpaid');
+  const depositAmountTzs = Math.max(0, Math.round(Number(booking.depositAmountTzs ?? booking.deposit_amount_tzs ?? 0) || 0));
+  const revision = Math.max(1, Math.round(Number(booking.revision || 1) || 1));
+  const lastAmendedAt = String(booking.lastAmendedAt || booking.last_amended_at || '').trim();
+  let amendmentHistory = [];
+  if (Array.isArray(booking.amendmentHistory)) {
+    amendmentHistory = booking.amendmentHistory;
+  } else if (typeof booking.amendment_history_json === 'string' && booking.amendment_history_json.trim()) {
+    try {
+      const parsed = JSON.parse(booking.amendment_history_json);
+      if (Array.isArray(parsed)) amendmentHistory = parsed;
+    } catch {}
+  }
+  const latestAmendment = extras?.latestAmendment || (amendmentHistory.length ? amendmentHistory[amendmentHistory.length - 1] : null);
+
   return {
     bookingRef: String(booking.bookingRef || booking.booking_ref || 'ILONGOSTAN').trim().toUpperCase(),
     pmsBookingId: String(booking.pmsBookingId || booking.pms_booking_id || 'LOCKED').trim(),
@@ -130,7 +149,13 @@ export function normalizePdfBooking(booking = {}, hotel = null, extras = {}) {
     totalTzs,
     expectedArrivalTime: String(booking.expectedArrivalTime || booking.expected_arrival_time || '').trim(),
     specialRequests: String(booking.specialRequests || booking.special_requests || '').trim(),
-    status: String(booking.status || 'confirmed_unpaid').trim().toLowerCase(),
+    status,
+    paymentState,
+    depositAmountTzs,
+    revision,
+    lastAmendedAt,
+    amendmentHistory,
+    latestAmendment,
     createdAt: explicitCreatedAt || new Date().toISOString(),
     lateNightNotice,
     companyName: String(extras?.companyName || '').trim().slice(0, 100),
@@ -149,7 +174,8 @@ export function buildBookingQrPayload(booking = {}, hotel = null) {
   const ref = b.bookingRef || 'ILONGOSTAN';
   const room = b.roomName.replace(/\|/g, ' ');
   const guest = b.guestName.replace(/\|/g, ' ').slice(0, 32);
-  return `ILONGOSTAN|REF:${ref}|BRANCH:${b.hotelSlug}|ROOM:${room}|IN:${b.checkInDate}|OUT:${b.checkOutDate}|GUEST:${guest}`;
+  const revSuffix = b.revision > 1 ? `|REV:${b.revision}` : '';
+  return `ILONGOSTAN|REF:${ref}|BRANCH:${b.hotelSlug}|ROOM:${room}|IN:${b.checkInDate}|OUT:${b.checkOutDate}|GUEST:${guest}${revSuffix}`;
 }
 
 export function buildBookingPdfFilename(booking = {}) {
@@ -157,7 +183,8 @@ export function buildBookingPdfFilename(booking = {}) {
     .trim()
     .toUpperCase()
     .replace(/[^A-Z0-9_-]/g, '');
-  return `Ilongostan-${ref || 'pass'}.pdf`;
+  const rev = Math.max(1, Math.round(Number(booking.revision || 1) || 1));
+  return rev > 1 ? `Ilongostan-${ref || 'pass'}-Rev${rev}.pdf` : `Ilongostan-${ref || 'pass'}.pdf`;
 }
 
 function formatTzs(amount) {
@@ -570,7 +597,10 @@ export function generateBookingConfirmationPdf(bookingInput, hotel = null, extra
   // Status Pill on Top Right (bright, crisp, no internal system jargon)
   const isCancelled = b.status === 'cancelled';
   const isCheckedIn = b.status === 'checked_in';
-  const statusLabel = isCancelled ? 'CANCELLED' : (isCheckedIn ? 'CHECKED IN' : 'CONFIRMED');
+  const isAmended = !isCancelled && !isCheckedIn && b.revision > 1;
+  const statusLabel = isCancelled
+    ? 'CANCELLED'
+    : (isCheckedIn ? 'CHECKED IN' : (isAmended ? `UPDATED - REV ${b.revision}` : 'CONFIRMED'));
   const pillFill = isCancelled ? ROSE_BG : (isCheckedIn ? SKY_BG : EMERALD_BG);
   const pillBorder = isCancelled ? ROSE_BDR : (isCheckedIn ? SKY_BDR : EMERALD_BDR);
   const pillInk = isCancelled ? ROSE_INK : (isCheckedIn ? SKY_INK : EMERALD_INK);
@@ -589,8 +619,11 @@ export function generateBookingConfirmationPdf(bookingInput, hotel = null, extra
   }
   drawText(statusLabel, pillX + 23, pillTop + 14.0, 'F2', 8.2, pillInk);
 
-  const issuedDate = /^\d{4}-\d{2}-\d{2}/.test(b.createdAt) ? b.createdAt.slice(0, 10) : '';
-  const metaRightLine = [issuedDate ? `Issued ${issuedDate}` : '', `Receipt #${b.bookingRef}`].filter(Boolean).join('  |  ');
+  const issuedDate = /^\d{4}-\d{2}-\d{2}/.test(b.lastAmendedAt || b.createdAt) ? (b.lastAmendedAt || b.createdAt).slice(0, 10) : '';
+  const metaRightLine = [
+    isAmended ? `Supersedes Rev ${b.revision - 1}` : (issuedDate ? `Issued ${issuedDate}` : ''),
+    `Receipt #${b.bookingRef}`,
+  ].filter(Boolean).join('  |  ');
   drawTextRight(metaRightLine, PAGE_W - MARGIN_X, 58, 'F1', 7.4, SLATE_500);
 
   // Header double hairline divider
@@ -605,8 +638,15 @@ export function generateBookingConfirmationPdf(bookingInput, hotel = null, extra
   const hasSpecialReq = Boolean(b.specialRequests);
   const lateInfo = b.lateNightNotice && b.lateNightNotice.isLateNightBooking ? b.lateNightNotice : null;
   const hasLateNotice = Boolean(lateInfo);
-  const compactMode = hasSpecialReq || hasExtras || hasLateNotice;
-  const ultraCompactMode = hasLateNotice && (hasSpecialReq || hasExtras);
+  const amendChanges = Array.isArray(b.latestAmendment?.changes) ? b.latestAmendment.changes : [];
+  const amendSummaryText = isAmended
+    ? (amendChanges.length
+        ? amendChanges.map(c => `${c.label || c.field}: ${c.from || '-'} -> ${c.to || '-'}`).join(' | ')
+        : `Updated reservation (Rev ${b.revision}) — supersedes all previous versions.`)
+    : '';
+  const hasAmendNotice = Boolean(isAmended && amendSummaryText);
+  const compactMode = hasSpecialReq || hasExtras || hasLateNotice || hasAmendNotice;
+  const ultraCompactMode = (hasLateNotice || hasAmendNotice) && (hasSpecialReq || hasExtras || (hasLateNotice && hasAmendNotice));
 
   const leftCardW = 342;
   const cardGap = 12;
@@ -831,6 +871,29 @@ export function generateBookingConfirmationPdf(bookingInput, hotel = null, extra
     }
   }
 
+  // 4C. CONDITIONAL SECTION: BOOKING AMENDMENT SUMMARY (STRICTLY WHEN REVISION > 1)
+  if (hasAmendNotice) {
+    const amendLines = wrapTextToWidth(amendSummaryText, CONTENT_W - 28, 'F1', 8.0, 2);
+    if (amendLines.length > 0) {
+      cursorY += ultraCompactMode ? 6 : 9;
+      const amendH = 19 + amendLines.length * 11.0 + 5;
+      roundRectFillStroke(MARGIN_X, cursorY, CONTENT_W, amendH, 7, EMERALD_BG, EMERALD_BDR, 0.85);
+      rectFill(MARGIN_X, cursorY + 4, 3.5, amendH - 8, EMERALD_BDR);
+      drawText(
+        `UPDATED CONFIRMATION (REV ${b.revision}) - SUPERSEDES PREVIOUS VERSION`,
+        MARGIN_X + 12,
+        cursorY + 13.5,
+        'F2',
+        7.1,
+        EMERALD_INK
+      );
+      amendLines.forEach((line, idx) => {
+        drawText(line, MARGIN_X + 12, cursorY + 24.5 + idx * 11.0, 'F1', 8.0, INK);
+      });
+      cursorY += amendH;
+    }
+  }
+
   // 5. OFFICIAL ITEMIZED RECEIPT & RESERVATION FOLIO
   const secGap = ultraCompactMode ? 10 : (compactMode ? 13 : 22);
   cursorY += secGap;
@@ -861,7 +924,21 @@ export function generateBookingConfirmationPdf(bookingInput, hotel = null, extra
     ? `Billed To: ${b.companyName}${b.companyTin ? ` (TIN: ${b.companyTin})` : ''}`
     : `Guest: ${b.guestName}${b.guestEmail ? ` (${b.guestEmail})` : ''}`;
   drawText(clipTextToWidth(billedText, 300, 'F1', 8.0), MARGIN_X + 12, cursorY + 15.2, 'F1', 8.0, SLATE_700);
-  const policyBadge = isCancelled ? 'Cancelled - No Online Charge' : 'TZS 0 Paid Online | Pay on Arrival';
+  const isPaidFull = !isCancelled && b.paymentState === 'paid' && (b.depositAmountTzs === 0 || b.depositAmountTzs >= b.totalTzs);
+  const isDepositPartial = !isCancelled && !isPaidFull && (b.depositAmountTzs > 0 || b.paymentState === 'partial' || b.status === 'deposit_paid');
+  const balanceDueTzs = isCancelled
+    ? 0
+    : isPaidFull
+      ? 0
+      : (b.depositAmountTzs > 0 ? Math.max(0, b.totalTzs - b.depositAmountTzs) : b.totalTzs);
+
+  const policyBadge = isCancelled
+    ? 'Cancelled - No Online Charge'
+    : isPaidFull
+      ? 'Paid in Full - Room Guaranteed'
+      : isDepositPartial
+        ? (b.depositAmountTzs > 0 ? `Deposit Credited: ${formatTzs(b.depositAmountTzs)}` : 'Deposit Recorded | Balance on Arrival')
+        : 'TZS 0 Paid Online | Pay on Arrival';
   const polW = measureTextWidth(policyBadge, 'F2', 7.2) + 14;
   roundRectFillStroke(
     PAGE_W - MARGIN_X - 10 - polW,
@@ -890,6 +967,17 @@ export function generateBookingConfirmationPdf(bookingInput, hotel = null, extra
 
   // Clean Folio Line Items
   const roomLineDesc = `Room ${b.roomName}${b.roomTypeName ? ` - ${b.roomTypeName}` : ''}${b.roomFloor ? ` (${b.roomFloor})` : ''}`;
+  const depositRow = isPaidFull
+    ? ['Amount Already Paid / Credited', 'Paid in Full', '-', `-${formatTzs(b.depositAmountTzs || b.totalTzs)}`, true]
+    : isDepositPartial
+      ? [
+          'Deposit Already Paid / Credited',
+          b.depositAmountTzs > 0 ? 'Credited to Stay' : 'Recorded at Desk',
+          '-',
+          b.depositAmountTzs > 0 ? `-${formatTzs(b.depositAmountTzs)}` : 'Credited',
+          true,
+        ]
+      : ['Online Deposit Charged Today', 'Zero Prepayment', 'TZS 0', 'TZS 0', true];
   const folioRows = [
     [
       roomLineDesc,
@@ -905,13 +993,7 @@ export function generateBookingConfirmationPdf(bookingInput, hotel = null, extra
       'Included',
       false,
     ],
-    [
-      'Online Deposit Charged Today',
-      'Zero Prepayment',
-      'TZS 0',
-      'TZS 0',
-      true,
-    ],
+    depositRow,
   ];
 
   let rTop = thTop + thH;
@@ -933,7 +1015,11 @@ export function generateBookingConfirmationPdf(bookingInput, hotel = null, extra
   hLine(MARGIN_X, PAGE_W - MARGIN_X, rTop, GOLD_BORDER, 0.85);
   hLine(MARGIN_X, PAGE_W - MARGIN_X, rTop + totalBarH, GOLD_BORDER, 0.85);
   drawText(
-    isCancelled ? 'RESERVATION CANCELLED - NO BALANCE DUE' : 'TOTAL DUE AT RECEPTION ON ARRIVAL',
+    isCancelled
+      ? 'RESERVATION CANCELLED - NO BALANCE DUE'
+      : (isPaidFull || isDepositPartial)
+        ? 'REMAINING BALANCE DUE AT RECEPTION'
+        : 'TOTAL DUE AT RECEPTION ON ARRIVAL',
     MARGIN_X + 14,
     rTop + 20.5,
     'F2',
@@ -941,12 +1027,12 @@ export function generateBookingConfirmationPdf(bookingInput, hotel = null, extra
     NAVY
   );
   drawTextRight(
-    isCancelled ? 'TZS 0' : formatTzs(b.totalTzs),
+    isCancelled ? 'TZS 0' : formatTzs(balanceDueTzs),
     colAmtRightX,
     rTop + 21.5,
     'F4',
     14.0,
-    isCancelled ? ROSE_INK : GOLD_INK
+    isCancelled ? ROSE_INK : (isPaidFull ? EMERALD_INK : GOLD_INK)
   );
   rTop += totalBarH;
 
@@ -978,10 +1064,20 @@ export function generateBookingConfirmationPdf(bookingInput, hotel = null, extra
   roundRectFill(MARGIN_X + 10, cursorY + 6.5, 3, 11, 1.5, GOLD);
   drawText('RECEPTION & STAY POLICIES', MARGIN_X + 18, cursorY + 15.5, 'F2', 8.0, NAVY);
 
+  const isPaidPolicyDoc = Boolean(
+    b.depositAmountTzs > 0 ||
+    b.paymentState === 'paid' ||
+    b.paymentState === 'partial'
+  );
   const policyRows = [
     ['Check-In / Out:', lateInfo?.isSameDayImmediate ? 'Immediate (<06:00 EAT) | Out 10:00 EAT' : 'From 13:00 EAT  |  By 10:00 EAT', null, null],
     ['Front Desk:', '24/7 Reception & Guarded Parking', null, null],
-    ['Cancellation:', 'Free anytime before arrival', null, null],
+    [
+      isPaidPolicyDoc ? 'Policy:' : 'Cancellation:',
+      isPaidPolicyDoc ? 'Zero refunds; upgrades only (emergencies: front desk)' : 'Free anytime before arrival',
+      null,
+      null,
+    ],
     ['Phone:', b.hotelPhone, `tel:${b.hotelPhone}`, LINK_BLUE],
     ['WhatsApp:', `+${b.hotelWhatsapp}`, `https://wa.me/${b.hotelWhatsapp}`, EMERALD_INK],
   ];

@@ -6,9 +6,14 @@ export function buildLlmsTxt(origin = 'https://ilongostan.com') {
   const base = cleanOrigin(origin);
   return `# ILONGOSTAN LODGE
 
-> Official direct booking website for ILONGOSTAN LODGE (founded 2012) — Tanzanian hospitality across Dodoma, Mbeya, and Dar es Salaam with 46 rooms, live availability, instant confirmation, TZS 0 online payment (pay on arrival), and 24/7 reception.
+> Official direct booking website for ILONGOSTAN LODGE (founded 2012) — Tanzanian hospitality across Dodoma, Mbeya, and Dar es Salaam offering 46 rooms, live availability, instant confirmation, and 24/7 reception.
 
 ${base}/ is the active, authoritative booking website for all three ILONGOSTAN LODGE properties in Tanzania. Guests can compare branches, check live room availability, reserve specific rooms with instant confirmation, download an official Booking Confirmation PDF with Check-In QR & Receipt, and manage reservations online without creating an account.
+
+## What ilongostan.com Offers
+- **Direct Room Reservations Across 3 Cities**: Browse real-time room availability and reserve specific rooms or suites in Dodoma (17 rooms), Mbeya (16 rooms), and Dar es Salaam (13 rooms).
+- **Zero Account Required**: Book as a guest in seconds using your name and phone number, with instant booking reference (\`ILO-DOD-...\`, \`ILO-MBE-...\`, \`ILO-DAR-...\`) and automatic PDF confirmation + QR Check-In Pass.
+- **Online Booking Management**: View passes, submit Express Pre-Check-In arrival times, or cancel free of charge anytime before arrival at \`${base}/portal\`.
 
 ## Official Pages
 - [Home & Multi-Branch Room Search](${base}/): Overview of all 3 Tanzania lodges, live availability search, rates in TZS, and FAQs.
@@ -20,9 +25,9 @@ ${base}/ is the active, authoritative booking website for all three ILONGOSTAN L
 - [Full Property & Room Catalog](${base}/llms-full.txt): Complete branch coordinates, room tiers, floor breakdown, rates, and Swahili/English directions.
 
 ## Locations & 24/7 Reception
-- **Dodoma**: Dodoma, Tanzania | GPS: \`-6.1604759, 35.7479078\` | 17 Rooms | TZS 40,000 - TZS 70,000/night | Phone & WhatsApp: \`+255 744 306 626\`
+- **Dodoma**: Dodoma, Tanzania | GPS: \`-6.1604759, 35.7479078\` | Maps: https://www.google.com/maps/place/?q=place_id:ChIJF2K2AgDlTRgR1ULYpWY2oDA | 17 Rooms | TZS 40,000 - TZS 70,000/night | Phone & WhatsApp: \`+255 744 306 626\`
 - **Mbeya**: 4C4P+69, Mbeya, Tanzania | GPS: \`-8.89448, 33.43341\` | 16 Rooms | TZS 25,000 - TZS 35,000/night | Phone & WhatsApp: \`+255 767 306 626\`
-- **Dar es Salaam**: Airport Rd, Dar es Salaam, Tanzania | GPS: \`-6.8724553, 39.2244762\` | 13 Rooms | TZS 35,000 - TZS 60,000/night | Phone & WhatsApp: \`+255 759 306 656\`
+- **Dar es Salaam**: Airport Rd, Dar es Salaam, Tanzania | GPS: \`-6.8724553, 39.2244762\` | Maps: https://www.google.com/maps/place/?q=place_id:ChIJOYxToNtJXBgRDrlUqMvhNno | 13 Rooms | TZS 35,000 - TZS 60,000/night | Phone & WhatsApp: \`+255 759 306 656\`
 - **General Email**: \`ilongostanhotels@gmail.com\`
 
 ## Stay & Booking Policies
@@ -50,7 +55,7 @@ ILONGOSTAN LODGE has operated hospitality properties across Tanzania since 2012.
 - **URL**: ${base}/dodoma
 - **Location**: Dodoma, Tanzania (Capital City Core)
 - **GPS Coordinates**: \`-6.1604759, 35.7479078\`
-- **Google Maps**: https://www.google.com/maps/search/?api=1&query=-6.1604759,35.7479078
+- **Google Maps**: https://www.google.com/maps/place/?q=place_id:ChIJF2K2AgDlTRgR1ULYpWY2oDA
 - **24/7 Reception / WhatsApp**: \`+255 744 306 626\` (\`0744 306 626\`)
 - **Total Rooms**: 17 rooms across Ground, First, and Second floors
 - **Price Range**: TZS 40,000 - TZS 70,000 per night
@@ -86,7 +91,7 @@ ILONGOSTAN LODGE has operated hospitality properties across Tanzania since 2012.
 - **URL**: ${base}/dar
 - **Address**: \`Airport Rd, Dar es Salaam, Tanzania\` (minutes from Julius Nyerere International Airport / JNIA)
 - **GPS Coordinates**: \`-6.8724553, 39.2244762\`
-- **Google Maps**: https://www.google.com/maps/search/?api=1&query=-6.8724553,39.2244762
+- **Google Maps**: https://www.google.com/maps/place/?q=place_id:ChIJOYxToNtJXBgRDrlUqMvhNno
 - **24/7 Reception / WhatsApp**: \`+255 759 306 656\` (\`0759 306 656\`)
 - **Total Rooms**: 13 rooms across Ground Floor (Dg 1, Dg 3, Dg 5, Dg 7, Dg 9, Dg 11, Dg 33, Dg 66) and 1st Floor (Ax640, MD717, Ap710, Ax730, Ax740)
 - **Price Range**: TZS 35,000 - TZS 60,000 per night

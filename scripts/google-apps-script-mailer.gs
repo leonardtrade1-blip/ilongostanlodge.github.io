@@ -1,18 +1,19 @@
 /**
  * Ilongostan Lodge — Zero-Cost Google Apps Script Email Relay (Fallback Provider)
- * Quota: 100 recipients/day FREE forever on consumer Gmail (leonardtrade1@gmail.com)
+ * Quota: 100 recipients/day FREE forever on consumer Gmail (ilongostanhotels@gmail.com)
  *        with zero OAuth2 refresh-token expiration risk.
  *
  * Setup:
- *  1. Open https://script.google.com while signed in as leonardtrade1@gmail.com.
+ *  1. Open https://script.google.com while signed in as ilongostanhotels@gmail.com.
  *  2. Create a new project ("Ilongostan Lodge Email Relay") and paste this file into Code.gs.
  *  3. Project Settings -> Script Properties -> Add property:
  *       Key:   MAILER_SECRET
  *       Value: <random 64-char hex string shared with Cloudflare Worker GMAIL_APPS_SCRIPT_SECRET>
  *  4. Deploy -> New deployment -> Type: Web app
- *       Execute as: Me (leonardtrade1@gmail.com)
+ *       Execute as: Me (ilongostanhotels@gmail.com)
  *       Who has access: Anyone
- *  5. Copy the Web App URL into Cloudflare Worker secret `GMAIL_APPS_SCRIPT_URL`.
+ *  5. Copy the Web App URL into Cloudflare Worker secret `GMAIL_APPS_SCRIPT_URL`
+ *     and set `GMAIL_APPS_SCRIPT_ACCOUNT` to `ilongostanhotels@gmail.com`.
  */
 
 function constantTimeEquals_(a, b) {
@@ -72,9 +73,15 @@ function doPost(e) {
       }
     }
 
+    var NO_REPLY_EMAIL = 'noreply@ilongostan.com';
+    var effectiveReplyTo = String(payload.replyTo || '').trim();
+    if (!effectiveReplyTo && payload.noReply) {
+      effectiveReplyTo = NO_REPLY_EMAIL;
+    }
+
     var mailOptions = {
       name: String(payload.senderName || 'ILONGOSTAN').slice(0, 80),
-      replyTo: String(payload.replyTo || 'ilongostanhotels@gmail.com').trim(),
+      replyTo: effectiveReplyTo || NO_REPLY_EMAIL,
       htmlBody: payload.htmlBody ? String(payload.htmlBody) : undefined,
       attachments: blobs.length ? blobs : undefined,
     };

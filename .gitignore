@@ -6,3 +6,15 @@ node_modules/
 *.log
 .DS_Store
 Thumbs.db
+com/CREDENTIALS.txt
+com/COM MOBILE/*.keystore
+com/COM MOBILE/build/
+com/COM MOBILE/*.idsig
+com/COM PC/src/node_modules/
+com/COM PC/src/dist/
+com/COM PC/src/ui/
+com/COM PC/src/icon.ico
+com/COM PC/src/icon.png
+com/COM PC/COM-Unpacked/
+com/COM PC/COM.exe
+.agent/

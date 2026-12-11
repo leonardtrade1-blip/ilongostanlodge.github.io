@@ -160,7 +160,8 @@
     const ci = String(b?.checkInDate || '');
     const co = String(b?.checkOutDate || '');
     const guest = String(b?.guestName || '').replace(/\|/g, ' ').slice(0, 32);
-    return `ILONGOSTAN|REF:${ref}|BRANCH:${meta.slug}|ROOM:${room}|IN:${ci}|OUT:${co}|GUEST:${guest}`;
+    const rev = Math.max(1, Math.round(Number(b?.revision || 1) || 1));
+    return `ILONGOSTAN|REF:${ref}|BRANCH:${meta.slug}|ROOM:${room}|IN:${ci}|OUT:${co}|GUEST:${guest}${rev > 1 ? `|REV:${rev}` : ''}`;
   }
 
   let qrLibPromise = null;
@@ -270,6 +271,10 @@
       roomFloor: copy.roomFloor || '',
       status,
       paymentState,
+      depositAmountTzs: Math.max(0, Math.round(Number(copy.depositAmountTzs ?? copy.deposit_amount_tzs ?? 0) || 0)),
+      revision: Math.max(1, Math.round(Number(copy.revision || 1) || 1)),
+      lastAmendedAt: copy.lastAmendedAt ? String(copy.lastAmendedAt) : '',
+      amendmentHistory: Array.isArray(copy.amendmentHistory) ? copy.amendmentHistory.slice(-10) : [],
       cancelSource: String(copy.cancelSource || '').trim().toLowerCase(),
       cancelNote: String(copy.cancelNote || '').trim().slice(0, 300),
       cancelledAt: copy.cancelledAt ? String(copy.cancelledAt) : '',
@@ -825,6 +830,10 @@
     const prof = profile || getGuestPrefill();
     const lc = window.IlongostanLifecycle?.computeBookingLifecycle?.(booking) || null;
     const payState = String(lc?.paymentState || booking.paymentState || (booking.status === 'deposit_paid' ? 'partial' : 'unpaid')).toLowerCase();
+    const depositAmt = Math.max(0, Math.round(Number(booking.depositAmountTzs ?? booking.deposit_amount_tzs ?? 0) || 0));
+    const rev = Math.max(1, Math.round(Number(booking.revision || 1) || 1));
+    const isPaidFull = payState === 'paid' && (depositAmt === 0 || depositAmt >= total);
+    const balanceDue = isPaidFull ? 0 : Math.max(0, total - depositAmt);
     const isPreChecked = Boolean(pre?.completedAt || (pre?.houseRulesAccepted && (pre?.signatureText || safeSignatureUrl(pre?.signatureDataUrl))));
     const companyLine = prof?.companyName
       ? `${prof.companyName}${prof.companyTin ? ` · TIN: ${prof.companyTin}` : ''}`
@@ -835,22 +844,24 @@
         ? 'Reservation Hold Expired'
         : (lc?.phase === 'cancelled' || lc?.phase === 'removed')
           ? lc.label
-          : payState === 'paid'
+          : isPaidFull
             ? 'Paid in Full — Room Guaranteed'
-            : 'Total Due at Reception on Arrival';
-    const guaranteeLabel = payState === 'paid'
+            : (depositAmt > 0 || payState === 'partial')
+              ? 'Remaining Balance Due at Reception'
+              : 'Total Due at Reception on Arrival';
+    const guaranteeLabel = isPaidFull
       ? 'Fully Paid Guarantee'
-      : payState === 'partial'
-        ? 'Partial Deposit Recorded'
+      : (depositAmt > 0 || payState === 'partial')
+        ? (depositAmt > 0 ? `Deposit Credited (${formatTzs(depositAmt)})` : 'Partial Deposit Recorded')
         : 'TZS 0 Online (Pay at Arrival)';
 
     return `
       <div class="ilo-folio-card">
         <div class="ilo-folio-head">
           <div>
-            <div class="ilo-meta-k">OFFICIAL TZS RESERVATION FOLIO</div>
+            <div class="ilo-meta-k">OFFICIAL TZS RESERVATION FOLIO${rev > 1 ? ` &bull; REV ${rev}` : ''}</div>
             <strong>${esc(booking.hotelName || meta.name)}</strong>
-            <div style="font-size:0.78rem;color:var(--white-muted);">${esc(booking.hotelAddress || meta.address)} · Ref ${esc(booking.bookingRef)}</div>
+            <div style="font-size:0.78rem;color:var(--white-muted);">${esc(booking.hotelAddress || meta.address)} · Ref ${esc(booking.bookingRef)}${rev > 1 ? ` (Rev ${rev})` : ''}</div>
             ${companyLine ? `<div style="font-size:0.76rem;color:var(--gold-light);margin-top:3px;">Billed To: <strong>${esc(companyLine)}</strong></div>` : ''}
           </div>
           <span class="ilo-folio-badge ${isPreChecked ? 'ready' : ''}">
@@ -874,7 +885,7 @@
             <tr>
               <td>Hold &amp; Payment Status</td>
               <td>${esc(guaranteeLabel)}</td>
-              <td style="text-align:right;color:${payState === 'paid' ? '#6ee7b7' : 'var(--white-muted)'};">${payState === 'paid' ? 'Paid' : payState === 'partial' ? 'Deposit Paid' : 'TZS 0 Online'}</td>
+              <td style="text-align:right;color:${(isPaidFull || depositAmt > 0) ? '#6ee7b7' : 'var(--white-muted)'};">${isPaidFull ? 'Paid' : depositAmt > 0 ? `-${formatTzs(depositAmt)}` : (payState === 'partial' ? 'Deposit Paid' : 'TZS 0 Online')}</td>
             </tr>
             <tr>
               <td>Taxes &amp; Hospitality Levies</td>
@@ -885,7 +896,7 @@
           <tfoot>
             <tr>
               <th colspan="2">${esc(settleTitle)}</th>
-              <th style="text-align:right;color:var(--gold-light);font-size:1.05rem;">${formatTzs(total)}</th>
+              <th style="text-align:right;color:var(--gold-light);font-size:1.05rem;">${formatTzs(depositAmt > 0 || isPaidFull ? balanceDue : total)}</th>
             </tr>
           </tfoot>
         </table>
@@ -1262,14 +1273,17 @@
     const lateInfo = resolveLateNightInfo(booking);
     const passCheckInLabel = lateInfo?.isSameDayImmediate ? 'CHECK-IN (IMMEDIATE · BEFORE 06:00 EAT)' : 'CHECK-IN (FROM 13:00 EAT)';
     const settlementBlock = payState === 'paid'
-      ? `<strong style="color:#6ee7b7;">Fully Paid</strong><br><small style="color:var(--white-muted);">Guaranteed until Check-Out (${esc(outTime)} EAT)</small>`
+      ? `<strong style="color:#6ee7b7;">Fully Paid</strong><br><small style="color:var(--white-muted);">Valid until Check-Out (${esc(outTime)} EAT)</small>`
       : payState === 'partial'
-        ? `<strong style="color:#fde68a;">Deposit Recorded</strong><br><small style="color:var(--white-muted);">Balance due · Unpaid hold until ${esc(holdTime)} EAT</small>`
-        : `<strong style="color:#6ee7b7;">TZS 0 Deposit Online</strong><br><small style="color:var(--white-muted);">Pay at reception · Hold until ${esc(holdTime)} EAT</small>`;
+        ? `<strong style="color:#fde68a;">Deposit Recorded</strong><br><small style="color:var(--white-muted);">Balance due · Valid until Check-Out (${esc(outTime)} EAT)</small>`
+        : `<strong style="color:#6ee7b7;">TZS 0 Deposit Online</strong><br><small style="color:var(--white-muted);">Pay at reception · Valid until Check-Out (${esc(outTime)} EAT)</small>`;
 
     return `
       <div class="ilo-pass-card ${statusClass}">
-        <div class="ilo-pass-status ${statusClass}">${esc(statusLabel)}</div>
+        <div class="ilo-pass-head-bar">
+          <span class="ilo-pass-emblem">ILONGOSTAN LODGE &middot; DIGITAL PASS</span>
+          <span class="ilo-pass-status ${statusClass}">${esc(statusLabel)}</span>
+        </div>
         ${emailBannerHtml}
         ${(isVoided || isCompleted) && lc?.detail ? `<div class="stay-provenance-note ${statusClass}" style="margin-bottom:12px;">${esc(lc.detail)}${booking.cancelNote ? `<br><strong>Hotel Note:</strong> ${esc(booking.cancelNote)}` : ''}</div>` : ''}
         <div class="ilo-pass-top">
@@ -1283,7 +1297,7 @@
               <strong>${esc(hotelName)}</strong> • Room ${esc(booking.roomName)}${booking.roomFloor ? ` (${esc(booking.roomFloor)})` : ''}${booking.roomTypeName ? ` · ${esc(booking.roomTypeName)}` : ''}
             </div>
             <div class="ilo-pass-address">
-              📍 ${esc(address)} · <a href="${esc(dirUrl)}" target="_blank" rel="noopener">Directions &rarr;</a>
+              ${esc(address)} · <a href="${esc(dirUrl)}" target="_blank" rel="noopener">Directions &rarr;</a>
             </div>
           </div>
           <div class="ilo-pass-qr-box ${isVoided ? 'voided' : ''}">

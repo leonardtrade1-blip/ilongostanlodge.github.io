@@ -90,6 +90,10 @@ function makeTestEnv(t, { fetchImpl } = {}) {
     '0005_guest_history_lifecycle.sql',
     '0006_checkout_invoice_tracking.sql',
     '0007_query_plan_indexes.sql',
+    '0008_com_admin_hub.sql',
+    '0009_archive_daily_staging.sql',
+    '0010_booking_amendments.sql',
+    '0011_booking_modes_and_membership.sql',
   ]) {
     sqlite.exec(fs.readFileSync(path.join(ROOT, 'migrations', m), 'utf8'));
   }
@@ -484,6 +488,10 @@ test('web.pdf #3: Checkout webhook pulls HMAC folio, stores folio_json, emails M
     '0005_guest_history_lifecycle.sql',
     '0006_checkout_invoice_tracking.sql',
     '0007_query_plan_indexes.sql',
+    '0008_com_admin_hub.sql',
+    '0009_archive_daily_staging.sql',
+    '0010_booking_amendments.sql',
+    '0011_booking_modes_and_membership.sql',
   ]) {
     sqlite.exec(fs.readFileSync(path.join(ROOT, 'migrations', m), 'utf8'));
   }
@@ -588,16 +596,28 @@ test('web.pdf #3: Checkout webhook pulls HMAC folio, stores folio_json, emails M
   const queued = sqlite.prepare("SELECT job_type, status FROM sync_retry_queue WHERE job_type = 'GUEST_CHECKOUT_EMAIL_RETRY'").get();
   assert.ok(queued, 'Expected GUEST_CHECKOUT_EMAIL_RETRY job queued after 503 PMS folio failure');
 
-  // Force next_retry_at to past and trigger worker.scheduled to drain retry queue
+  // Force next_retry_at to past and trigger worker.scheduled to drain retry queue -> immediately archives & wipes booking
   sqlite.prepare("UPDATE sync_retry_queue SET next_retry_at = 0 WHERE job_type = 'GUEST_CHECKOUT_EMAIL_RETRY'").run();
   await worker.scheduled({ cron: '*/5 * * * *' }, env, ctx);
   await Promise.all(pendingBg.splice(0));
   assert.equal(folioCalls, 2);
   assert.equal(brevoCalls, 1);
 
-  row = sqlite.prepare('SELECT folio_json FROM bookings WHERE booking_ref = ?').get('ILO-DAR-CHK1');
-  const storedFolio = JSON.parse(row.folio_json);
-  assert.equal(storedFolio.charges.find(c => c.department === 'kitchen').amount, 35000);
+  // Completed stay was immediately relayed (with folioSnapshot) & staged in archive_day_buffer, and wiped from live bookings
+  assert.equal(sqlite.prepare('SELECT id FROM bookings WHERE booking_ref = ?').get('ILO-DAR-CHK1'), undefined);
+  const bufRow = sqlite.prepare('SELECT record_type, record_json FROM archive_day_buffer WHERE booking_ref = ?').get('ILO-DAR-CHK1');
+  assert.ok(bufRow, 'Expected ILO-DAR-CHK1 staged into archive_day_buffer immediately after checkout retry');
+  assert.equal(bufRow.record_type, 'completed');
+  const bufParsed = JSON.parse(bufRow.record_json);
+  assert.equal(bufParsed.folioSummary?.kitchenChargesTotal, 35000);
+  assert.equal(bufParsed.folioSummary?.totalPaid, 255000);
+
+  const relayRow = sqlite.prepare('SELECT record_json FROM guest_history_relay WHERE booking_ref = ?').get('ILO-DAR-CHK1');
+  assert.ok(relayRow);
+  const relayParsed = JSON.parse(relayRow.record_json);
+  assert.ok(relayParsed.folioSnapshot, 'Relay record must preserve folioSnapshot for post-prune Master Invoice PDF downloads');
+  assert.equal(relayParsed.guestPhone, undefined, 'Relay record must remain phone-free');
+  assert.equal(relayParsed.folioSnapshot.charges.find(c => c.department === 'kitchen').amount, 35000);
 
   // Duplicate webhook replay must NOT resend email
   await sendWebhook([
@@ -612,7 +632,7 @@ test('web.pdf #3: Checkout webhook pulls HMAC folio, stores folio_json, emails M
   ]);
   assert.equal(brevoCalls, 1);
 
-  // Verify Master Invoice PDF download endpoint with session cookie
+  // Verify Master Invoice PDF download endpoint from relay with session cookie
   env.GUEST_SESSION_SECRET = 'session-secret-salim';
   const sessionToken = await issueGuestSessionToken({
     uid: 'uid_salim',
@@ -623,28 +643,6 @@ test('web.pdf #3: Checkout webhook pulls HMAC folio, stores folio_json, emails M
   }, env);
   const cookieHeader = buildGuestCookieHeader(sessionToken, true);
 
-  const livePdfRes = await worker.fetch(
-    new Request('https://ilongostan.com/api/bookings/ILO-DAR-CHK1/pdf?type=invoice', {
-      headers: { Cookie: cookieHeader },
-    }),
-    env,
-    ctx
-  );
-  assert.equal(livePdfRes.status, 200);
-  assert.match(livePdfRes.headers.get('Content-Disposition') || '', /Ilongostan-Master-Invoice-ILO-DAR-CHK1\.pdf/);
-  const livePdfBytes = Buffer.from(await livePdfRes.arrayBuffer()).toString('latin1');
-  assert.match(livePdfBytes, /Grilled Red Snapper/);
-
-  // Let real pruneUnusedServerData archive completed booking with phone-stripped folioSnapshot -> relay PDF still works!
-  const pruneRes = await pruneUnusedServerData(db, Date.now() + 3 * 86400_000);
-  assert.ok(pruneRes.relayedBookings >= 1, 'Expected pruneUnusedServerData to archive completed stay into guest_history_relay');
-  assert.equal(sqlite.prepare('SELECT id FROM bookings WHERE booking_ref = ?').get('ILO-DAR-CHK1'), undefined);
-  const relayRow = sqlite.prepare('SELECT record_json FROM guest_history_relay WHERE booking_ref = ?').get('ILO-DAR-CHK1');
-  assert.ok(relayRow);
-  const relayParsed = JSON.parse(relayRow.record_json);
-  assert.ok(relayParsed.folioSnapshot, 'Relay record must preserve folioSnapshot for post-prune Master Invoice PDF downloads');
-  assert.equal(relayParsed.guestPhone, undefined, 'Relay record must remain phone-free');
-
   const relayPdfRes = await worker.fetch(
     new Request('https://ilongostan.com/api/bookings/ILO-DAR-CHK1/pdf?type=invoice', {
       headers: { Cookie: cookieHeader },
@@ -653,6 +651,7 @@ test('web.pdf #3: Checkout webhook pulls HMAC folio, stores folio_json, emails M
     ctx
   );
   assert.equal(relayPdfRes.status, 200);
+  assert.match(relayPdfRes.headers.get('Content-Disposition') || '', /Ilongostan-Master-Invoice-ILO-DAR-CHK1\.pdf/);
   const relayPdfBytes = Buffer.from(await relayPdfRes.arrayBuffer()).toString('latin1');
   assert.match(relayPdfBytes, /Grilled Red Snapper/);
 });

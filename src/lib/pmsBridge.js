@@ -94,6 +94,10 @@ export async function cancelOrUpdatePmsBooking(env, lodgeId, payload, rawFetch =
   return callPmsBridge(env, 'POST', `/api/website-bridge/lodges/${encodeURIComponent(lodgeId)}/bookings/cancel`, payload, rawFetch);
 }
 
+export async function amendPmsBooking(env, lodgeId, payload, rawFetch = fetch) {
+  return callPmsBridge(env, 'POST', `/api/website-bridge/lodges/${encodeURIComponent(lodgeId)}/bookings/amend`, payload, rawFetch);
+}
+
 export async function fetchPmsBookingFolio(env, lodgeId, bookingRef, rawFetch = fetch) {
   return callPmsBridge(
     env,

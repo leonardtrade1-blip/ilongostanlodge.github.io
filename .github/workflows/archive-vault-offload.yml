@@ -1,0 +1,76 @@
+name: Archive Vault Monthly Offload (Encrypted)
+
+on:
+  schedule:
+    - cron: '30 2 1 * *'
+  workflow_dispatch:
+    inputs:
+      wipe_after_offload:
+        description: 'Wipe Cloudflare KV archive back to 0% after verified encrypted backup'
+        required: false
+        default: 'false'
+        type: choice
+        options:
+          - 'false'
+          - 'true'
+      up_to_date:
+        description: 'Optional YYYY-MM-DD cutoff date when wiping'
+        required: false
+        default: ''
+        type: string
+
+jobs:
+  offload-archive:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+      - run: npm ci
+
+      - name: Export & Verify AES-256-GCM Encrypted Archive Bundle
+        env:
+          COM_ADMIN_KEY: ${{ secrets.COM_ADMIN_KEY }}
+          WEBSITE_BRIDGE_SECRET: ${{ secrets.WEBSITE_BRIDGE_SECRET }}
+        run: |
+          node scripts/archive-vault-cli.mjs export --url https://ilongostan.com --out ./vault-offload --encrypt
+          ls -lh ./vault-offload
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ilongostan-encrypted-archive-vault
+          path: ./vault-offload/*.ilovault.json
+          retention-days: 90
+
+      - name: Push Encrypted Bundle to Private Archive Vault Repo (if configured)
+        if: ${{ vars.ARCHIVE_VAULT_REPO != '' && secrets.ARCHIVE_VAULT_TOKEN != '' }}
+        env:
+          ARCHIVE_VAULT_REPO: ${{ vars.ARCHIVE_VAULT_REPO }}
+          ARCHIVE_VAULT_TOKEN: ${{ secrets.ARCHIVE_VAULT_TOKEN }}
+        run: |
+          git clone "https://x-access-token:${ARCHIVE_VAULT_TOKEN}@github.com/${ARCHIVE_VAULT_REPO}.git" vault-repo
+          mkdir -p vault-repo/archives
+          cp ./vault-offload/*.ilovault.json vault-repo/archives/
+          cd vault-repo
+          git config user.name "ilongostan-archive-bot"
+          git config user.email "archive-bot@ilongostan.com"
+          git add archives/
+          if ! git diff --cached --quiet; then
+            git commit -m "chore(archive): monthly encrypted archive offload ($(date -u +%Y-%m-%d))"
+            git push origin HEAD
+          fi
+
+      - name: Wipe Cloud KV Back to 0% (Only When Explicitly Requested)
+        if: ${{ github.event.inputs.wipe_after_offload == 'true' }}
+        env:
+          COM_ADMIN_KEY: ${{ secrets.COM_ADMIN_KEY }}
+          WEBSITE_BRIDGE_SECRET: ${{ secrets.WEBSITE_BRIDGE_SECRET }}
+        run: |
+          EXPORT_FILE=$(ls -1 ./vault-offload/*.ilovault.json | head -n 1)
+          EXTRA_ARGS=""
+          if [ -n "${{ github.event.inputs.up_to_date }}" ]; then
+            EXTRA_ARGS="--up-to-date ${{ github.event.inputs.up_to_date }}"
+          fi
+          node scripts/archive-vault-cli.mjs wipe --url https://ilongostan.com --from-export "${EXPORT_FILE}" --confirm "WIPE ARCHIVE" ${EXTRA_ARGS}

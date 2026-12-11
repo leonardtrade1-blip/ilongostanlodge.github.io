@@ -43,10 +43,12 @@ npm run domain:attach -- yourdomain.com --update-pms
 - **Cloudflare R2 Bucket** (optional when uploading >25 MB of new photos or enabling nightly R2 SQL backups):
   Enable R2 in `https://dash.cloudflare.com/162bb8e9ee91cf94c58f149168e03ec4/r2/overview`, run `npx wrangler r2 bucket create ilongostan-media` and `npm run media:sync-r2`, uncomment `[[r2_buckets]]` in `wrangler.toml`, and `npx wrangler deploy`.
 - **Cloudflare Queues**: Currently D1 `sync_retry_queue` + `*/5 * * * *` Cron handles retries Free. To add Queue consumer delivery later, run `npx wrangler queues create ilongostan-sync-retry` and uncomment `[[queues.*]]` in `wrangler.toml`.
-- **Zero-Cost Signed-In Guest PDF Email (`ILONGOSTAN` via `leonardtrade1@gmail.com`)**:
-  - Primary: **Gmail REST API v1** (500 emails/day free, Production unverified app status, non-expiring OAuth2 refresh token) sending All-in-One PDFs (`Booking Details + Express Check-In QR + Official TZS Receipt`) as `ILONGOSTAN <leonardtrade1@gmail.com>` with `Reply-To: ilongostanhotels@gmail.com`.
-  - Automatic Fallback: **Google Apps Script Web App (`scripts/google-apps-script-mailer.gs`)** (100 emails/day free, zero token expiry).
-  - Custom Domain Upgrade: Once `CANONICAL_DOMAIN` is attached, optionally set `BREVO_API_KEY` (300/day free) or `RESEND_API_KEY` (100/day free) via `npx wrangler secret put` to switch `From:` to `ILONGOSTAN <bookings@yourdomain.com>` automatically.
+- **Zero-Cost Signed-In Guest PDF Email (`ILONGOSTAN` via `ilongostanhotels@gmail.com`)**:
+  - Primary: **Gmail REST API v1** (500 emails/day free, Production OAuth client, non-expiring refresh token) sending All-in-One PDFs (`Booking Details + Express Check-In QR + Official TZS Receipt`), post-checkout Master Stay Invoice PDFs, and hotel cancellation status notices as `ILONGOSTAN <ilongostanhotels@gmail.com>` with strict no-reply enforcement (`Reply-To: noreply@ilongostan.com`, `Auto-Submitted: auto-generated`, `X-Auto-Response-Suppress: All`). Replies sent to `noreply@ilongostan.com` are rejected at SMTP level by Cloudflare Email Routing (`handleInboundEmailMessage`).
+  - Business Alerts: Both `NEW_BOOKING` and `CANCELLED_BOOKING` self-alerts to `ilongostanhotels@gmail.com` are disabled (the PMS/system tracks bookings & cancellations automatically, while customers receive booking confirmations, checkout invoices, and cancellation confirmations directly from `ilongostanhotels@gmail.com`). Explicit `SYSTEM_ALERT` notifications dispatch to `ilongostanhotels@gmail.com` when instructed.
+  - OAuth Cutover Command: Run `npm run mail:rotate-sender` and sign in with `ilongostanhotels@gmail.com` to mint & push `GMAIL_REFRESH_TOKEN` and `GMAIL_OAUTH_ACCOUNT` directly to Cloudflare Workers (`leonardtrade1@gmail.com` is never exposed in outbound email).
+  - Automatic Fallback: **Google Apps Script Web App (`scripts/google-apps-script-mailer.gs`)** deployed under `ilongostanhotels@gmail.com` (100 emails/day free, zero token expiry).
+  - Custom Domain Upgrade: Once `CANONICAL_DOMAIN` is attached, optionally set `BREVO_API_KEY` (300/day free) or `RESEND_API_KEY` (100/day free) via `npx wrangler secret put` if custom-domain sending is desired.
 
 ---
 

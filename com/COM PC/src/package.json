@@ -1,0 +1,39 @@
+{
+  "name": "ilongostan-com-pc",
+  "version": "2.0.0",
+  "description": "ILONGOSTAN COM — Full-Screen Windows Desktop Control & Technical Hub (Leonard)",
+  "main": "main.js",
+  "author": "ILONGOSTAN LODGE",
+  "license": "UNLICENSED",
+  "private": true,
+  "devDependencies": {
+    "electron": "^41.1.0",
+    "electron-builder": "^26.18.0"
+  },
+  "build": {
+    "appId": "com.ilongostan.com.desktop",
+    "productName": "COM",
+    "asar": false,
+    "compression": "normal",
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "main.js",
+      "preload.js",
+      "ui/**/*",
+      "icon.ico",
+      "icon.png"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "dir",
+          "arch": ["x64"]
+        }
+      ],
+      "icon": "icon.ico",
+      "signAndEditExecutable": true
+    }
+  }
+}

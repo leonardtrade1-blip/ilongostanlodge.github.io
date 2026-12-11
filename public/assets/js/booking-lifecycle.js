@@ -158,14 +158,14 @@
         out.label = 'Cancelled by you';
         out.detail = `You cancelled this reservation online${onDate}.`;
       } else if (cancelSource === 'guest_via_reception') {
-        out.label = 'Cancelled at your request';
-        out.detail = `Hotel reception cancelled this reservation at your request${onDate}.`;
+        out.label = 'Cancelled via front desk';
+        out.detail = `Hotel front desk cancelled this reservation at your request${onDate}.`;
       } else if (cancelSource === 'hotel_cancel') {
-        out.label = 'Cancelled by the hotel';
-        out.detail = `The hotel cancelled this reservation${onDate} after manager verification. Contact reception if you need help.`;
+        out.label = 'Cancelled by front desk / management';
+        out.detail = `Cancelled by hotel front desk / management${onDate}. Contact reception if you need assistance.`;
       } else if (cancelSource === 'hotel_delete') {
-        out.label = 'Removed by the hotel';
-        out.detail = `The hotel removed this reservation${onDate} after manager verification. Contact reception if you need help.`;
+        out.label = 'Cancelled by front desk / management';
+        out.detail = `Cancelled and removed by hotel front desk / management${onDate}. Contact reception if you need assistance.`;
       } else {
         out.label = 'Cancelled';
         out.detail = `This reservation was cancelled${onDate}.`;
@@ -196,7 +196,7 @@
     }
 
     const isFullyPaid = paymentState === 'paid';
-    const holdMs = isFullyPaid ? checkOutMs : unpaidDeadlineMs;
+    const holdMs = checkOutMs;
     out.holdUntilAt = isoOrNull(holdMs);
     out.arrivingToday = eatDateOf(now) === checkInDate;
 
@@ -206,15 +206,8 @@
       out.isTerminal = true;
       out.tone = 'expired';
       out.finalizedAt = isoOrNull(holdMs);
-      if (isFullyPaid) {
-        out.label = 'Expired — paid hold ended';
-        out.detail = `This fully paid reservation ended at check-out (${checkOutTime} EAT, ${prettyDate(checkOutDate)}) with no check-in recorded.`;
-      } else {
-        const holdDate = eatDateOf(holdMs);
-        const holdClock = new Date(holdMs + 3 * 3600_000).toISOString().slice(11, 16);
-        out.label = 'Expired — not checked in';
-        out.detail = `${paymentState === 'partial' ? 'Partially paid' : 'Unpaid'} hold was released at ${holdClock} EAT on ${prettyDate(holdDate)} because no check-in was recorded.`;
-      }
+      out.label = 'Expired — not checked in';
+      out.detail = `This reservation expired at check-out (${checkOutTime} EAT, ${prettyDate(checkOutDate)}) because no check-in was recorded.`;
       return out;
     }
 
@@ -223,10 +216,8 @@
       out.label = 'Fully paid — room guaranteed';
       out.detail = `Your room is held until check-out (${checkOutTime} EAT, ${prettyDate(checkOutDate)}).`;
     } else {
-      const holdDate = eatDateOf(holdMs);
-      const holdClock = Number.isFinite(holdMs) ? new Date(holdMs + 3 * 3600_000).toISOString().slice(11, 16) : holdTime;
       out.label = paymentState === 'partial' ? 'Deposit received — balance at reception' : 'Confirmed — pay at reception';
-      out.detail = `Please check in before ${holdClock} EAT on ${prettyDate(holdDate || checkInDate)}; unpaid holds expire automatically after that time.`;
+      out.detail = `Active until check-out (${checkOutTime} EAT, ${prettyDate(checkOutDate)}); reservations expire automatically at check-out if not checked in.`;
     }
     return out;
   }
@@ -243,18 +234,39 @@
   }
 
   /**
-   * Merges two records of the same booking; the most advanced (by status precedence, then updatedAt) wins,
-   * while provenance and timestamps are carried forward from whichever record has them.
+   * Merges two records of the same booking; the most advanced (by status precedence, then revision,
+   * then updatedAt) wins, while provenance, deposit amount, and amendment history are merged cleanly.
    */
+  function mergeAmendmentHistories(aList, bList) {
+    const byRev = new Map();
+    for (const list of [aList, bList]) {
+      if (!Array.isArray(list)) continue;
+      for (const item of list) {
+        if (!item || typeof item !== 'object') continue;
+        const rev = Math.max(1, Math.round(Number(item.rev || 1) || 1));
+        byRev.set(rev, item);
+      }
+    }
+    return Array.from(byRev.entries())
+      .sort((x, y) => x[0] - y[0])
+      .map(([, v]) => v)
+      .slice(-10);
+  }
+
   function mergeBookingRecords(a, b) {
     if (!a) return b ? { ...b } : null;
     if (!b) return { ...a };
     const ra = statusRank(a.status);
     const rb = statusRank(b.status);
+    const revA = Math.max(1, Math.round(Number(a.revision || 1) || 1));
+    const revB = Math.max(1, Math.round(Number(b.revision || 1) || 1));
     let winner;
     let loser;
     if (ra !== rb) {
       winner = rb > ra ? b : a;
+      loser = winner === a ? b : a;
+    } else if (revA !== revB) {
+      winner = revB > revA ? b : a;
       loser = winner === a ? b : a;
     } else {
       const ta = toMs(a.updatedAt || a.savedAt || a.createdAt) || 0;
@@ -268,6 +280,12 @@
         merged[k] = loser[k];
       }
     }
+    merged.revision = Math.max(revA, revB);
+    const depA = Math.max(0, Math.round(Number(a.depositAmountTzs ?? a.deposit_amount_tzs ?? 0) || 0));
+    const depB = Math.max(0, Math.round(Number(b.depositAmountTzs ?? b.deposit_amount_tzs ?? 0) || 0));
+    if (depA > 0 || depB > 0) merged.depositAmountTzs = Math.max(depA, depB);
+    const histMerged = mergeAmendmentHistories(a.amendmentHistory, b.amendmentHistory);
+    if (histMerged.length) merged.amendmentHistory = histMerged;
     const payRank = { unpaid: 0, partial: 1, paid: 2 };
     const pa = payRank[String(a.paymentState || '')] ?? -1;
     const pb = payRank[String(b.paymentState || '')] ?? -1;

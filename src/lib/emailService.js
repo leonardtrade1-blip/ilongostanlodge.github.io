@@ -12,12 +12,23 @@ import {
 
 const gmailTokenCache = new Map();
 
+export const DEFAULT_GMAIL_SENDER_EMAIL = 'ilongostanhotels@gmail.com';
+export const DEFAULT_NO_REPLY_EMAIL = 'noreply@ilongostan.com';
+
 export function resetEmailTokenCache() {
   gmailTokenCache.clear();
 }
 
 function stripCrLf(val) {
   return String(val ?? '').replace(/[\r\n]+/g, ' ').trim();
+}
+
+export function resolveGmailSenderEmail(env) {
+  return stripCrLf(env?.GMAIL_SENDER_EMAIL || DEFAULT_GMAIL_SENDER_EMAIL);
+}
+
+export function resolveNoReplyEmail(env) {
+  return stripCrLf(env?.NO_REPLY_EMAIL || DEFAULT_NO_REPLY_EMAIL);
 }
 
 function htmlEsc(val) {
@@ -81,6 +92,15 @@ export function getDailyEmailCap(env, providers = []) {
   return 90;
 }
 
+export function buildBookingRfcMessageId(bookingRef, revision = 1) {
+  const safeRef = String(bookingRef || 'booking')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9-]/g, '');
+  const rev = Math.max(1, Math.round(Number(revision || 1) || 1));
+  return `<ilo-${safeRef || 'booking'}-v${rev}@ilongostan.com>`;
+}
+
 export async function countRecentOutboundEmails(db, hours = 24) {
   if (!db) return 0;
   try {
@@ -88,7 +108,7 @@ export async function countRecentOutboundEmails(db, hours = 24) {
     const row = await db.prepare(
       `SELECT COUNT(*) AS cnt
        FROM email_alerts_log
-       WHERE direction IN ('outbound', 'outbound_guest', 'outbound_guest_checkout', 'outbound_guest_status')
+       WHERE direction IN ('outbound', 'outbound_guest', 'outbound_guest_amendment', 'outbound_guest_checkout', 'outbound_guest_status')
          AND status = 'sent'
          AND created_at >= ?`
     ).bind(cutoffIso).first();
@@ -133,6 +153,9 @@ function buildMimeMessage({
   fromEmail,
   toEmail,
   replyTo,
+  noReply = false,
+  messageId = '',
+  extraHeaders = {},
   subject,
   textBody,
   htmlBody,
@@ -143,9 +166,26 @@ function buildMimeMessage({
   const safeReplyTo = stripCrLf(replyTo);
   const safeFromName = stripCrLf(fromName).replace(/["<>]/g, '');
   const domainPart = safeFromEmail.split('@')[1] || 'ilongostan.com';
+  const safeMsgId = stripCrLf(messageId);
+  const resolvedMessageId = safeMsgId && safeMsgId.startsWith('<') && safeMsgId.endsWith('>')
+    ? safeMsgId
+    : `<${crypto.randomUUID()}@${domainPart}>`;
 
   const mixedBoundary = `ilo_mix_${crypto.randomUUID().replace(/-/g, '')}`;
   const altBoundary = `ilo_alt_${crypto.randomUUID().replace(/-/g, '')}`;
+
+  const customHeaderLines = [];
+  if (noReply) {
+    customHeaderLines.push('Auto-Submitted: auto-generated');
+    customHeaderLines.push('X-Auto-Response-Suppress: All');
+  }
+  if (extraHeaders && typeof extraHeaders === 'object') {
+    for (const [k, v] of Object.entries(extraHeaders)) {
+      const safeK = stripCrLf(k).replace(/[^A-Za-z0-9-]/g, '');
+      const safeV = stripCrLf(v);
+      if (safeK && safeV) customHeaderLines.push(`${safeK}: ${safeV}`);
+    }
+  }
 
   const headers = [
     `From: ${safeFromName} <${safeFromEmail}>`,
@@ -153,7 +193,8 @@ function buildMimeMessage({
     safeReplyTo ? `Reply-To: <${safeReplyTo}>` : '',
     `Subject: ${encodeMimeSubject(subject)}`,
     `Date: ${new Date().toUTCString()}`,
-    `Message-ID: <${crypto.randomUUID()}@${domainPart}>`,
+    `Message-ID: ${resolvedMessageId}`,
+    ...customHeaderLines,
     'MIME-Version: 1.0',
   ].filter(Boolean);
 
@@ -257,7 +298,17 @@ async function getGmailAccessToken(env, rawFetch = fetch, forceRefresh = false) 
 }
 
 async function sendViaGmailApi(env, messageOpts, rawFetch = fetch, timeoutMs = 5500) {
-  const sender = stripCrLf(env?.GMAIL_SENDER_EMAIL || 'leonardtrade1@gmail.com');
+  const sender = resolveGmailSenderEmail(env);
+  const oauthAccount = stripCrLf(env?.GMAIL_OAUTH_ACCOUNT || '').toLowerCase();
+  if (oauthAccount && oauthAccount !== sender.toLowerCase()) {
+    return {
+      ok: false,
+      provider: 'gmail_api',
+      sender,
+      status: 'sender_account_mismatch',
+      detail: 'GMAIL_OAUTH_ACCOUNT does not match GMAIL_SENDER_EMAIL',
+    };
+  }
   const rawMime = buildMimeMessage({ ...messageOpts, fromEmail: sender });
   const rawB64Url = Buffer.from(rawMime, 'utf8').toString('base64url');
 
@@ -308,12 +359,23 @@ async function sendViaGmailApi(env, messageOpts, rawFetch = fetch, timeoutMs = 5
 async function sendViaAppsScript(env, messageOpts, rawFetch = fetch, timeoutMs = 6500) {
   const url = String(env?.GMAIL_APPS_SCRIPT_URL || '').trim();
   const secret = String(env?.GMAIL_APPS_SCRIPT_SECRET || '').trim();
-  const sender = stripCrLf(env?.GMAIL_SENDER_EMAIL || 'leonardtrade1@gmail.com');
+  const sender = resolveGmailSenderEmail(env);
+  const scriptAccount = stripCrLf(env?.GMAIL_APPS_SCRIPT_ACCOUNT || '').toLowerCase();
+  if (scriptAccount && scriptAccount !== sender.toLowerCase()) {
+    return {
+      ok: false,
+      provider: 'google_apps_script',
+      sender,
+      status: 'sender_account_mismatch',
+      detail: 'GMAIL_APPS_SCRIPT_ACCOUNT does not match GMAIL_SENDER_EMAIL',
+    };
+  }
 
   const payload = {
     secret,
     to: stripCrLf(messageOpts.toEmail),
     replyTo: stripCrLf(messageOpts.replyTo),
+    noReply: Boolean(messageOpts.noReply),
     senderName: stripCrLf(messageOpts.fromName || 'ILONGOSTAN'),
     subject: stripCrLf(messageOpts.subject),
     textBody: String(messageOpts.textBody || ''),
@@ -364,10 +426,15 @@ async function sendViaBrevo(env, messageOpts, rawFetch = fetch, timeoutMs = 5500
       ? (env?.BOOKING_FROM_EMAIL || `bookings@${env.CANONICAL_DOMAIN}`)
       : (env?.GMAIL_SENDER_EMAIL || env?.BOOKING_FROM_EMAIL || 'bookings@ilongostan.com')
   );
+  const extraHeadersObj = {
+    ...(messageOpts.noReply ? { 'Auto-Submitted': 'auto-generated', 'X-Auto-Response-Suppress': 'All' } : {}),
+    ...(messageOpts.extraHeaders && typeof messageOpts.extraHeaders === 'object' ? messageOpts.extraHeaders : {}),
+  };
   const body = {
     sender: { name: stripCrLf(messageOpts.fromName || 'ILONGOSTAN'), email: sender },
     to: [{ email: stripCrLf(messageOpts.toEmail) }],
     replyTo: messageOpts.replyTo ? { email: stripCrLf(messageOpts.replyTo) } : undefined,
+    headers: Object.keys(extraHeadersObj).length ? extraHeadersObj : undefined,
     subject: stripCrLf(messageOpts.subject),
     textContent: String(messageOpts.textBody || ''),
     htmlContent: messageOpts.htmlBody ? String(messageOpts.htmlBody) : undefined,
@@ -402,10 +469,15 @@ async function sendViaBrevo(env, messageOpts, rawFetch = fetch, timeoutMs = 5500
 
 async function sendViaResend(env, messageOpts, rawFetch = fetch, timeoutMs = 5500) {
   const sender = stripCrLf(env?.BOOKING_FROM_EMAIL || 'bookings@ilongostan.com');
+  const extraHeadersObj = {
+    ...(messageOpts.noReply ? { 'Auto-Submitted': 'auto-generated', 'X-Auto-Response-Suppress': 'All' } : {}),
+    ...(messageOpts.extraHeaders && typeof messageOpts.extraHeaders === 'object' ? messageOpts.extraHeaders : {}),
+  };
   const body = {
     from: `${stripCrLf(messageOpts.fromName || 'ILONGOSTAN')} <${sender}>`,
     to: [stripCrLf(messageOpts.toEmail)],
     reply_to: messageOpts.replyTo ? stripCrLf(messageOpts.replyTo) : undefined,
+    headers: Object.keys(extraHeadersObj).length ? extraHeadersObj : undefined,
     subject: stripCrLf(messageOpts.subject),
     text: String(messageOpts.textBody || ''),
     html: messageOpts.htmlBody ? String(messageOpts.htmlBody) : undefined,
@@ -460,7 +532,7 @@ async function dispatchWithFailover(env, providers, messageOpts, rawFetch = fetc
       lastResult = {
         ok: false,
         provider,
-        sender: stripCrLf(env?.GMAIL_SENDER_EMAIL || env?.BOOKING_FROM_EMAIL || 'leonardtrade1@gmail.com'),
+        sender: resolveGmailSenderEmail(env),
         status: 'failed',
         detail: String(err?.message || err),
       };
@@ -496,8 +568,11 @@ export function buildGuestBookingEmailText(booking, hotel = null, publicOrigin =
     `Check-In          : ${checkInDesc}`,
     `Check-Out         : ${b.checkOutDate} (by ${booking?.checkOutTime || booking?.hotel_check_out_time || '10:00'} EAT) - ${b.nights} night(s)`,
     b.expectedArrivalTime ? `Expected Arrival  : ${b.expectedArrivalTime} EAT` : '',
-    `Hold Policy       : Unpaid reservations are held until ${booking?.unpaidHoldUntil || booking?.hotel_unpaid_hold_until || '21:00'} EAT on check-in date; fully paid bookings remain guaranteed until check-out (${booking?.checkOutTime || booking?.hotel_check_out_time || '10:00'} EAT).`,
+    `Hold Policy       : Online booking stays active until check-out (${booking?.checkOutTime || booking?.hotel_check_out_time || '10:00'} EAT on ${b.checkOutDate}) if not checked in.`,
     `Total Due Arrival : ${totalStr} (TZS 0 Paid Online - Pay Cash / M-Pesa / Yas Mixx / Airtel Money at Reception)`,
+    (b.depositAmountTzs > 0 || b.paymentState === 'paid' || b.paymentState === 'partial')
+      ? `Payment Policy    : Zero online refunds. After payment, only upgrades are allowed (no downgrades). For emergencies, contact front desk.`
+      : '',
     lateInfo ? `Late-Night Notice : ${lateInfo.message}` : '',
     ``,
     `QUICK LINKS`,
@@ -505,6 +580,8 @@ export function buildGuestBookingEmailText(booking, hotel = null, publicOrigin =
     `View QR Pass & Express Pre-Check-In : ${portalUrl}`,
     `Google Maps Directions              : ${mapsUrl}`,
     `24/7 Reception Phone / WhatsApp     : ${b.hotelPhone} / +${b.hotelWhatsapp}`,
+    ``,
+    `This is an automated confirmation — please do not reply to this email. For assistance or arrival updates, call or WhatsApp 24/7 reception at ${b.hotelPhone}.`,
     ``,
     `Thank you for choosing Ilongostan Lodge.`,
   ].filter(Boolean).join('\n');
@@ -622,7 +699,7 @@ export function buildGuestBookingEmailHtml(booking, hotel = null, publicOrigin =
               ` : ''}
 
               <div style="background:#ecfdf5;border:1px solid #a7f3d0;border-radius:10px;padding:12px 14px;margin-bottom:18px;font-size:13px;line-height:1.5;color:#065f46;">
-                <strong>Express Front-Desk Check-In &amp; Hold Policy:</strong> Present the attached PDF QR code (or reference <strong>${htmlEsc(b.bookingRef)}</strong>) at our 24/7 reception desk. Settle on arrival via Cash (TZS), M-Pesa, Yas Mixx, or Airtel Money. Unpaid holds remain active until <strong>${htmlEsc(booking?.unpaidHoldUntil || booking?.hotel_unpaid_hold_until || '21:00')} EAT</strong> on check-in date (paid reservations are guaranteed until check-out at <strong>${htmlEsc(booking?.checkOutTime || booking?.hotel_check_out_time || '10:00')} EAT</strong>).
+                <strong>Express Front-Desk Check-In &amp; Hold Policy:</strong> Present the attached PDF QR code (or reference <strong>${htmlEsc(b.bookingRef)}</strong>) at our 24/7 reception desk. Settle on arrival via Cash (TZS), M-Pesa, Yas Mixx, or Airtel Money. Online reservations stay active until check-out at <strong>${htmlEsc(booking?.checkOutTime || booking?.hotel_check_out_time || '10:00')} EAT</strong> on <strong>${htmlEsc(b.checkOutDate)}</strong> if not checked in.
               </div>
 
               <div style="margin:0 0 16px;">
@@ -630,7 +707,7 @@ export function buildGuestBookingEmailHtml(booking, hotel = null, publicOrigin =
               </div>
 
               <p style="margin:0;font-size:12px;color:#64748b;line-height:1.5;">
-                Need to adjust your arrival time or reach 24/7 reception? Call <strong>${htmlEsc(b.hotelPhone)}</strong> or reply directly to this email.
+                This is an automated confirmation &mdash; please do not reply to this email. Need to adjust your arrival time or reach 24/7 reception? Call <strong>${htmlEsc(b.hotelPhone)}</strong> or WhatsApp <strong>+${htmlEsc(b.hotelWhatsapp)}</strong>.
               </p>
             </td>
           </tr>
@@ -756,7 +833,7 @@ async function claimAtomicEmailSlot(db, tableName, bookingRef, recipient) {
   }
 }
 
-async function finalizeAtomicEmailSlot(db, tableName, bookingRef, recipient, { ok, provider = 'none' }) {
+async function finalizeAtomicEmailSlot(db, tableName, bookingRef, recipient, { ok, provider = 'none', rfcMessageId = '' }) {
   if (!ALLOWED_EMAIL_LOCK_TABLES[tableName]) {
     throw new Error(`Unsupported email lock table: ${tableName}`);
   }
@@ -764,6 +841,16 @@ async function finalizeAtomicEmailSlot(db, tableName, bookingRef, recipient, { o
   const nowIso = new Date().toISOString();
   try {
     if (ok) {
+      if (tableName === 'booking_guest_emails' && rfcMessageId) {
+        try {
+          await db.prepare(
+            `UPDATE booking_guest_emails
+             SET status = 'sent', provider = ?, recipient = ?, sent_at = COALESCE(sent_at, ?), rfc_message_id = COALESCE(?, rfc_message_id)
+             WHERE booking_ref = ?`
+          ).bind(String(provider || 'none').slice(0, 60), recipient, nowIso, rfcMessageId, bookingRef).run();
+          return;
+        } catch {}
+      }
       await db.prepare(
         `UPDATE ${tableName}
          SET status = 'sent', provider = ?, recipient = ?, sent_at = COALESCE(sent_at, ?)
@@ -777,6 +864,112 @@ async function finalizeAtomicEmailSlot(db, tableName, bookingRef, recipient, { o
       ).bind(String(provider || 'none').slice(0, 60), recipient, bookingRef).run();
     }
   } catch {}
+}
+
+async function claimAmendmentEmailSlot(db, bookingRef, revision, recipient) {
+  if (!db || !bookingRef) return { claimed: true, mode: 'no_db' };
+  const rev = Math.max(2, Math.round(Number(revision || 2) || 2));
+  const nowIso = new Date().toISOString();
+  const STALE_LEASE_MS = 5 * 60 * 1000;
+  try {
+    const ins = await db.prepare(
+      `INSERT OR IGNORE INTO booking_amendment_emails(booking_ref, revision, recipient, status, provider, claimed_at, sent_at)
+       VALUES(?, ?, ?, 'sending', 'pending', ?, NULL)`
+    ).bind(bookingRef, rev, recipient, nowIso).run();
+    if (Number(ins?.meta?.changes || 0) === 1) {
+      return { claimed: true, mode: 'inserted' };
+    }
+    const row = await db.prepare(
+      `SELECT status, provider, recipient, claimed_at, sent_at
+       FROM booking_amendment_emails
+       WHERE booking_ref = ? AND revision = ?`
+    ).bind(bookingRef, rev).first();
+    if (!row) return { claimed: false, alreadySent: true, status: 'already_sent' };
+    if (row.status === 'sent') {
+      return {
+        claimed: false,
+        alreadySent: true,
+        status: 'already_sent',
+        provider: row.provider || 'none',
+        recipient: row.recipient || recipient,
+        sentAt: row.sent_at || null,
+      };
+    }
+    if (row.status === 'sending') {
+      const claimedMs = Date.parse(row.claimed_at || '');
+      const isStale = Number.isFinite(claimedMs) && (Date.now() - claimedMs > STALE_LEASE_MS);
+      if (!isStale) {
+        return {
+          claimed: false,
+          alreadySent: true,
+          inFlight: true,
+          status: 'already_sent',
+          provider: row.provider || 'pending',
+          recipient: row.recipient || recipient,
+        };
+      }
+      const reclaim = await db.prepare(
+        `UPDATE booking_amendment_emails
+         SET status = 'sending', provider = 'pending', recipient = ?, claimed_at = ?
+         WHERE booking_ref = ? AND revision = ? AND status = 'sending' AND claimed_at = ?`
+      ).bind(recipient, nowIso, bookingRef, rev, row.claimed_at).run();
+      if (Number(reclaim?.meta?.changes || 0) === 1) return { claimed: true, mode: 'reclaimed_stale' };
+      return { claimed: false, alreadySent: true, inFlight: true, status: 'already_sent', provider: row.provider || 'pending', recipient: row.recipient || recipient };
+    }
+    const upd = await db.prepare(
+      `UPDATE booking_amendment_emails
+       SET status = 'sending', provider = 'pending', recipient = ?, claimed_at = ?
+       WHERE booking_ref = ? AND revision = ? AND status != 'sent' AND status != 'sending'`
+    ).bind(recipient, nowIso, bookingRef, rev).run();
+    if (Number(upd?.meta?.changes || 0) === 1) return { claimed: true, mode: 'retried' };
+    return { claimed: false, alreadySent: true, status: 'already_sent', provider: row.provider || 'none', recipient: row.recipient || recipient };
+  } catch {
+    return { claimed: true, mode: 'fallback_unlocked' };
+  }
+}
+
+async function finalizeAmendmentEmailSlot(db, bookingRef, revision, recipient, { ok, provider = 'none', rfcMessageId = '' }) {
+  if (!db || !bookingRef) return;
+  const rev = Math.max(2, Math.round(Number(revision || 2) || 2));
+  const nowIso = new Date().toISOString();
+  try {
+    if (ok) {
+      await db.prepare(
+        `UPDATE booking_amendment_emails
+         SET status = 'sent', provider = ?, recipient = ?, rfc_message_id = COALESCE(?, rfc_message_id), sent_at = COALESCE(sent_at, ?)
+         WHERE booking_ref = ? AND revision = ?`
+      ).bind(String(provider || 'none').slice(0, 60), recipient, rfcMessageId || null, nowIso, bookingRef, rev).run();
+    } else {
+      await db.prepare(
+        `UPDATE booking_amendment_emails
+         SET status = 'failed_retryable', provider = ?, recipient = ?
+         WHERE booking_ref = ? AND revision = ? AND status = 'sending'`
+      ).bind(String(provider || 'none').slice(0, 60), recipient, bookingRef, rev).run();
+    }
+  } catch {}
+}
+
+async function fetchBookingEmailThreadIds(db, bookingRef, beforeRevision = 999) {
+  if (!db || !bookingRef) return [];
+  const ids = [];
+  try {
+    const rootRow = await db.prepare(
+      "SELECT rfc_message_id FROM booking_guest_emails WHERE booking_ref = ? AND status = 'sent' LIMIT 1"
+    ).bind(bookingRef).first();
+    if (rootRow?.rfc_message_id && String(rootRow.rfc_message_id).startsWith('<')) {
+      ids.push(String(rootRow.rfc_message_id).trim());
+    }
+  } catch {}
+  try {
+    const amendRows = await db.prepare(
+      "SELECT rfc_message_id FROM booking_amendment_emails WHERE booking_ref = ? AND revision < ? AND status = 'sent' ORDER BY revision ASC"
+    ).bind(bookingRef, beforeRevision).all();
+    for (const r of amendRows?.results || []) {
+      const mid = String(r?.rfc_message_id || '').trim();
+      if (mid && mid.startsWith('<') && !ids.includes(mid)) ids.push(mid);
+    }
+  } catch {}
+  return ids;
 }
 
 async function claimSingleGuestEmailSlot(db, bookingRef, recipient) {
@@ -814,7 +1007,7 @@ export async function sendGuestBookingPdfEmail(
 ) {
   const b = normalizePdfBooking(booking, hotel, extras);
   const recipient = stripCrLf(recipientEmail || b.guestEmail).toLowerCase();
-  const replyTo = stripCrLf(env?.STAFF_ALERT_EMAIL || hotel?.email || 'ilongostanhotels@gmail.com');
+  const replyTo = resolveNoReplyEmail(env);
   const providers = getConfiguredEmailProviders(env);
 
   if (!recipient || !recipient.includes('@')) {
@@ -859,7 +1052,7 @@ export async function sendGuestBookingPdfEmail(
       await logEmailAudit(db, {
         direction: 'outbound_guest',
         recipient,
-        sender: stripCrLf(env?.GMAIL_SENDER_EMAIL || 'leonardtrade1@gmail.com'),
+        sender: resolveGmailSenderEmail(env),
         subject,
         bookingRef: b.bookingRef,
         provider: 'd1_audit_only',
@@ -885,7 +1078,7 @@ export async function sendGuestBookingPdfEmail(
       await logEmailAudit(db, {
         direction: 'outbound_guest',
         recipient,
-        sender: stripCrLf(env?.GMAIL_SENDER_EMAIL || 'leonardtrade1@gmail.com'),
+        sender: resolveGmailSenderEmail(env),
         subject,
         bookingRef: b.bookingRef,
         provider: providers[0],
@@ -903,6 +1096,7 @@ export async function sendGuestBookingPdfEmail(
       };
     }
 
+    const rfcMessageId = buildBookingRfcMessageId(b.bookingRef, 1);
     const dispatchRes = await dispatchWithFailover(
       env,
       providers,
@@ -910,6 +1104,8 @@ export async function sendGuestBookingPdfEmail(
         fromName,
         toEmail: recipient,
         replyTo,
+        noReply: true,
+        messageId: rfcMessageId,
         subject,
         textBody,
         htmlBody,
@@ -926,13 +1122,14 @@ export async function sendGuestBookingPdfEmail(
     await finalizeSingleGuestEmailSlot(db, b.bookingRef, recipient, {
       ok: Boolean(dispatchRes.ok),
       provider: dispatchRes.provider,
+      rfcMessageId: dispatchRes.ok ? rfcMessageId : '',
     });
     finalized = true;
 
     await logEmailAudit(db, {
       direction: 'outbound_guest',
       recipient,
-      sender: dispatchRes.sender || stripCrLf(env?.GMAIL_SENDER_EMAIL || 'leonardtrade1@gmail.com'),
+      sender: dispatchRes.sender || resolveGmailSenderEmail(env),
       subject,
       bookingRef: b.bookingRef,
       provider: dispatchRes.provider,
@@ -952,6 +1149,341 @@ export async function sendGuestBookingPdfEmail(
   } finally {
     if (!finalized) {
       await finalizeSingleGuestEmailSlot(db, b.bookingRef, recipient, { ok: false, provider: 'error' });
+    }
+  }
+}
+
+export function buildGuestAmendmentEmailText(booking, hotel = null, amendmentEntry = null, publicOrigin = 'https://ilongostan.com') {
+  const b = normalizePdfBooking(booking, hotel, { latestAmendment: amendmentEntry });
+  const origin = String(publicOrigin || 'https://ilongostan.com').replace(/\/+$/, '');
+  const portalUrl = `${origin}/portal?ref=${encodeURIComponent(b.bookingRef)}`;
+  const mapsUrl = `https://www.google.com/maps/dir/?api=1&destination=${b.lat},${b.lng}`;
+  const rev = Math.max(2, Number(b.revision || amendmentEntry?.rev || 2));
+  const totalStr = `TZS ${Math.round(b.totalTzs).toLocaleString('en-US')}`;
+  const depositTzs = Math.max(0, Number(b.depositAmountTzs || amendmentEntry?.depositAmountTzs || 0));
+  const balanceDue = b.paymentState === 'paid' && depositTzs === 0
+    ? 0
+    : Math.max(0, b.totalTzs - depositTzs);
+  const deltaTzs = Number(amendmentEntry?.deltaTzs || 0);
+  const changes = Array.isArray(amendmentEntry?.changes) ? amendmentEntry.changes : [];
+  const headline = amendmentEntry?.kind === 'room_upgrade'
+    ? `ROOM UPGRADE CONFIRMED (REV ${rev})`
+    : `UPDATED BOOKING CONFIRMATION (REV ${rev})`;
+
+  return [
+    `ILONGOSTAN LODGE - ${headline}`,
+    `SUPERSEDES PREVIOUS CONFIRMATION (REV ${rev - 1})`,
+    ``,
+    `Dear ${b.guestName},`,
+    `Your reservation ${b.bookingRef} at ${b.hotelName} has been updated in place with front-desk reception.`,
+    `This confirmation (Rev ${rev}) replaces all previous versions — any previous room assignment has been automatically released.`,
+    `Your updated All-in-One PDF (${buildBookingPdfFilename(b)}) is attached.`,
+    ``,
+    changes.length ? `WHAT CHANGED (REV ${rev - 1} -> REV ${rev})` : '',
+    changes.length ? `-----------------------------------` : '',
+    ...changes.map(c => `- ${c.label || c.field}: ${c.from || '-'} -> ${c.to || '-'}`),
+    deltaTzs !== 0 ? `- Price Difference : ${deltaTzs > 0 ? '+' : '-'}TZS ${Math.abs(Math.round(deltaTzs)).toLocaleString('en-US')}` : '',
+    ``,
+    `UPDATED BOOKING SUMMARY`,
+    `-----------------------`,
+    `Booking Reference : ${b.bookingRef} (Rev ${rev})`,
+    `Branch            : ${b.hotelName} (${b.hotelAddress})`,
+    `Assigned Room     : Room ${b.roomName}${b.roomFloor ? ` (${b.roomFloor})` : ''}${b.roomTypeName ? ` - ${b.roomTypeName}` : ''}`,
+    `Guest             : ${b.guestName}${b.guestPhone ? ` (${b.guestPhone})` : ''}`,
+    `Check-In          : ${b.checkInDate} (from 13:00 EAT)`,
+    `Check-Out         : ${b.checkOutDate} (by ${booking?.checkOutTime || booking?.hotel_check_out_time || '10:00'} EAT) - ${b.nights} night(s)`,
+    b.expectedArrivalTime ? `Expected Arrival  : ${b.expectedArrivalTime} EAT` : '',
+    `Updated Total     : ${totalStr}`,
+    depositTzs > 0 ? `Deposit Credited  : TZS ${Math.round(depositTzs).toLocaleString('en-US')}` : (b.paymentState === 'partial' ? `Deposit Status    : Deposit recorded and credited to this upgraded stay` : ''),
+    `Balance at Desk   : TZS ${Math.round(balanceDue).toLocaleString('en-US')}`,
+    ``,
+    `View Updated QR Pass : ${portalUrl}`,
+    `Google Maps          : ${mapsUrl}`,
+    `24/7 Reception       : ${b.hotelPhone} / +${b.hotelWhatsapp}`,
+    ``,
+    `This is an automated update — please do not reply to this email. For assistance, call or WhatsApp 24/7 reception at ${b.hotelPhone}.`,
+  ].filter(Boolean).join('\n');
+}
+
+export function buildGuestAmendmentEmailHtml(booking, hotel = null, amendmentEntry = null, publicOrigin = 'https://ilongostan.com') {
+  const b = normalizePdfBooking(booking, hotel, { latestAmendment: amendmentEntry });
+  const origin = String(publicOrigin || 'https://ilongostan.com').replace(/\/+$/, '');
+  const portalUrl = `${origin}/portal?ref=${encodeURIComponent(b.bookingRef)}`;
+  const mapsUrl = `https://www.google.com/maps/dir/?api=1&destination=${b.lat},${b.lng}`;
+  const rev = Math.max(2, Number(b.revision || amendmentEntry?.rev || 2));
+  const totalStr = `TZS ${Math.round(b.totalTzs).toLocaleString('en-US')}`;
+  const nightlyStr = `TZS ${Math.round(b.pricePerNightTzs).toLocaleString('en-US')}`;
+  const depositTzs = Math.max(0, Number(b.depositAmountTzs || amendmentEntry?.depositAmountTzs || 0));
+  const isPaidFull = b.paymentState === 'paid' && (depositTzs === 0 || depositTzs >= b.totalTzs);
+  const balanceDue = isPaidFull ? 0 : Math.max(0, b.totalTzs - depositTzs);
+  const balanceStr = `TZS ${Math.round(balanceDue).toLocaleString('en-US')}`;
+  const deltaTzs = Number(amendmentEntry?.deltaTzs || 0);
+  const changes = Array.isArray(amendmentEntry?.changes) ? amendmentEntry.changes : [];
+  const headline = amendmentEntry?.kind === 'room_upgrade'
+    ? `Room Upgrade Confirmed (Rev ${rev})`
+    : `Booking Updated &amp; Confirmed (Rev ${rev})`;
+
+  const changesHtml = changes.length ? `
+    <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#ecfdf5;border:1px solid #a7f3d0;border-radius:10px;margin-bottom:16px;border-collapse:separate;">
+      <tr>
+        <td style="padding:14px 16px;">
+          <div style="font-size:11px;font-weight:700;color:#065f46;letter-spacing:1px;text-transform:uppercase;margin-bottom:8px;">What Changed (Rev ${rev - 1} &rarr; Rev ${rev})</div>
+          <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="width:100%;border-collapse:collapse;font-size:12.5px;color:#0f172a;">
+            ${changes.map(c => `
+              <tr>
+                <td style="padding:5px 10px 5px 0;color:#065f46;font-weight:700;white-space:nowrap;vertical-align:top;">${htmlEsc(c.label || c.field)}</td>
+                <td style="padding:5px 0;vertical-align:top;"><span style="color:#64748b;text-decoration:line-through;">${htmlEsc(c.from || '-')}</span> &rarr; <strong>${htmlEsc(c.to || '-')}</strong></td>
+              </tr>
+            `).join('')}
+            ${deltaTzs !== 0 ? `
+              <tr>
+                <td style="padding:6px 10px 2px 0;color:#065f46;font-weight:700;white-space:nowrap;">Price Difference</td>
+                <td style="padding:6px 0 2px;font-weight:700;color:${deltaTzs > 0 ? '#8a6a28' : '#047857'};">${deltaTzs > 0 ? '+' : '-'}TZS ${Math.abs(Math.round(deltaTzs)).toLocaleString('en-US')}</td>
+              </tr>
+            ` : ''}
+          </table>
+        </td>
+      </tr>
+    </table>
+  ` : '';
+
+  return `<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1.0"></head>
+<body style="margin:0;padding:0;background:#f3f4f6;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#0f172a;">
+  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#f3f4f6;padding:20px 10px;">
+    <tr>
+      <td align="center">
+        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:600px;width:100%;margin:0 auto;background:#ffffff;border-radius:14px;overflow:hidden;border:1px solid #e5e7eb;">
+          <tr>
+            <td style="background:#0b0d18;padding:22px 24px;border-bottom:4px solid #d4a853;text-align:left;">
+              <div style="font-size:11px;letter-spacing:2px;color:#d4a853;font-weight:700;text-transform:uppercase;">Ilongostan Lodge &bull; Supersedes Rev ${rev - 1}</div>
+              <h1 style="margin:5px 0 3px;font-size:20px;line-height:1.25;color:#ffffff;font-weight:700;">${headline}</h1>
+              <div style="font-size:13px;color:#cbd5e1;">${htmlEsc(b.hotelName)} &bull; Ref <strong style="color:#d4a853;">${htmlEsc(b.bookingRef)}</strong></div>
+            </td>
+          </tr>
+          <tr>
+            <td style="padding:22px 24px;text-align:left;">
+              <p style="margin:0 0 12px;font-size:15px;color:#1e293b;">Dear <strong>${htmlEsc(b.guestName)}</strong>,</p>
+              <p style="margin:0 0 16px;font-size:14px;line-height:1.6;color:#334155;">
+                Your reservation has been updated in place with reception. <strong>This updated confirmation (Rev ${rev}) supersedes all previous versions</strong> and your previous room assignment has been automatically released. Your revised PDF (<strong>${htmlEsc(buildBookingPdfFilename(b))}</strong>) is attached.
+              </p>
+
+              ${changesHtml}
+
+              <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#fdfbf7;border:1px solid #e7d9b8;border-radius:10px;margin-bottom:18px;border-collapse:separate;">
+                <tr>
+                  <td style="padding:16px 18px;">
+                    <div style="font-size:11px;font-weight:700;color:#8a6a28;letter-spacing:1.2px;text-transform:uppercase;margin-bottom:10px;">Updated Reservation Summary (Rev ${rev})</div>
+                    <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="width:100%;border-collapse:collapse;font-size:13px;color:#0f172a;">
+                      <tr><td style="width:118px;color:#64748b;font-weight:600;padding:7px 10px 7px 0;border-bottom:1px solid #f1e8d4;">Booking Ref</td><td style="padding:7px 0;border-bottom:1px solid #f1e8d4;"><strong>${htmlEsc(b.bookingRef)}</strong> (Rev ${rev})</td></tr>
+                      <tr><td style="width:118px;color:#64748b;font-weight:600;padding:7px 10px 7px 0;border-bottom:1px solid #f1e8d4;">Assigned Room</td><td style="padding:7px 0;border-bottom:1px solid #f1e8d4;"><strong>Room ${htmlEsc(b.roomName)}</strong>${b.roomTypeName ? ` &middot; ${htmlEsc(b.roomTypeName)}` : ''}${b.roomFloor ? ` (${htmlEsc(b.roomFloor)})` : ''}</td></tr>
+                      <tr><td style="width:118px;color:#64748b;font-weight:600;padding:7px 10px 7px 0;border-bottom:1px solid #f1e8d4;">Primary Guest</td><td style="padding:7px 0;border-bottom:1px solid #f1e8d4;"><strong>${htmlEsc(b.guestName)}</strong>${b.guestPhone ? ` &middot; ${htmlEsc(b.guestPhone)}` : ''}</td></tr>
+                      <tr><td style="width:118px;color:#64748b;font-weight:600;padding:7px 10px 7px 0;border-bottom:1px solid #f1e8d4;">Stay Dates</td><td style="padding:7px 0;border-bottom:1px solid #f1e8d4;"><strong>${htmlEsc(b.checkInDate)}</strong> &rarr; <strong>${htmlEsc(b.checkOutDate)}</strong> (${b.nights} night${b.nights > 1 ? 's' : ''} &times; ${htmlEsc(nightlyStr)})</td></tr>
+                      <tr><td style="width:118px;color:#64748b;font-weight:600;padding:7px 10px 7px 0;border-bottom:1px solid #f1e8d4;">Updated Total</td><td style="padding:7px 0;border-bottom:1px solid #f1e8d4;"><strong>${htmlEsc(totalStr)}</strong></td></tr>
+                      ${depositTzs > 0 ? `<tr><td style="width:118px;color:#065f46;font-weight:600;padding:7px 10px 7px 0;border-bottom:1px solid #f1e8d4;">Deposit Credited</td><td style="padding:7px 0;border-bottom:1px solid #f1e8d4;color:#065f46;"><strong>-TZS ${Math.round(depositTzs).toLocaleString('en-US')}</strong></td></tr>` : ''}
+                      <tr><td style="width:118px;color:#64748b;font-weight:600;padding:8px 10px 2px 0;">Balance at Desk</td><td style="padding:8px 0 2px;"><strong style="color:#065f46;font-size:15px;">${htmlEsc(balanceStr)}</strong></td></tr>
+                    </table>
+                  </td>
+                </tr>
+              </table>
+
+              <div style="margin:0 0 16px;">
+                <a href="${htmlEsc(portalUrl)}" style="display:inline-block;background:#d4a853;color:#0b0d18;text-decoration:none;font-weight:700;font-size:13px;padding:11px 16px;border-radius:8px;margin:0 8px 8px 0;">Open Updated QR Pass</a><a href="${htmlEsc(mapsUrl)}" style="display:inline-block;background:#0b0d18;color:#ffffff;text-decoration:none;font-weight:600;font-size:13px;padding:11px 16px;border-radius:8px;margin:0 0 8px 0;">Google Maps Directions</a>
+              </div>
+
+              <p style="margin:0;font-size:12px;color:#64748b;line-height:1.5;">
+                This is an automated update &mdash; please do not reply to this email. For assistance, call <strong>${htmlEsc(b.hotelPhone)}</strong> or WhatsApp <strong>+${htmlEsc(b.hotelWhatsapp)}</strong>.
+              </p>
+            </td>
+          </tr>
+          <tr>
+            <td style="background:#f8fafc;padding:14px 20px;border-top:1px solid #e5e7eb;font-size:11px;color:#64748b;text-align:center;">
+              &copy; ${new Date().getFullYear()} ILONGOSTAN LODGE &bull; ${htmlEsc(b.hotelAddress)}
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>`;
+}
+
+/**
+ * Dispatches an RFC 5322 threaded updated confirmation + revised PDF (Rev N) strictly ONCE per (bookingRef, revision).
+ * Automatically threads into the original Rev 1 confirmation in Gmail via In-Reply-To / References + matching subject.
+ */
+export async function sendGuestBookingAmendmentEmail(
+  env,
+  db,
+  booking,
+  hotel = null,
+  {
+    amendmentEntry = null,
+    recipientEmail = '',
+    extras = {},
+    publicOrigin = 'https://ilongostan.com',
+    rawFetch = fetch,
+    timeoutMs = 5500,
+  } = {}
+) {
+  const rev = Math.max(2, Math.round(Number(booking?.revision || amendmentEntry?.rev || 2) || 2));
+  const b = normalizePdfBooking({ ...booking, revision: rev }, hotel, { ...extras, latestAmendment: amendmentEntry });
+  const recipient = stripCrLf(recipientEmail || b.guestEmail).toLowerCase();
+  const replyTo = resolveNoReplyEmail(env);
+  const providers = getConfiguredEmailProviders(env);
+
+  if (!recipient || !recipient.includes('@')) {
+    return {
+      ok: false,
+      status: 'missing_recipient',
+      provider: 'none',
+      recipient: '',
+      revision: rev,
+      filename: buildBookingPdfFilename(b),
+      detail: 'No valid guest email address.',
+    };
+  }
+
+  const claim = await claimAmendmentEmailSlot(db, b.bookingRef, rev, recipient);
+  if (!claim.claimed) {
+    return {
+      ok: false,
+      alreadySent: true,
+      status: 'already_sent',
+      provider: claim.provider || 'none',
+      recipient: claim.recipient || recipient,
+      revision: rev,
+      filename: buildBookingPdfFilename(b),
+      detail: `Updated confirmation email for Rev ${rev} was already sent.`,
+    };
+  }
+
+  let finalized = false;
+  try {
+    const pdf = generateBookingConfirmationPdf(b, hotel, { ...extras, latestAmendment: amendmentEntry, publicOrigin });
+    const fromName = stripCrLf(env?.BOOKING_FROM_NAME || 'ILONGOSTAN');
+    const subject = `Re: ${fromName} - Booking Confirmation & Check-In PDF (${b.bookingRef})`;
+    const textBody = buildGuestAmendmentEmailText(b, hotel, amendmentEntry, publicOrigin);
+    const htmlBody = buildGuestAmendmentEmailHtml(b, hotel, amendmentEntry, publicOrigin);
+    const rfcMessageId = buildBookingRfcMessageId(b.bookingRef, rev);
+    const prevThreadIds = await fetchBookingEmailThreadIds(db, b.bookingRef, rev);
+    const extraHeaders = prevThreadIds.length
+      ? {
+          'In-Reply-To': prevThreadIds[prevThreadIds.length - 1],
+          References: prevThreadIds.join(' '),
+        }
+      : {};
+
+    if (!providers.length) {
+      await finalizeAmendmentEmailSlot(db, b.bookingRef, rev, recipient, { ok: false, provider: 'none' });
+      finalized = true;
+      await logEmailAudit(db, {
+        direction: 'outbound_guest_amendment',
+        recipient,
+        sender: resolveGmailSenderEmail(env),
+        subject,
+        bookingRef: b.bookingRef,
+        provider: 'd1_audit_only',
+        status: 'not_configured',
+        detail: `Rev ${rev}: No outbound guest email provider configured.`,
+      });
+      return {
+        ok: false,
+        status: 'not_configured',
+        provider: 'none',
+        recipient,
+        revision: rev,
+        filename: pdf.filename,
+        pdfBytes: pdf.bytes,
+        detail: 'No outbound email provider configured.',
+      };
+    }
+
+    const cap = getDailyEmailCap(env, providers);
+    const sentToday = await countRecentOutboundEmails(db, 24);
+    if (sentToday >= cap) {
+      await finalizeAmendmentEmailSlot(db, b.bookingRef, rev, recipient, { ok: false, provider: providers[0] });
+      finalized = true;
+      await logEmailAudit(db, {
+        direction: 'outbound_guest_amendment',
+        recipient,
+        sender: resolveGmailSenderEmail(env),
+        subject,
+        bookingRef: b.bookingRef,
+        provider: providers[0],
+        status: 'quota_capped',
+        detail: `Rev ${rev}: Daily outbound cap (${cap}) reached (${sentToday} sent in last 24h).`,
+      });
+      return {
+        ok: false,
+        status: 'quota_capped',
+        provider: providers[0],
+        recipient,
+        revision: rev,
+        filename: pdf.filename,
+        pdfBytes: pdf.bytes,
+        detail: `Daily email safety cap (${cap}/24h) reached.`,
+      };
+    }
+
+    const dispatchRes = await dispatchWithFailover(
+      env,
+      providers,
+      {
+        fromName,
+        toEmail: recipient,
+        replyTo,
+        noReply: true,
+        messageId: rfcMessageId,
+        extraHeaders,
+        subject,
+        textBody,
+        htmlBody,
+        attachment: {
+          filename: pdf.filename,
+          mimeType: 'application/pdf',
+          contentBase64: pdf.base64,
+        },
+      },
+      rawFetch,
+      timeoutMs
+    );
+
+    await finalizeAmendmentEmailSlot(db, b.bookingRef, rev, recipient, {
+      ok: Boolean(dispatchRes.ok),
+      provider: dispatchRes.provider,
+      rfcMessageId: dispatchRes.ok ? rfcMessageId : '',
+    });
+    finalized = true;
+
+    await logEmailAudit(db, {
+      direction: 'outbound_guest_amendment',
+      recipient,
+      sender: dispatchRes.sender || resolveGmailSenderEmail(env),
+      subject,
+      bookingRef: b.bookingRef,
+      provider: dispatchRes.provider,
+      status: dispatchRes.status,
+      detail: `rev:${rev}${prevThreadIds.length ? ` threaded:${prevThreadIds.length}` : ''} ${dispatchRes.detail || ''}`.trim(),
+    });
+
+    return {
+      ok: Boolean(dispatchRes.ok),
+      status: dispatchRes.status,
+      provider: dispatchRes.provider,
+      recipient,
+      revision: rev,
+      threaded: prevThreadIds.length > 0,
+      rfcMessageId,
+      filename: pdf.filename,
+      pdfBytes: pdf.bytes,
+      detail: dispatchRes.detail || '',
+    };
+  } finally {
+    if (!finalized) {
+      await finalizeAmendmentEmailSlot(db, b.bookingRef, rev, recipient, { ok: false, provider: 'error' });
     }
   }
 }
@@ -1048,7 +1580,7 @@ export function buildGuestCheckoutThankYouText(booking, folio = null, hotel = nu
     `Paid         : ${fmtTzsEmail(totals.totalPaid)}`,
     `Balance      : ${balanceText}`,
     ``,
-    `If you have any questions or feedback, reply to this email or message us on WhatsApp (+${b.hotelWhatsapp}).`,
+    `This is an automated message — please do not reply to this email. If you have any questions or feedback, call 24/7 reception at ${b.hotelPhone} or message us on WhatsApp (+${b.hotelWhatsapp}).`,
     ``,
     `Book again : ${rebookUrl}`,
     `My stays   : ${portalUrl}`,
@@ -1171,7 +1703,7 @@ export function buildGuestCheckoutThankYouHtml(booking, folio = null, hotel = nu
               </table>
 
               <p style="margin:0 0 16px;font-size:13px;line-height:1.55;color:#334155;">
-                If you have any questions or feedback, reply to this email or message us on <a href="${htmlEsc(waUrl)}" style="color:#047857;font-weight:600;text-decoration:none;">WhatsApp (+${htmlEsc(b.hotelWhatsapp)})</a>.
+                This is an automated message &mdash; please do not reply to this email. If you have any questions or feedback, call 24/7 reception at <strong>${htmlEsc(b.hotelPhone)}</strong> or message us on <a href="${htmlEsc(waUrl)}" style="color:#047857;font-weight:600;text-decoration:none;">WhatsApp (+${htmlEsc(b.hotelWhatsapp)})</a>.
               </p>
 
               <div style="margin:0 0 18px;">
@@ -1223,7 +1755,7 @@ export async function sendGuestCheckoutThankYouEmail(
   const b = data.booking;
   const fallbackFilename = data.filename || buildMasterInvoiceFilename(b, folio);
   const recipient = stripCrLf(recipientEmail || b.guestEmail).toLowerCase();
-  const replyTo = stripCrLf(env?.STAFF_ALERT_EMAIL || lodgeSettings?.email || hotel?.email || 'ilongostanhotels@gmail.com');
+  const replyTo = resolveNoReplyEmail(env);
   const providers = getConfiguredEmailProviders(env);
 
   if (!recipient || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(recipient)) {
@@ -1270,7 +1802,7 @@ export async function sendGuestCheckoutThankYouEmail(
       await logEmailAudit(db, {
         direction: 'outbound_guest_checkout',
         recipient,
-        sender: stripCrLf(env?.GMAIL_SENDER_EMAIL || 'leonardtrade1@gmail.com'),
+        sender: resolveGmailSenderEmail(env),
         subject,
         bookingRef: b.bookingRef,
         provider: 'd1_audit_only',
@@ -1297,7 +1829,7 @@ export async function sendGuestCheckoutThankYouEmail(
       await logEmailAudit(db, {
         direction: 'outbound_guest_checkout',
         recipient,
-        sender: stripCrLf(env?.GMAIL_SENDER_EMAIL || 'leonardtrade1@gmail.com'),
+        sender: resolveGmailSenderEmail(env),
         subject,
         bookingRef: b.bookingRef,
         provider: providers[0],
@@ -1323,6 +1855,7 @@ export async function sendGuestCheckoutThankYouEmail(
         fromName,
         toEmail: recipient,
         replyTo,
+        noReply: true,
         subject,
         textBody,
         htmlBody,
@@ -1345,7 +1878,7 @@ export async function sendGuestCheckoutThankYouEmail(
     await logEmailAudit(db, {
       direction: 'outbound_guest_checkout',
       recipient,
-      sender: dispatchRes.sender || stripCrLf(env?.GMAIL_SENDER_EMAIL || 'leonardtrade1@gmail.com'),
+      sender: dispatchRes.sender || resolveGmailSenderEmail(env),
       subject,
       bookingRef: b.bookingRef,
       provider: dispatchRes.provider,
@@ -1372,36 +1905,52 @@ export async function sendGuestCheckoutThankYouEmail(
 
 /**
  * Staff email alert dispatcher & inbound Cloudflare Email Routing logger.
- * Uses Cloudflare Email Sending (env.EMAIL_SENDER) if bound, optional Resend/Brevo/Gmail relay,
+ * Uses Cloudflare Email Sending (env.EMAIL_SENDER) if bound, optional Gmail/Apps Script/Brevo/Resend relay,
  * and always records an audit trail row in D1 email_alerts_log.
+ *
+ * Both NEW_BOOKING and CANCELLED_BOOKING alerts to ilongostanhotels@gmail.com are suppressed
+ * because ilongostanhotels@gmail.com is the outbound sender (confirmations & cancellation notices
+ * go directly to customers and appear in its Sent folder, while PMS tracks all bookings/cancels live).
+ * Explicit SYSTEM_ALERT notifications still dispatch to STAFF_ALERT_EMAIL when instructed.
  */
-const ALLOWED_STAFF_ALERT_EVENTS = new Set(['NEW_BOOKING', 'CANCELLED_BOOKING']);
+const ALLOWED_STAFF_ALERT_EVENTS = new Set(['SYSTEM_ALERT']);
 
-export async function sendStaffBookingEmail(env, db, booking, hotel, eventKind = 'NEW_BOOKING', rawFetch = fetch) {
-  if (!ALLOWED_STAFF_ALERT_EVENTS.has(String(eventKind || '').trim())) {
-    return { provider: 'filtered', status: 'skipped_non_urgent' };
+export async function sendStaffBookingEmail(env, db, booking, hotel, eventKind = '', rawFetch = fetch) {
+  const normalizedKind = String(eventKind || '').trim();
+  if (normalizedKind === 'NEW_BOOKING' || normalizedKind === 'CANCELLED_BOOKING') {
+    return { ok: false, provider: 'filtered', status: 'skipped_sender_owned', skipped: true };
   }
-  const recipient = String(env?.STAFF_ALERT_EMAIL || hotel?.email || 'ilongostanhotels@gmail.com').trim();
-  const sender = String(env?.BOOKING_FROM_EMAIL || 'bookings@ilongostan.com').trim();
-  const subject = eventKind === 'CANCELLED_BOOKING'
-    ? `[CANCELLED] ${hotel?.city || booking.hotel_id} • ${booking.room_name} (${booking.booking_ref})`
-    : `[NEW BOOKING] ${hotel?.city || booking.hotel_id} • ${booking.room_name} (${booking.booking_ref})`;
+  if (!ALLOWED_STAFF_ALERT_EVENTS.has(normalizedKind)) {
+    return { ok: false, provider: 'filtered', status: 'skipped_non_urgent', skipped: true };
+  }
+  const recipient = String(env?.STAFF_ALERT_EMAIL || hotel?.email || DEFAULT_GMAIL_SENDER_EMAIL).trim();
+  const sender = env?.EMAIL_SENDER
+    ? String(env?.BOOKING_FROM_EMAIL || 'bookings@ilongostan.com').trim()
+    : resolveGmailSenderEmail(env);
+  const subject = stripCrLf(booking?.subject || `[SYSTEM ALERT] ${hotel?.city || booking.hotel_id || 'ILONGOSTAN'}`);
 
-  const textBody = [
-    `Ilongostan Lodge — ${hotel?.name || booking.hotel_id}`,
-    `Event: ${eventKind}`,
-    `Reference: ${booking.booking_ref} (PMS ID: ${booking.pms_booking_id || 'locked'})`,
-    `Room: ${booking.room_name}`,
-    `Dates: ${booking.check_in_date} -> ${booking.check_out_date} (${booking.nights} night(s))`,
-    `Guest: ${booking.guest_name} | Phone: ${booking.guest_phone}${booking.guest_email ? ` | Email: ${booking.guest_email}` : ''}`,
-    `Total Quoted: TZS ${Number(booking.total_tzs || 0).toLocaleString()}`,
-    booking.expected_arrival_time ? `ETA: ${booking.expected_arrival_time}` : '',
-    booking.special_requests ? `Notes: ${booking.special_requests}` : '',
-  ].filter(Boolean).join('\n');
+  const textBody = booking?.message
+    ? [
+        `Ilongostan Lodge — System Alert`,
+        `Event: ${normalizedKind}`,
+        String(booking.message),
+      ].join('\n')
+    : [
+        `Ilongostan Lodge — ${hotel?.name || booking.hotel_id}`,
+        `Event: ${normalizedKind}`,
+        `Reference: ${booking.booking_ref || 'N/A'} (PMS ID: ${booking.pms_booking_id || 'locked'})`,
+        `Room: ${booking.room_name || 'N/A'}`,
+        `Dates: ${booking.check_in_date || ''} -> ${booking.check_out_date || ''} (${booking.nights || 1} night(s))`,
+        `Guest: ${booking.guest_name || ''} | Phone: ${booking.guest_phone || ''}${booking.guest_email ? ` | Email: ${booking.guest_email}` : ''}`,
+        `Total Quoted: TZS ${Number(booking.total_tzs || 0).toLocaleString()}`,
+        booking.expected_arrival_time ? `ETA: ${booking.expected_arrival_time}` : '',
+        booking.special_requests ? `Notes: ${booking.special_requests}` : '',
+      ].filter(Boolean).join('\n');
 
   let provider = 'd1_audit_only';
   let status = 'logged';
   let detail = '';
+  let effectiveSender = sender;
 
   if (env?.EMAIL_SENDER && typeof env.EMAIL_SENDER.send === 'function') {
     try {
@@ -1417,6 +1966,8 @@ export async function sendStaffBookingEmail(env, db, booking, hotel, eventKind =
             `Subject: ${encodeMimeSubject(subject)}`,
             `Date: ${new Date().toUTCString()}`,
             `Message-ID: <${crypto.randomUUID()}@${safeSender.split('@')[1] || 'ilongostan.com'}>`,
+            'Auto-Submitted: auto-generated',
+            'X-Auto-Response-Suppress: All',
             'MIME-Version: 1.0',
             'Content-Type: text/plain; charset=utf-8',
             '',
@@ -1440,9 +1991,9 @@ export async function sendStaffBookingEmail(env, db, booking, hotel, eventKind =
         env,
         fallbackProviders,
         {
-          fromName: `${stripCrLf(env?.BOOKING_FROM_NAME || 'ILONGOSTAN')} PMS Alerts`,
+          fromName: `${stripCrLf(env?.BOOKING_FROM_NAME || 'ILONGOSTAN')} System Alerts`,
           toEmail: recipient,
-          replyTo: recipient,
+          noReply: true,
           subject,
           textBody,
         },
@@ -1452,6 +2003,7 @@ export async function sendStaffBookingEmail(env, db, booking, hotel, eventKind =
       provider = res.provider;
       status = res.status;
       detail = res.detail || '';
+      if (res.sender) effectiveSender = res.sender;
     } else {
       detail = 'Staff alerted in real-time via HOTEL PMS WebSocket + FCM; outbound CF Email/Gmail/Resend will send automatically once configured.';
     }
@@ -1460,7 +2012,7 @@ export async function sendStaffBookingEmail(env, db, booking, hotel, eventKind =
   await logEmailAudit(db, {
     direction: 'outbound',
     recipient,
-    sender,
+    sender: effectiveSender,
     subject,
     bookingRef: booking.booking_ref || null,
     provider,
@@ -1510,7 +2062,7 @@ export async function sendGuestStatusEmail(
     await logEmailAudit(db, {
       direction: 'outbound_guest_status',
       recipient,
-      sender: stripCrLf(env?.GMAIL_SENDER_EMAIL || env?.BOOKING_FROM_EMAIL || 'leonardtrade1@gmail.com'),
+      sender: resolveGmailSenderEmail(env),
       subject: `Reservation Update — ${b.hotelName} (${b.bookingRef})`,
       bookingRef: b.bookingRef,
       provider: 'none',
@@ -1533,17 +2085,17 @@ export async function sendGuestStatusEmail(
     heading = 'Reservation Cancelled';
     intro = `Your reservation (${b.bookingRef}) at ${b.hotelName} has been cancelled online as requested. Keep this email in your Gmail for your records.`;
   } else if (src === 'guest_via_reception') {
-    subject = `Reservation Cancelled at Your Request — ${b.hotelName} (${b.bookingRef})`;
-    heading = 'Reservation Cancelled at Your Request';
-    intro = `Our reception desk at ${b.hotelName} has processed your request to cancel your reservation (${b.bookingRef}).`;
+    subject = `Reservation Cancelled via Front Desk — ${b.hotelName} (${b.bookingRef})`;
+    heading = 'Reservation Cancelled via Front Desk';
+    intro = `Our front desk at ${b.hotelName} has processed your request to cancel your reservation (${b.bookingRef}).`;
   } else if (src === 'hotel_delete') {
-    subject = `Reservation Removed by Hotel — ${b.hotelName} (${b.bookingRef})`;
-    heading = 'Reservation Removed by Hotel';
-    intro = `${b.hotelName} removed your reservation (${b.bookingRef}) after manager verification.`;
+    subject = `Reservation Cancelled by Front Desk — ${b.hotelName} (${b.bookingRef})`;
+    heading = 'Cancelled by Front Desk / Management';
+    intro = `Your reservation (${b.bookingRef}) at ${b.hotelName} was cancelled and removed by hotel front desk / management.`;
   } else if (src === 'hotel_cancel') {
-    subject = `Reservation Cancelled by Hotel — ${b.hotelName} (${b.bookingRef})`;
-    heading = 'Reservation Cancelled by Hotel';
-    intro = `${b.hotelName} cancelled your reservation (${b.bookingRef}) after manager verification.`;
+    subject = `Reservation Cancelled by Front Desk — ${b.hotelName} (${b.bookingRef})`;
+    heading = 'Cancelled by Front Desk / Management';
+    intro = `Your reservation (${b.bookingRef}) at ${b.hotelName} was cancelled by hotel front desk / management.`;
   } else {
     subject = `Reservation Update — ${b.hotelName} (${b.bookingRef})`;
     heading = 'Reservation Status Updated';
@@ -1563,7 +2115,7 @@ export async function sendGuestStatusEmail(
     `Dates             : ${b.checkInDate} -> ${b.checkOutDate} (${b.nights} night(s))`,
     ``,
     `View full booking history in your Google-backed Guest Account: ${portalUrl}`,
-    `24/7 Reception Phone / WhatsApp: ${b.hotelPhone}${b.hotelWhatsapp ? ` / +${b.hotelWhatsapp}` : ''}`,
+    `This is an automated notice — please do not reply to this email. Questions? Contact 24/7 Reception Phone / WhatsApp: ${b.hotelPhone}${b.hotelWhatsapp ? ` / +${b.hotelWhatsapp}` : ''}`,
   ].filter(Boolean).join('\n');
 
   const htmlBody = `<!DOCTYPE html>
@@ -1597,7 +2149,7 @@ export async function sendGuestStatusEmail(
           <div style="margin:0 0 14px;">
             <a href="${htmlEsc(portalUrl)}" style="display:inline-block;background:#d4a853;color:#0b0d18;text-decoration:none;font-weight:700;font-size:13px;padding:11px 16px;border-radius:8px;">Open My Stays &amp; History</a>
           </div>
-          <p style="margin:0;font-size:12px;color:#64748b;">Questions? Contact 24/7 reception at <strong>${htmlEsc(b.hotelPhone)}</strong>.</p>
+          <p style="margin:0;font-size:12px;color:#64748b;">This is an automated notice &mdash; please do not reply to this email. Questions? Contact 24/7 reception at <strong>${htmlEsc(b.hotelPhone)}</strong>.</p>
         </td></tr>
       </table>
     </td></tr>
@@ -1611,7 +2163,8 @@ export async function sendGuestStatusEmail(
     {
       fromName,
       toEmail: recipient,
-      replyTo: hotel?.email || env?.STAFF_ALERT_EMAIL || 'ilongostanhotels@gmail.com',
+      replyTo: resolveNoReplyEmail(env),
+      noReply: true,
       subject,
       textBody,
       htmlBody,
@@ -1623,7 +2176,7 @@ export async function sendGuestStatusEmail(
   await logEmailAudit(db, {
     direction: 'outbound_guest_status',
     recipient,
-    sender: dispatchRes.sender || stripCrLf(env?.GMAIL_SENDER_EMAIL || 'leonardtrade1@gmail.com'),
+    sender: dispatchRes.sender || resolveGmailSenderEmail(env),
     subject,
     bookingRef: b.bookingRef,
     provider: dispatchRes.provider,
@@ -1641,10 +2194,32 @@ export async function sendGuestStatusEmail(
 }
 
 export async function handleInboundEmailMessage(message, env) {
-  const forwardTo = String(env?.STAFF_ALERT_EMAIL || 'ilongostanhotels@gmail.com').trim();
+  const forwardTo = String(env?.STAFF_ALERT_EMAIL || DEFAULT_GMAIL_SENDER_EMAIL).trim();
   const from = String(message?.from || 'unknown').slice(0, 160);
   const to = String(message?.to || 'bookings@ilongostan.com').slice(0, 160);
   const subject = String(message?.headers?.get?.('subject') || '(No Subject)').slice(0, 200);
+
+  const rawTo = String(message?.to || '').trim();
+  const toMatch = rawTo.match(/<([^>]+)>/);
+  const toAddr = (toMatch ? toMatch[1] : rawTo).trim().toLowerCase();
+  if (/^(no-?reply|do-?not-?reply)([@+._-]|$)/i.test(toAddr)) {
+    if (typeof message?.setReject === 'function') {
+      message.setReject('This automated mailbox does not accept replies. Please call or WhatsApp ILONGOSTAN LODGE 24/7 Reception.');
+    }
+    if (env?.DB) {
+      await logEmailAudit(env.DB, {
+        direction: 'inbound',
+        recipient: toAddr,
+        sender: from,
+        subject: `${subject} [to:${to}]`,
+        bookingRef: null,
+        provider: 'cloudflare_email_routing',
+        status: 'rejected_noreply',
+        detail: 'Rejected reply to automated no-reply address',
+      });
+    }
+    return { forwarded: false, rejected: true, status: 'rejected_noreply' };
+  }
 
   const rawFrom = String(message?.from || '').trim();
   const fromMatch = rawFrom.match(/<([^>]+)>/);

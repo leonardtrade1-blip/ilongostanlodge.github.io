@@ -21,7 +21,8 @@ PMS_GATEWAY_URL = "https://ilongostan-hotel-gateway.leonardmalaysian.workers.dev
 STAFF_ALERT_EMAIL = "ilongostanhotels@gmail.com"
 BOOKING_FROM_EMAIL = "bookings@ilongostan.com"
 BOOKING_FROM_NAME = "ILONGOSTAN"
-GMAIL_SENDER_EMAIL = "leonardtrade1@gmail.com"
+GMAIL_SENDER_EMAIL = "ilongostanhotels@gmail.com"
+NO_REPLY_EMAIL = "noreply@ilongostan.com"
 FIREBASE_GUEST_PROJECT_ID = "ilongostan-lodge-guests-tz"
 SITE_ORIGIN = "https://ilongostan.com"
 CANONICAL_DOMAIN = "ilongostan.com"
@@ -32,8 +33,12 @@ database_name = "ilongostan-lodge-db"
 database_id = "81d32e5b-ad17-4af1-976f-689e55bf1e5a"
 migrations_dir = "migrations"
 
+[[kv_namespaces]]
+binding = "ARCHIVE_KV"
+id = "02b480b497644b61b591e453e3d05411"
+
 [triggers]
-crons = ["*/5 * * * *"]
+crons = ["*/5 * * * *", "59 20 * * *"]
 
 [observability]
 enabled = true
@@ -68,7 +73,8 @@ head_sampling_rate = 0.1
 
 # Secrets (set via `npx wrangler secret put <KEY>` — NEVER commit):
 # - WEBSITE_BRIDGE_SECRET (shared 256-bit HMAC secret with ilongostan-hotel-gateway)
-# - GMAIL_CLIENT_ID / GMAIL_CLIENT_SECRET / GMAIL_REFRESH_TOKEN (zero-cost 500/day Gmail REST API on leonardtrade1@gmail.com)
-# - GMAIL_APPS_SCRIPT_URL / GMAIL_APPS_SCRIPT_SECRET (zero-expiry 100/day Apps Script fallback on leonardtrade1@gmail.com)
+# - GMAIL_CLIENT_ID / GMAIL_CLIENT_SECRET / GMAIL_REFRESH_TOKEN (zero-cost 500/day Gmail REST API on ilongostanhotels@gmail.com)
+# - GMAIL_OAUTH_ACCOUNT (optional verification guard matching GMAIL_SENDER_EMAIL = ilongostanhotels@gmail.com)
+# - GMAIL_APPS_SCRIPT_URL / GMAIL_APPS_SCRIPT_SECRET (zero-expiry 100/day Apps Script fallback on ilongostanhotels@gmail.com)
 # - BREVO_API_KEY (optional 300/day custom-domain email relay)
 # - RESEND_API_KEY (optional 100/day custom-domain transactional email API key)

@@ -15,8 +15,47 @@
   const { esc, formatTzs, BRANCH_META } = passApi;
   const MEDIA_VER = 'hd2';
   const withMediaVer = src => (src && src.startsWith('/media/') && !src.includes('?') ? `${src}?v=${MEDIA_VER}` : src);
+  const toThumbHd = src => withMediaVer(String(src || '').replace(/(?<!-thumb)\.webp$/, '-thumb.webp'));
+  const HERO_MOBILE_BY_BRANCH = {
+    dodoma: '/media/tour/IMG-20260330-WA0016-hero-mobile.webp?v=hd2',
+    mbeya: '/media/tour/IMG-20260330-WA0018-hero-mobile.webp?v=hd2',
+    dar: '/media/tour/IMG-20260330-WA0015-hero-mobile.webp?v=hd2',
+  };
+  const getBranchMedia = (slug, fallbackSrc = '') => HERO_MOBILE_BY_BRANCH[String(slug || '').toLowerCase()] || toThumbHd(fallbackSrc);
   const VALID_TABS = new Set(['overview', 'stays', 'passes', 'preferences', 'book']);
   const PORTAL_GOOGLE_REDIRECT_KEY = 'ilo_portal_google_redirect_pending';
+
+  const ICONS = {
+    overview: '<path d="M3 10.5 12 3l9 7.5"/><path d="M5 10v10h14V10"/>',
+    stays: '<rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/>',
+    passes: '<rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><path d="M14 14h7v7h-7z"/>',
+    preferences: '<circle cx="12" cy="8" r="4"/><path d="M4 21v-1a6 6 0 0 1 12 0v1"/>',
+    book: '<polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>',
+    phone: '<path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6A19.79 19.79 0 0 1 2.12 4.18 2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.127.96.361 1.903.7 2.81a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.907.339 1.85.573 2.81.7A2 2 0 0 1 22 16.92z"/>',
+    mail: '<rect x="2" y="4" width="20" height="16" rx="2"/><polyline points="22,6 12,13 2,6"/>',
+    shield: '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>',
+    clock: '<circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/>',
+    calendar: '<rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/>',
+    check: '<polyline points="20 6 9 17 4 12"/>',
+    moon: '<path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>',
+    snowflake: '<path d="M12 2v20M4.93 4.93l14.14 14.14M2 12h20M4.93 19.07 19.07 4.93"/>',
+    bed: '<path d="M2 17v-7a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v7"/><path d="M2 17h20v3H2z"/><path d="M6 12v-1a1 1 0 0 1 1-1h3v2"/><path d="M14 12v-1a1 1 0 0 1 1-1h3v2"/>',
+    droplet: '<path d="M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z"/>',
+    plane: '<path d="M17.8 19.2 16 11l3.5-3.5C21 6 21.5 4 21 3c-1-.5-3 0-4.5 1.5L13 8 4.8 6.2c-.5-.1-.9.1-1.1.5l-.3.5c-.2.5-.1 1 .3 1.3L9 12l-2 3H4l-1 1 3 2 2 3 1-1v-3l3-2 3.5 5.3c.3.4.8.5 1.3.3l.5-.2c.4-.3.6-.7.5-1.2z"/>',
+    logout: '<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/>',
+    plus: '<line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/>',
+  };
+
+  function svgIco(name, cls = 'ilo-ico') {
+    const path = ICONS[name] || '';
+    if (!path) return '';
+    return `<svg class="${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${path}</svg>`;
+  }
+
+  function getLiveEatClock() {
+    const d = new Date(Date.now() + 3 * 3600_000);
+    return `${String(d.getUTCHours()).padStart(2, '0')}:${String(d.getUTCMinutes()).padStart(2, '0')}`;
+  }
 
   function todayIso() {
     return bookingApi.todayIso();
@@ -374,6 +413,29 @@
       return { ok: true, deletedRefs: cleanRefs };
     }
 
+    function isBookingPaidOrDeposit(b, lc = null) {
+      const st = String(b?.status || '').trim().toLowerCase();
+      const pay = String(lc?.paymentState || b?.paymentState || '').trim().toLowerCase();
+      const dep = Math.max(0, Math.round(Number(b?.depositAmountTzs ?? b?.deposit_amount_tzs ?? 0) || 0));
+      return Boolean(st === 'deposit_paid' || st === 'guaranteed_deposit' || pay === 'partial' || pay === 'paid' || dep > 0);
+    }
+
+    function renderAmendmentSummaryHtml(b) {
+      const rev = Math.max(1, Math.round(Number(b?.revision || 1) || 1));
+      const hist = Array.isArray(b?.amendmentHistory) ? b.amendmentHistory : [];
+      if (rev <= 1 && !hist.length) return '';
+      const latest = hist.length ? hist[hist.length - 1] : null;
+      const changes = Array.isArray(latest?.changes) ? latest.changes : [];
+      const summaryLine = changes.length
+        ? changes.map(c => `${c.label || c.field}: ${c.from || '-'} → ${c.to || '-'}`).join(' · ')
+        : `Updated in place (Rev ${rev})`;
+      return `
+        <div class="amend-history-chip">
+          <strong>Rev ${rev}${hist.length > 1 ? ` (${hist.length} updates)` : ''}:</strong> ${esc(summaryLine)}
+        </div>
+      `;
+    }
+
     function renderCompactBookingCard(b, contactHint = '', opts = {}) {
       const lc = getLifecycle(b);
       const toneColors = {
@@ -385,6 +447,9 @@
       };
       const badgeColor = toneColors[lc.tone] || '#6ee7b7';
       const canModify = lc.phase === 'upcoming' && !lc.isTerminal;
+      const isPaid = isBookingPaidOrDeposit(b, lc);
+      const rev = Math.max(1, Math.round(Number(b.revision || 1) || 1));
+      const depAmt = Math.max(0, Math.round(Number(b.depositAmountTzs || 0) || 0));
       const isCompleted = lc.phase === 'completed' || String(b.status || '').toLowerCase() === 'checked_out';
       const pre = passApi.getPreCheckin(b.bookingRef);
       const isPreChecked = Boolean(pre?.completedAt || (pre?.houseRulesAccepted && (pre?.signatureText || passApi.safeSignatureUrl?.(pre?.signatureDataUrl))));
@@ -403,17 +468,19 @@
               <span class="ilo-status-pill ${esc(lc.tone)}" style="color:${badgeColor};border-color:${badgeColor};">
                 ${esc(lc.label)}
               </span>
+              ${rev > 1 ? `<span class="ilo-status-pill rev">Rev ${rev}</span>` : ''}
               ${isPreChecked && lc.phase === 'upcoming' ? `<span class="ilo-status-pill ready">✓ Pre-Checked In</span>` : ''}
               ${opts.deviceSaved ? `<span class="ilo-status-pill muted">Saved on Device</span>` : ''}
             </div>
             <div style="font-size:1.05rem;font-weight:600;">${esc(b.hotelName)} — Room ${esc(b.roomName)}${b.roomFloor ? ` <small style="color:var(--white-muted);font-weight:400;">(${esc(b.roomFloor)})</small>` : ''}</div>
             <div style="font-size:0.86rem;color:var(--white-muted);margin-top:4px;">
-              ${esc(b.checkInDate)} &rarr; ${esc(b.checkOutDate)} (${b.nights} night${b.nights > 1 ? 's' : ''}) &bull; <strong>${formatTzs(b.totalTzs)}</strong>
+              ${esc(b.checkInDate)} &rarr; ${esc(b.checkOutDate)} (${b.nights} night${b.nights > 1 ? 's' : ''}) &bull; <strong>${formatTzs(b.totalTzs)}</strong>${depAmt > 0 ? ` <span style="color:#6ee7b7;">(Deposit: ${formatTzs(depAmt)})</span>` : ''}
             </div>
             <div style="font-size:0.8rem;color:var(--white-muted);margin-top:3px;">
               Guest: ${esc(b.guestName || 'Guest')}${b.guestPhone ? ` (${esc(b.guestPhone)})` : ''} ${b.expectedArrivalTime ? `&bull; ETA: <strong>${esc(b.expectedArrivalTime)}</strong>` : ''}
             </div>
             ${cardStamps ? `<div style="font-size:0.78rem;color:var(--gold-light);margin-top:4px;">${cardStamps}</div>` : ''}
+            ${renderAmendmentSummaryHtml(b)}
             ${lc.detail ? `<div style="font-size:0.78rem;color:var(--white-muted);margin-top:5px;">${esc(lc.detail)}${b.cancelNote ? ` — <em>"${esc(b.cancelNote)}"</em>` : ''}</div>` : ''}
             ${canModify ? `
               <div class="portal-eta-row">
@@ -432,7 +499,10 @@
             ${isCompleted ? `<button type="button" class="btn btn-outline" style="padding:9px 14px;font-size:0.76rem;border-color:rgba(212,168,83,0.55);color:var(--gold-light);" data-invoice-pdf-ref="${esc(b.bookingRef)}">Master Invoice PDF</button>` : ''}
             <button type="button" class="btn btn-outline" style="padding:9px 14px;font-size:0.76rem;" data-share-ref="${esc(b.bookingRef)}">Share</button>
             ${canModify ? `<button type="button" class="btn btn-outline" style="padding:9px 14px;font-size:0.76rem;border-color:rgba(212,168,83,0.55);color:var(--gold-light);" data-precheckin-ref="${esc(b.bookingRef)}">${isPreChecked ? 'Edit Pre-Check-In' : 'Express Check-In'}</button>` : ''}
-            ${canModify ? `<button type="button" class="btn btn-outline" style="padding:9px 14px;font-size:0.76rem;" data-cancel-ref="${esc(b.bookingRef)}" data-contact="${esc(contactVal)}">Cancel</button>` : ''}
+            ${canModify ? `<button type="button" class="btn btn-outline btn-amend-upgrade" style="padding:9px 14px;font-size:0.76rem;" data-amend-ref="${esc(b.bookingRef)}" data-contact="${esc(contactVal)}">${isPaid ? 'Upgrade Room & Details' : 'Upgrade / Downgrade Room'}</button>` : ''}
+            ${canModify ? (isPaid
+              ? `<button type="button" class="btn btn-outline ilo-btn-cancel-paid" style="padding:9px 14px;font-size:0.76rem;" data-cancel-paid-ref="${esc(b.bookingRef)}" data-contact="${esc(contactVal)}">Cancel (No Refund)</button>`
+              : `<button type="button" class="btn btn-outline" style="padding:9px 14px;font-size:0.76rem;" data-cancel-ref="${esc(b.bookingRef)}" data-contact="${esc(contactVal)}">Cancel</button>`) : ''}
             ${opts.deviceSaved ? `<button type="button" class="btn btn-outline" style="padding:9px 12px;font-size:0.74rem;opacity:0.75;" data-forget-ref="${esc(b.bookingRef)}" title="Remove from this browser only">Forget</button>` : ''}
             ${lc.isTerminal ? `<button type="button" class="btn btn-outline btn-history-delete" style="padding:9px 12px;font-size:0.74rem;" data-delete-history-ref="${esc(b.bookingRef)}" data-contact="${esc(contactVal)}">Delete Record</button>` : ''}
           </div>
@@ -493,10 +563,11 @@
         });
       });
 
-      container.querySelectorAll('[data-modify-ref]').forEach(btn => {
+      container.querySelectorAll('[data-modify-ref], [data-amend-ref]').forEach(btn => {
         btn.addEventListener('click', () => {
-          const b = byRef.get(String(btn.dataset.modifyRef || '').toUpperCase());
-          if (b) launchSafeModifyForStay(b);
+          const ref = String(btn.dataset.amendRef || btn.dataset.modifyRef || '').toUpperCase();
+          const b = byRef.get(ref);
+          if (b) openAmendBookingModal(b, updated => onDone(updated), btn.dataset.contact || '');
         });
       });
 
@@ -605,6 +676,14 @@
             btn.disabled = false;
             btn.textContent = 'Save ETA';
           }
+        });
+      });
+
+      container.querySelectorAll('[data-cancel-paid-ref]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const ref = String(btn.dataset.cancelPaidRef || '').toUpperCase();
+          const b = byRef.get(ref);
+          if (b) openPaidCancelModal(b, updated => onDone(updated), btn.dataset.contact || '');
         });
       });
 
@@ -723,7 +802,13 @@
     /* ========================================
        3-STEP EXPRESS PRE-CHECK-IN & REGISTRATION CARD MODAL
        ======================================== */
+    let activeExpressSigAbort = null;
+
     function openExpressCheckinModal(booking, onSaved) {
+      if (activeExpressSigAbort) {
+        try { activeExpressSigAbort.abort(); } catch {}
+        activeExpressSigAbort = null;
+      }
       const backdrop = bookingApi.ensureBookingModal();
       const bodyEl = document.getElementById('iloModalBody');
       const titleEl = document.getElementById('iloModalTitle');
@@ -735,6 +820,12 @@
 
       let currentStep = 1;
       let sigAbort = null;
+      const syncActiveSigAbort = ctrl => {
+        if (activeExpressSigAbort && activeExpressSigAbort !== ctrl) {
+          try { activeExpressSigAbort.abort(); } catch {}
+        }
+        activeExpressSigAbort = ctrl || null;
+      };
       const draft = {
         eta: existingPre.eta || booking.expectedArrivalTime || prof.defaultEta || '13:00',
         arrivalMode: existingPre.arrivalMode || (booking.hotelSlug === 'dar' ? 'Flight / JNIA Airport Transfer' : 'Private Vehicle'),
@@ -965,6 +1056,7 @@
             collectStepInputs();
             currentStep = Number(btn.dataset.gotoStep || 1);
             renderWizard();
+            bookingApi.resetModalScroll?.();
           });
         });
 
@@ -1001,16 +1093,17 @@
           });
         });
 
-        document.getElementById('pcNext1')?.addEventListener('click', () => { collectStepInputs(); currentStep = 2; renderWizard(); });
-        document.getElementById('pcBack2')?.addEventListener('click', () => { collectStepInputs(); currentStep = 1; renderWizard(); });
-        document.getElementById('pcNext2')?.addEventListener('click', () => { collectStepInputs(); currentStep = 3; renderWizard(); });
-        document.getElementById('pcBack3')?.addEventListener('click', () => { collectStepInputs(); currentStep = 2; renderWizard(); });
+        document.getElementById('pcNext1')?.addEventListener('click', () => { collectStepInputs(); currentStep = 2; renderWizard(); bookingApi.resetModalScroll?.(); });
+        document.getElementById('pcBack2')?.addEventListener('click', () => { collectStepInputs(); currentStep = 1; renderWizard(); bookingApi.resetModalScroll?.(); });
+        document.getElementById('pcNext2')?.addEventListener('click', () => { collectStepInputs(); currentStep = 3; renderWizard(); bookingApi.resetModalScroll?.(); });
+        document.getElementById('pcBack3')?.addEventListener('click', () => { collectStepInputs(); currentStep = 2; renderWizard(); bookingApi.resetModalScroll?.(); });
 
         if (currentStep === 3) {
           const canvas = document.getElementById('pcSigCanvas');
           let drawn = false;
           if (canvas && canvas.getContext) {
             sigAbort = new AbortController();
+            syncActiveSigAbort(sigAbort);
             const ctx = canvas.getContext('2d');
             ctx.strokeStyle = '#d4a853';
             ctx.lineWidth = 2.4;
@@ -1151,16 +1244,19 @@
       }
 
       renderWizard();
+      syncActiveSigAbort(sigAbort);
+      bookingApi.resetModalScroll?.();
       window.addEventListener('ilongostan:modal-closed', () => {
         if (sigAbort) {
           sigAbort.abort();
           sigAbort = null;
         }
+        syncActiveSigAbort(null);
       }, { once: true });
       if (bookingApi.showModalBackdrop) bookingApi.showModalBackdrop(backdrop);
       else {
         backdrop.classList.add('open');
-        document.body.style.overflow = 'hidden';
+        window.IlongostanScrollLock?.acquire?.('modal');
       }
     }
 
@@ -1175,166 +1271,532 @@
       loadQuickBookAvailability(slug);
     }
 
-    function launchSafeModifyForStay(b) {
-      const slug = b.hotelSlug || passApi.resolveBranchMeta(b).slug;
+    function openPaidCancelModal(b, onDone = () => {}, contactHint = '') {
+      const contactVal = contactHint || b.guestPhone || b.guestEmail || state.session?.guest?.email || '';
+      const depAmt = Math.max(0, Math.round(Number(b.depositAmountTzs || 0) || 0));
+      const waNum = String(b.hotelWhatsapp || passApi.resolveBranchMeta(b).whatsapp || '').replace(/[^\d]/g, '');
+      const phoneStr = b.hotelPhone || passApi.resolveBranchMeta(b).phone || '';
+      const waMsg = encodeURIComponent(`Emergency cancellation request for paid booking ${b.bookingRef} (${b.hotelName}, Room ${b.roomName}, ${b.checkInDate}).`);
+
       const backdrop = bookingApi.ensureBookingModal();
       const bodyEl = document.getElementById('iloModalBody');
       const titleEl = document.getElementById('iloModalTitle');
       const badgeEl = document.getElementById('iloModalBadge');
-      badgeEl.textContent = `SAFE STAY MODIFICATION • ${b.bookingRef}`;
-      titleEl.textContent = `Change Dates or Room — ${b.hotelName}`;
+      badgeEl.textContent = `ZERO-REFUND CANCELLATION • ${b.bookingRef}`;
+      titleEl.textContent = `Cancel Paid Reservation — ${b.hotelName}`;
+
+      bodyEl.innerHTML = `
+        <div class="ilo-policy-warn" style="margin-top:0;">
+          <div class="ilo-policy-warn-title">Strict Zero Online Refund Policy</div>
+          <p>Cancelling this paid reservation online issues <strong>zero refund (TZS 0)</strong>${depAmt > 0 ? ` — your recorded payment of <strong>${formatTzs(depAmt)}</strong> is non-refundable online` : ''}. The website does not process any refunds.</p>
+          <p style="margin-top:6px;">If you have a <strong>genuine emergency or special case</strong>, please contact our front desk staff directly before cancelling. Cases that do not qualify as an acceptable emergency will not be refunded.</p>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px;">
+            ${phoneStr ? `<a href="tel:${esc(phoneStr)}" class="btn btn-outline" style="padding:7px 13px;font-size:0.75rem;">Call Front Desk (${esc(phoneStr)})</a>` : ''}
+            ${waNum ? `<a href="https://wa.me/${esc(waNum)}?text=${waMsg}" target="_blank" rel="noopener" class="btn btn-outline" style="padding:7px 13px;font-size:0.75rem;">WhatsApp Front Desk</a>` : ''}
+          </div>
+        </div>
+        <form id="paidCancelForm" class="ilo-form-grid" style="margin-top:14px;">
+          <div class="ilo-form-group full">
+            <label for="paidCancelReason">Reason for Cancellation (Optional)</label>
+            <input id="paidCancelReason" type="text" maxlength="180" placeholder="e.g. Travel plans changed" />
+          </div>
+          <div class="ilo-form-group full">
+            <label class="ilo-check-row">
+              <input id="paidCancelAckCheck" type="checkbox" required />
+              <span>I understand I will receive <strong>zero refund (TZS 0)</strong> online and still want to cancel this booking.</span>
+            </label>
+          </div>
+          <div class="ilo-form-group full" style="display:flex;gap:10px;flex-wrap:wrap;">
+            <button type="button" id="paidCancelKeepBtn" class="btn btn-outline" style="flex:1;justify-content:center;">Keep Booking</button>
+            <button type="submit" id="paidCancelSubmitBtn" class="btn btn-danger-confirm" style="flex:1;justify-content:center;" disabled>Confirm Cancel (No Refund)</button>
+          </div>
+        </form>
+        <div id="paidCancelFeedback"></div>
+      `;
+
+      const ackCheck = document.getElementById('paidCancelAckCheck');
+      const submitBtn = document.getElementById('paidCancelSubmitBtn');
+      const keepBtn = document.getElementById('paidCancelKeepBtn');
+      const form = document.getElementById('paidCancelForm');
+      const fb = document.getElementById('paidCancelFeedback');
+
+      ackCheck?.addEventListener('change', () => {
+        if (submitBtn) submitBtn.disabled = !ackCheck.checked;
+      });
+      keepBtn?.addEventListener('click', () => bookingApi.closeBookingModal?.());
+
+      form?.addEventListener('submit', async e => {
+        e.preventDefault();
+        if (!ackCheck?.checked) return;
+        submitBtn.disabled = true;
+        submitBtn.textContent = 'Cancelling...';
+        fb.innerHTML = '';
+        try {
+          const reasonVal = document.getElementById('paidCancelReason')?.value?.trim() || 'Guest cancelled paid booking online (no refund acknowledged)';
+          const res = await fetch(`/api/bookings/${encodeURIComponent(b.bookingRef)}/cancel`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              contact: contactVal,
+              reason: reasonVal,
+              acknowledgeNoRefund: true,
+            }),
+          });
+          const data = await res.json();
+          if (!res.ok) throw new Error(data?.error || 'Could not cancel booking');
+          const cancelPatch = {
+            status: 'cancelled',
+            cancelSource: 'guest_online',
+            cancelledAt: data?.cancelledAt || new Date().toISOString(),
+          };
+          passApi.updateDevicePass(b.bookingRef, cancelPatch);
+          const ownerEmail = String(state.session?.guest?.email || b?.guestEmail || '').trim().toLowerCase();
+          if (ownerEmail) {
+            passApi.saveAccountHistoryItem?.(ownerEmail, { ...b, ...cancelPatch });
+          }
+          passApi.appendVaultActivity({
+            kind: 'cancel',
+            bookingRef: b.bookingRef,
+            title: `Cancelled paid booking ${b.bookingRef} (No Refund)`,
+            detail: `${b.hotelName} · Room ${b.roomName}`,
+          });
+          vaultApi?.syncLatestLocalChangesInBackground?.(state.session?.guest || null);
+          bookingApi.closeBookingModal?.();
+          await onDone({ ...b, ...cancelPatch });
+        } catch (err) {
+          fb.innerHTML = `<div class="ilo-alert error" style="margin-top:10px;">${esc(err.message || 'Cancellation failed')}</div>`;
+          submitBtn.disabled = !ackCheck.checked;
+          submitBtn.textContent = 'Confirm Cancel (No Refund)';
+        }
+      });
+
+      bookingApi.resetModalScroll?.();
+      if (bookingApi.showModalBackdrop) bookingApi.showModalBackdrop(backdrop);
+      else backdrop.classList.add('open');
+    }
+
+    function openAmendBookingModal(b, onDone = () => {}, contactHint = '') {
+      const slug = b.hotelSlug || passApi.resolveBranchMeta(b).slug;
+      const lc = getLifecycle(b);
+      const isPaid = isBookingPaidOrDeposit(b, lc);
+      const curRev = Math.max(1, Math.round(Number(b.revision || 1) || 1));
+      const curDepositTzs = Math.max(0, Math.round(Number(b.depositAmountTzs || 0) || 0));
+      const curNights = Math.max(1, Number(b.nights || 1) || 1);
+      const curNightlyTzs = Math.max(0, Number(b.pricePerNightTzs || Math.round(Number(b.totalTzs || 0) / curNights)));
+      const curTotalTzs = Math.max(0, Number(b.totalTzs || curNightlyTzs * curNights));
+      const contactVal = contactHint || b.guestPhone || b.guestEmail || state.session?.guest?.email || '';
+
+      const backdrop = bookingApi.ensureBookingModal();
+      const bodyEl = document.getElementById('iloModalBody');
+      const titleEl = document.getElementById('iloModalTitle');
+      const badgeEl = document.getElementById('iloModalBadge');
+      badgeEl.textContent = `${isPaid ? 'PAID RESERVATION UPGRADE' : 'IN-PLACE BOOKING AMENDMENT'} • ${b.bookingRef} (REV ${curRev})`;
+      titleEl.textContent = isPaid
+        ? `Upgrade Room & Details — ${b.hotelName}`
+        : `Upgrade or Change Room & Details — ${b.hotelName}`;
 
       const minCi = todayIso();
       const ciVal = b.checkInDate >= minCi ? b.checkInDate : minCi;
-      const coVal = b.checkOutDate > ciVal ? b.checkOutDate : addDaysIso(ciVal, 1);
+      const coVal = b.checkOutDate > ciVal ? b.checkOutDate : addDaysIso(ciVal, curNights);
+
+      let chosenRoom = {
+        id: String(b.roomId || ''),
+        name: String(b.roomName || ''),
+        floor: String(b.roomFloor || ''),
+        tierName: String(b.roomTypeName || ''),
+        priceTzs: curNightlyTzs,
+        maxGuests: 4,
+        isCurrent: true,
+      };
+      let loadedAvail = null;
 
       bodyEl.innerHTML = `
-        <div class="ilo-modal-trust-bar">
-          ✓ ZERO-RISK MODIFICATION: WE LOCK YOUR NEW ROOM WITH RECEPTION FIRST, THEN AUTOMATICALLY RELEASE ${esc(b.bookingRef)}
+        <div class="ilo-modal-trust-bar ${isPaid ? 'amend-paid-banner' : ''}">
+          ${isPaid
+            ? `✓ PAID RESERVATION (${curDepositTzs > 0 ? `${formatTzs(curDepositTzs)} CREDITED` : 'PAYMENT RECORDED'}): UPGRADE ONLY &bull; ZERO ONLINE REFUNDS &bull; CONTACT FRONT DESK FOR EMERGENCIES`
+            : `✓ UNPAID RESERVATION (${esc(b.bookingRef)}): UPGRADE OR DOWNGRADE LIVE-AVAILABLE ROOMS &amp; EDIT DETAILS IN PLACE (REV ${curRev} → REV ${curRev + 1})`}
         </div>
-        <div class="ilo-form-grid" style="margin-bottom:14px;">
-          <div class="ilo-form-group full">
-            <label for="modBranch">Branch</label>
-            <select id="modBranch">
-              <option value="dodoma" ${slug === 'dodoma' ? 'selected' : ''}>Dodoma</option>
-              <option value="mbeya" ${slug === 'mbeya' ? 'selected' : ''}>Mbeya</option>
-              <option value="dar" ${slug === 'dar' ? 'selected' : ''}>Dar es Salaam</option>
-            </select>
+
+        <div class="amend-section-card">
+          <div class="amend-section-head">
+            <span>1. Room &amp; Stay Dates</span>
+            <small>${isPaid ? 'Higher-tier available rooms only' : 'All live-available rooms'}</small>
           </div>
-          <div class="ilo-form-group">
-            <label for="modCi">New Check-In</label>
-            <input id="modCi" type="date" min="${esc(minCi)}" value="${esc(ciVal)}" />
+          <div class="ilo-form-grid" style="margin-bottom:12px;">
+            <div class="ilo-form-group">
+              <label for="modCi">Check-In</label>
+              <input id="modCi" type="date" min="${esc(minCi)}" value="${esc(ciVal)}" />
+            </div>
+            <div class="ilo-form-group">
+              <label for="modCo">Check-Out</label>
+              <input id="modCo" type="date" min="${esc(addDaysIso(ciVal, isPaid ? curNights : 1))}" value="${esc(coVal)}" />
+            </div>
           </div>
-          <div class="ilo-form-group">
-            <label for="modCo">New Check-Out</label>
-            <input id="modCo" type="date" min="${esc(addDaysIso(ciVal, 1))}" value="${esc(coVal)}" />
+          <button type="button" id="modFindRoomsBtn" class="btn btn-outline" style="width:100%;justify-content:center;margin-bottom:12px;">Refresh Live Room Availability</button>
+          <div class="amend-keep-room-row">
+            <button type="button" id="amendKeepRoomBtn" class="room-chip selected" style="width:100%;justify-content:space-between;display:flex;padding:10px 12px;">
+              <span>Keep Current: <strong>Room ${esc(b.roomName)}</strong>${b.roomTypeName ? ` (${esc(b.roomTypeName)})` : ''}</span>
+              <span>${formatTzs(curNightlyTzs)}/night</span>
+            </button>
           </div>
+          <div id="modRoomsResults" style="margin-top:10px;"></div>
         </div>
-        <button type="button" id="modFindRoomsBtn" class="btn btn-primary" style="width:100%;justify-content:center;margin-bottom:14px;">Check Available Rooms for New Dates</button>
-        <div id="modRoomsResults"></div>
+
+        <form id="iloAmendForm" class="amend-section-card">
+          <div class="amend-section-head">
+            <span>2. Guest &amp; Arrival Details</span>
+            <small>${isPaid ? 'Primary name locked for payment security' : 'Update name, phone, ETA, or notes'}</small>
+          </div>
+          <div class="ilo-form-grid">
+            <div class="ilo-form-group">
+              <label for="amendGuestName">Primary Guest Name ${isPaid ? '<span class="amend-lock-tag">🔒 Locked (Paid)</span>' : '*'}</label>
+              <input id="amendGuestName" type="text" maxlength="120" value="${esc(b.guestName || '')}" ${isPaid ? 'readonly class="ilo-input-verified-email"' : 'required'} />
+              ${isPaid ? `<small style="font-size:0.71rem;color:var(--white-muted);margin-top:3px;display:block;">Add co-travelers in Stay Notes below, or contact reception with ID.</small>` : ''}
+            </div>
+            <div class="ilo-form-group">
+              <label for="amendGuestPhone">Phone / WhatsApp *</label>
+              <input id="amendGuestPhone" type="tel" required maxlength="40" value="${esc(b.guestPhone || '')}" placeholder="e.g. 0744 306 626" />
+            </div>
+            <div class="ilo-form-group">
+              <label for="amendGuestsCount">Guests</label>
+              <select id="amendGuestsCount">
+                ${[1, 2, 3, 4].map(n => `<option value="${n}" ${Number(b.guestsCount || 2) === n ? 'selected' : ''}>${n} Guest${n > 1 ? 's' : ''}</option>`).join('')}
+              </select>
+            </div>
+            <div class="ilo-form-group">
+              <label for="amendEta">Expected Arrival (EAT)</label>
+              <input id="amendEta" type="time" value="${esc(b.expectedArrivalTime || '13:00')}" />
+            </div>
+            <div class="ilo-form-group full">
+              <label for="amendNotes">Stay Notes / Co-Traveler (Optional)</label>
+              <textarea id="amendNotes" rows="2" maxlength="400" placeholder="Co-guest name, late flight arrival, pillow preference...">${esc(b.specialRequests || '')}</textarea>
+            </div>
+          </div>
+
+          <div id="amendLiveSummary" class="amend-diff-summary"></div>
+
+          <button type="submit" id="amendSubmitBtn" class="btn btn-primary" style="width:100%;justify-content:center;margin-top:10px;">
+            ${isPaid ? 'Confirm Upgrade & Save Changes' : 'Confirm Updated Booking (Rev ' + (curRev + 1) + ')'}
+          </button>
+          <div id="amendFeedback" style="margin-top:10px;"></div>
+        </form>
       `;
 
       const ciInput = document.getElementById('modCi');
       const coInput = document.getElementById('modCo');
+      const keepRoomBtn = document.getElementById('amendKeepRoomBtn');
+      const summaryEl = document.getElementById('amendLiveSummary');
+      const submitBtn = document.getElementById('amendSubmitBtn');
+      const feedbackEl = document.getElementById('amendFeedback');
+
       let modDatePicker = { sync() {} };
       const syncModDates = () => {
         if (!ciInput || !coInput) return;
         const minNow = todayIso();
         ciInput.min = minNow;
         if (!ciInput.value || ciInput.value < minNow) ciInput.value = minNow;
-        coInput.min = addDaysIso(ciInput.value, 1);
-        if (!coInput.value || coInput.value <= ciInput.value) coInput.value = addDaysIso(ciInput.value, 1);
+        const minNights = isPaid ? curNights : 1;
+        const minCo = addDaysIso(ciInput.value, minNights);
+        coInput.min = minCo;
+        if (!coInput.value || coInput.value < minCo) coInput.value = minCo;
         modDatePicker.sync();
+        updateLiveSummary();
       };
+
+      function getCurrentNights() {
+        const d = daysBetween(ciInput?.value || b.checkInDate, coInput?.value || b.checkOutDate);
+        return Math.max(1, Number.isFinite(d) && d > 0 ? d : curNights);
+      }
+
+      function updateLiveSummary() {
+        if (!summaryEl) return;
+        const n = getCurrentNights();
+        const newTotal = n * chosenRoom.priceTzs;
+        const delta = newTotal - curTotalTzs;
+        const balanceDue = Math.max(0, newTotal - curDepositTzs);
+        const roomDiff = chosenRoom.id !== String(b.roomId)
+          ? `<span class="amend-old">${esc(`Room ${b.roomName}`)}</span> &rarr; <strong>Room ${esc(chosenRoom.name)}</strong>${chosenRoom.tierName ? ` (${esc(chosenRoom.tierName)})` : ''}`
+          : `<strong>Room ${esc(b.roomName)}</strong> (unchanged)`;
+        const dateDiff = (ciInput?.value !== b.checkInDate || coInput?.value !== b.checkOutDate)
+          ? `<span class="amend-old">${esc(b.checkInDate)} &rarr; ${esc(b.checkOutDate)}</span> &rarr; <strong>${esc(ciInput?.value)} &rarr; ${esc(coInput?.value)}</strong> (${n}N)`
+          : `${esc(b.checkInDate)} &rarr; ${esc(b.checkOutDate)} (${n}N)`;
+        const deltaBadge = delta > 0
+          ? `<span class="amend-delta-pill up">+${formatTzs(delta)} upgrade</span>`
+          : delta < 0
+            ? `<span class="amend-delta-pill down">-${formatTzs(Math.abs(delta))} savings</span>`
+            : `<span class="amend-delta-pill same">No price change</span>`;
+
+        summaryEl.innerHTML = `
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px;">
+            <strong style="font-size:0.78rem;letter-spacing:0.8px;text-transform:uppercase;color:var(--gold-light);">Change Preview (Rev ${curRev} &rarr; Rev ${curRev + 1})</strong>
+            ${deltaBadge}
+          </div>
+          <div class="amend-diff-row"><span>Room:</span><span>${roomDiff}</span></div>
+          <div class="amend-diff-row"><span>Dates:</span><span>${dateDiff}</span></div>
+          <div class="amend-diff-row"><span>Updated Total:</span><strong>${formatTzs(newTotal)}</strong></div>
+          ${curDepositTzs > 0 ? `<div class="amend-diff-row"><span>Deposit Credited:</span><strong style="color:#6ee7b7;">-${formatTzs(curDepositTzs)}</strong></div>` : ''}
+          <div class="amend-diff-row"><span>${isPaid ? 'Remaining Balance at Reception:' : 'Total Due at Reception:'}</span><strong style="color:var(--gold-light);">${formatTzs(isPaid ? balanceDue : newTotal)}</strong></div>
+        `;
+      }
+
+      keepRoomBtn?.addEventListener('click', () => {
+        chosenRoom = {
+          id: String(b.roomId || ''),
+          name: String(b.roomName || ''),
+          floor: String(b.roomFloor || ''),
+          tierName: String(b.roomTypeName || ''),
+          priceTzs: curNightlyTzs,
+          maxGuests: 4,
+          isCurrent: true,
+        };
+        keepRoomBtn.classList.add('selected');
+        bodyEl.querySelectorAll('[data-amend-room]').forEach(el => el.classList.remove('selected'));
+        updateLiveSummary();
+      });
+
       ciInput?.addEventListener('input', syncModDates);
-      ciInput?.addEventListener('change', syncModDates);
+      ciInput?.addEventListener('change', () => { syncModDates(); searchReplacement(); });
+      coInput?.addEventListener('change', () => { syncModDates(); searchReplacement(); });
       if (ciInput && coInput) {
         modDatePicker = bookingApi.attachDateRangePicker?.({
           checkInEl: ciInput,
           checkOutEl: coInput,
           variant: 'field',
-          onRangeApplied: () => searchReplacement(),
+          onRangeApplied: () => { syncModDates(); searchReplacement(); },
         }) || { sync() {} };
       }
 
+      let activeSearchCtrl = null;
+      window.addEventListener('ilongostan:modal-closed', () => {
+        if (activeSearchCtrl) {
+          try { activeSearchCtrl.abort(); } catch {}
+          activeSearchCtrl = null;
+        }
+      }, { once: true });
+
       async function searchReplacement() {
         syncModDates();
-        const branch = document.getElementById('modBranch').value;
         const ci = ciInput.value;
         const co = coInput.value;
         const out = document.getElementById('modRoomsResults');
-        out.innerHTML = `<p style="color:var(--white-muted);font-size:0.86rem;">Checking available rooms for ${esc(ci)} &rarr; ${esc(co)}...</p>`;
+        if (!out) return;
+        if (activeSearchCtrl) {
+          try { activeSearchCtrl.abort(); } catch {}
+        }
+        activeSearchCtrl = typeof AbortController === 'function' ? new AbortController() : null;
+        const timeoutId = activeSearchCtrl ? setTimeout(() => { try { activeSearchCtrl?.abort(); } catch {} }, 12000) : null;
+        out.innerHTML = `<p style="color:var(--white-muted);font-size:0.84rem;">Checking live room availability for ${esc(ci)} &rarr; ${esc(co)}...</p>`;
         try {
-          const res = await fetch(`/api/hotels/${encodeURIComponent(branch)}/availability?checkIn=${encodeURIComponent(ci)}&checkOut=${encodeURIComponent(co)}`);
+          const res = await fetch(
+            `/api/hotels/${encodeURIComponent(slug)}/availability?checkIn=${encodeURIComponent(ci)}&checkOut=${encodeURIComponent(co)}&excludeBookingRef=${encodeURIComponent(b.bookingRef)}`,
+            activeSearchCtrl ? { signal: activeSearchCtrl.signal } : undefined
+          );
           const data = await res.json();
           if (!res.ok || !data?.ok) throw new Error(data?.error || 'Could not load rooms');
-          const openTiers = (data.tiers || []).filter(t => t.availableCount > 0);
-          if (!openTiers.length) {
-            out.innerHTML = `<div class="ilo-alert error">No rooms are available for those dates. Try another date range — your current reservation (${esc(b.bookingRef)}) remains untouched.</div>`;
+          loadedAvail = data;
+          const n = Math.max(1, Number(data.nights || getCurrentNights()));
+          const prefill = passApi.getGuestPrefill() || {};
+
+          const eligibleTiers = (data.tiers || [])
+            .map(tier => {
+              const filteredRooms = (tier.availableRooms || []).filter(r => {
+                if (String(r.id) === String(b.roomId)) return false;
+                if (isPaid) return Number(r.priceTzs) > curNightlyTzs && (Number(r.priceTzs) * n) > curTotalTzs;
+                return true;
+              });
+              return { ...tier, eligibleRooms: filteredRooms };
+            })
+            .filter(t => t.eligibleRooms.length > 0);
+
+          if (!eligibleTiers.length) {
+            out.innerHTML = `<div class="ilo-alert ${isPaid ? 'success' : 'error'}" style="margin:0;">${isPaid
+              ? `No higher-tier rooms are currently available for ${esc(ci)} → ${esc(co)}. Your current reservation (Room ${esc(b.roomName)}) remains untouched, and you can still update your Phone, ETA, or Stay Notes below.`
+              : `No other rooms are currently available for ${esc(ci)} → ${esc(co)}. Your current reservation remains untouched, and you can still update your guest details below.`}</div>`;
             return;
           }
-          const prefill = passApi.getGuestPrefill() || {};
-          const selectedByTier = {};
-          openTiers.forEach(tier => {
-            selectedByTier[tier.slug] = tier.availableRooms[0]?.id || '';
-          });
 
-          function renderModifyTiers() {
-            out.innerHTML = openTiers.map(tier => {
-              const selId = selectedByTier[tier.slug] || tier.availableRooms[0]?.id;
-              const chosen = tier.availableRooms.find(r => r.id === selId) || tier.availableRooms[0];
-              const groups = groupRoomsByFloor(tier.availableRooms);
-              return `
-                <div class="portal-card" style="padding:14px;margin-bottom:10px;">
-                  <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;flex-wrap:wrap;margin-bottom:8px;">
-                    <div>
-                      <strong style="color:var(--gold-light);">${esc(tier.name)}</strong>
-                      <div style="font-size:0.8rem;color:var(--white-muted);">Room ${esc(chosen.name)}${chosen.floor ? ` (${esc(chosen.floor)})` : ''} · ${formatTzs(chosen.priceTzs)}/night · ${formatTzs(chosen.totalNightsTzs)} total</div>
-                    </div>
-                    <button type="button" class="btn btn-primary" style="padding:8px 14px;font-size:0.75rem;" data-pick-replace="${esc(tier.slug)}">Select Room ${esc(chosen.name)} &rarr;</button>
+          out.innerHTML = eligibleTiers.map(tier => {
+            const firstRm = tier.eligibleRooms[0];
+            const perNightDiff = Number(firstRm.priceTzs) - curNightlyTzs;
+            const totalDiff = (Number(firstRm.priceTzs) * n) - curTotalTzs;
+            const badgeHtml = perNightDiff > 0
+              ? `<span class="amend-delta-pill up">Upgrade +${formatTzs(perNightDiff)}/night (+${formatTzs(totalDiff)})</span>`
+              : perNightDiff < 0
+                ? `<span class="amend-delta-pill down">Downgrade -${formatTzs(Math.abs(perNightDiff))}/night</span>`
+                : `<span class="amend-delta-pill same">Same Rate</span>`;
+            const groups = groupRoomsByFloor(tier.eligibleRooms);
+            return `
+              <div class="portal-card" style="padding:12px 14px;margin-bottom:10px;">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+                  <div>
+                    <strong style="color:var(--gold-light);">${esc(tier.name)}</strong>
+                    <div style="font-size:0.78rem;color:var(--white-muted);">${formatTzs(firstRm.priceTzs)}/night · ${formatTzs(firstRm.priceTzs * n)} total (${tier.eligibleRooms.length} open)</div>
                   </div>
-                  ${groups.map(([fl, rms]) => `
-                    <div class="floor-room-group">
-                      <span class="floor-group-label">${esc(fl)}</span>
-                      <div class="avail-room-chips">
-                        ${rms.map(r => {
-                          const match = floorMatchesPref(r.floor, prefill?.floorPreference);
-                          return `<button type="button" class="room-chip ${chosen.id === r.id ? 'selected' : ''} ${match ? 'pref-match' : ''}" data-mod-tier="${esc(tier.slug)}" data-mod-room="${esc(r.id)}">${match ? '★ ' : ''}${esc(r.name)}</button>`;
-                        }).join('')}
-                      </div>
-                    </div>
-                  `).join('')}
+                  ${badgeHtml}
                 </div>
-              `;
-            }).join('');
+                ${groups.map(([fl, rms]) => `
+                  <div class="floor-room-group">
+                    <span class="floor-group-label">${esc(fl)}</span>
+                    <div class="avail-room-chips">
+                      ${rms.map(r => {
+                        const match = floorMatchesPref(r.floor, prefill?.floorPreference);
+                        const isSel = String(chosenRoom.id) === String(r.id);
+                        return `<button type="button" class="room-chip ${isSel ? 'selected' : ''} ${match ? 'pref-match' : ''}" data-amend-room="${esc(r.id)}" data-amend-name="${esc(r.name)}" data-amend-floor="${esc(r.floor || '')}" data-amend-tier="${esc(tier.name)}" data-amend-price="${Number(r.priceTzs)}" data-amend-maxg="${Number(tier.maxGuests || 4)}">${match ? '★ ' : ''}Room ${esc(r.name)}</button>`;
+                      }).join('')}
+                    </div>
+                  </div>
+                `).join('')}
+              </div>
+            `;
+          }).join('');
 
-            out.querySelectorAll('[data-mod-room]').forEach(chip => {
-              chip.addEventListener('click', () => {
-                selectedByTier[chip.dataset.modTier] = chip.dataset.modRoom;
-                renderModifyTiers();
-              });
+          out.querySelectorAll('[data-amend-room]').forEach(chip => {
+            chip.addEventListener('click', () => {
+              chosenRoom = {
+                id: String(chip.dataset.amendRoom || ''),
+                name: String(chip.dataset.amendName || ''),
+                floor: String(chip.dataset.amendFloor || ''),
+                tierName: String(chip.dataset.amendTier || ''),
+                priceTzs: Number(chip.dataset.amendPrice || curNightlyTzs),
+                maxGuests: Number(chip.dataset.amendMaxg || 4),
+                isCurrent: false,
+              };
+              keepRoomBtn?.classList.remove('selected');
+              out.querySelectorAll('[data-amend-room]').forEach(el => el.classList.remove('selected'));
+              chip.classList.add('selected');
+              updateLiveSummary();
             });
-
-            out.querySelectorAll('[data-pick-replace]').forEach(btn => {
-              btn.addEventListener('click', () => {
-                const tier = openTiers.find(t => t.slug === btn.dataset.pickReplace);
-                const selId = selectedByTier[tier?.slug] || tier?.availableRooms?.[0]?.id;
-                const room = tier?.availableRooms?.find(r => r.id === selId) || tier?.availableRooms?.[0];
-                if (!tier || !room) return;
-                bookingApi.openBookingModal({
-                  hotelSlug: data.hotel.slug,
-                  hotelName: data.hotel.name,
-                  hotelAddress: data.hotel.address,
-                  hotelPhone: data.hotel.phone,
-                  hotelWhatsapp: data.hotel.whatsapp,
-                  roomTypeSlug: tier.slug,
-                  roomTypeName: tier.name,
-                  roomId: room.id,
-                  roomName: room.name,
-                  checkInDate: data.checkInDate,
-                  checkOutDate: data.checkOutDate,
-                  nights: data.nights,
-                  guestsCount: Math.min(4, Math.max(1, Number(b.guestsCount || 2))),
-                  pricePerNightTzs: room.priceTzs,
-                  replaceBookingRef: b.bookingRef,
-                  replaceBookingContact: b.guestPhone || b.guestEmail || '',
-                });
-              });
-            });
-          }
-
-          renderModifyTiers();
+          });
         } catch (err) {
+          if (err?.name === 'AbortError') {
+            if (out && out.isConnected) {
+              out.innerHTML = `<div class="ilo-alert error">Room availability check timed out. Please try again.</div>`;
+            }
+            return;
+          }
           out.innerHTML = `<div class="ilo-alert error">${esc(err.message)}</div>`;
+        } finally {
+          if (timeoutId) clearTimeout(timeoutId);
         }
       }
 
+      document.getElementById('iloAmendForm')?.addEventListener('submit', async e => {
+        e.preventDefault();
+        const guestNameVal = document.getElementById('amendGuestName')?.value.trim() || b.guestName;
+        const guestPhoneVal = document.getElementById('amendGuestPhone')?.value.trim() || '';
+        const guestsCountVal = Number(document.getElementById('amendGuestsCount')?.value || b.guestsCount || 2);
+        const etaVal = document.getElementById('amendEta')?.value.trim() || '';
+        const notesVal = document.getElementById('amendNotes')?.value.trim() || '';
+        if (!guestNameVal || guestPhoneVal.replace(/[^\d]/g, '').length < 7) {
+          feedbackEl.innerHTML = `<div class="ilo-alert error" role="alert">Please enter a valid full name and phone number (at least 7 digits).</div>`;
+          return;
+        }
+        submitBtn.disabled = true;
+        const origLabel = submitBtn.textContent;
+        submitBtn.textContent = 'Updating Reservation with Reception...';
+        feedbackEl.innerHTML = '';
+
+        try {
+          const payload = {
+            contact: contactVal,
+            roomId: chosenRoom.id,
+            checkInDate: ciInput.value,
+            checkOutDate: coInput.value,
+            guestName: isPaid ? b.guestName : guestNameVal,
+            guestPhone: guestPhoneVal,
+            guestsCount: guestsCountVal,
+            expectedArrivalTime: etaVal,
+            specialRequests: notesVal,
+            reason: chosenRoom.isCurrent ? 'Guest updated details online' : (chosenRoom.priceTzs > curNightlyTzs ? 'Guest upgraded room online' : 'Guest changed room online'),
+          };
+          const res = await fetch(`/api/bookings/${encodeURIComponent(b.bookingRef)}/amend`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload),
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok || !data?.ok) {
+            throw new Error(data?.error || 'Could not update reservation. Your current room remains unchanged.');
+          }
+          if (data.unchanged) {
+            feedbackEl.innerHTML = `<div class="ilo-alert success">No changes were needed — your reservation is already up to date.</div>`;
+            submitBtn.disabled = false;
+            submitBtn.textContent = origLabel;
+            return;
+          }
+
+          const updated = data.booking;
+          if (Array.isArray(state.session?.bookings)) {
+            state.session.bookings = state.session.bookings.map(item =>
+              String(item.bookingRef || '').toUpperCase() === String(updated.bookingRef || '').toUpperCase() ? updated : item
+            );
+          }
+          const ownerEmail = String(state.session?.guest?.email || updated.guestEmail || '').trim().toLowerCase();
+          passApi.saveDevicePass({ ...updated, ownerEmail });
+          if (ownerEmail) {
+            passApi.saveAccountHistoryItem?.(ownerEmail, { ...updated, ownerEmail });
+          }
+          passApi.appendVaultActivity?.({
+            kind: 'amend',
+            bookingRef: updated.bookingRef,
+            title: `Updated Reservation (Rev ${updated.revision || curRev + 1})`,
+            detail: `${updated.hotelName} · Room ${updated.roomName} · ${formatTzs(updated.totalTzs)}`,
+          });
+          vaultApi?.syncLatestLocalChangesInBackground?.(state.session?.guest || null, {
+            serverBookings: [updated],
+          });
+
+          const emailNote = data.emailReceipt?.status === 'sent'
+            ? `Updated confirmation PDF (<strong>${esc(data.emailReceipt.filename || '')}</strong>) emailed in the same thread to <strong>${esc(data.emailReceipt.recipient || '')}</strong>.`
+            : data.emailReceipt?.status === 'queued'
+              ? `Updated confirmation PDF queued for delivery to <strong>${esc(data.emailReceipt.recipient || '')}</strong>.`
+              : (data.emailReceipt?.reason || 'Updated directly with reception — download your revised PDF below.');
+
+          badgeEl.textContent = `UPDATED CONFIRMATION • ${updated.bookingRef} (REV ${updated.revision || curRev + 1})`;
+          titleEl.textContent = `Reservation Updated — Room ${updated.roomName}`;
+          bodyEl.innerHTML = `
+            <div class="ilo-alert success" style="margin-top:0;margin-bottom:14px;">
+              <strong>✓ Confirmed in place (Rev ${updated.revision || curRev + 1})!</strong> Previous room assignment released automatically under the same reference <strong>${esc(updated.bookingRef)}</strong>.
+            </div>
+            <div class="ilo-summary-box" style="margin-bottom:14px;">
+              <div><span class="ilo-meta-k">ASSIGNED ROOM</span><strong>Room ${esc(updated.roomName)}${updated.roomTypeName ? ` — ${esc(updated.roomTypeName)}` : ''}</strong></div>
+              <div><span class="ilo-meta-k">STAY DATES</span><strong>${esc(updated.checkInDate)} &rarr; ${esc(updated.checkOutDate)}</strong> (${updated.nights}N)</div>
+              <div><span class="ilo-meta-k">PRIMARY GUEST</span><strong>${esc(updated.guestName)}</strong> (${esc(updated.guestPhone)})</div>
+              <div><span class="ilo-meta-k">UPDATED TOTAL</span><strong style="color:var(--gold-light);">${formatTzs(updated.totalTzs)}</strong>${updated.depositAmountTzs > 0 ? ` <small style="color:#6ee7b7;">(Deposit ${formatTzs(updated.depositAmountTzs)} credited)</small>` : ''}</div>
+            </div>
+            <p style="font-size:0.84rem;color:var(--white-muted);margin-bottom:16px;">${emailNote}</p>
+            <div style="display:flex;gap:10px;flex-wrap:wrap;">
+              <button type="button" id="amendDlPdfBtn" class="btn btn-primary" style="flex:1;justify-content:center;">Download Revised PDF (Rev ${updated.revision || curRev + 1})</button>
+              <button type="button" id="amendDoneCloseBtn" class="btn btn-outline" style="justify-content:center;">Done</button>
+            </div>
+          `;
+          bookingApi.resetModalScroll?.();
+          document.getElementById('amendDlPdfBtn')?.addEventListener('click', () => {
+            passApi.downloadBookingPdf?.(updated);
+          });
+          document.getElementById('amendDoneCloseBtn')?.addEventListener('click', () => {
+            bookingApi.closeBookingModal?.();
+          });
+          await onDone(updated);
+        } catch (err) {
+          feedbackEl.innerHTML = `<div class="ilo-alert error" role="alert">${esc(err.message)}</div>`;
+          submitBtn.disabled = false;
+          submitBtn.textContent = origLabel;
+          if (/available/i.test(String(err.message || ''))) {
+            searchReplacement();
+          }
+        }
+      });
+
       document.getElementById('modFindRoomsBtn')?.addEventListener('click', searchReplacement);
+      updateLiveSummary();
+      bookingApi.resetModalScroll?.();
       if (bookingApi.showModalBackdrop) bookingApi.showModalBackdrop(backdrop);
       else {
         backdrop.classList.add('open');
-        document.body.style.overflow = 'hidden';
+        window.IlongostanScrollLock?.acquire?.('modal');
       }
+      searchReplacement();
     }
 
     /* ========================================
@@ -1402,7 +1864,7 @@
           const contact = p.guestPhone || p.guestEmail || '';
           if (!contact) continue;
           try {
-            const res = await fetch(`/api/bookings/lookup?ref=${encodeURIComponent(p.bookingRef)}&contact=${encodeURIComponent(contact)}`);
+            const res = await fetch(`/api/bookings/lookup?ref=${encodeURIComponent(p.bookingRef)}&contact=${encodeURIComponent(contact)}&fresh=1`);
             const data = await res.json();
             if (res.ok && data?.booking) passApi.saveDevicePass(data.booking);
           } catch {}
@@ -1414,12 +1876,10 @@
     function renderAuthForms() {
       if (!authBox) return;
       authBox.innerHTML = `
-        <div class="hub-device-badge">✓ Optional • Private Gmail Guest Profile</div>
-        <div class="hub-perks-strip">
-          <span>✓ Express Pre-Check-In &amp; Registration Card</span>
-          <span>✓ Auto-Fill Preferences &amp; ID</span>
-          <span>✓ 1-Click Rebook &amp; Quick Book</span>
-          <span>✓ Booking Summaries</span>
+        <div class="portal-auth-perks">
+          <div class="portal-auth-perk">${svgIco('check')}<span><strong>Automatic Confirmation Email</strong> — receive a booking PDF per stay automatically.</span></div>
+          <div class="portal-auth-perk">${svgIco('check')}<span><strong>Private History &amp; Suite Preferences</strong> — kept privately in your Google account for 1-tap booking.</span></div>
+          <div class="portal-auth-perk">${svgIco('check')}<span><strong>Express Pre-Check-In</strong> — fast-fill registration and key pickup at Dodoma, Mbeya &amp; Dar desks.</span></div>
         </div>
         ${fbCfg ? `
           <button type="button" id="firebaseGoogleSignInBtn" class="btn-google-signin">
@@ -1431,8 +1891,8 @@
             </svg>
             <span id="googleBtnLabel">Continue with Gmail / Google</span>
           </button>
-          <p style="font-size:0.78rem;color:var(--white-muted);margin:12px 0 4px;line-height:1.55;text-align:center;">
-            Sign in with Gmail in 1 click &mdash; no separate username or password needed. Your stay history and preferences stay privately in your Google account, and you automatically receive one confirmation email per booking.
+          <p style="font-size:0.78rem;color:var(--white-muted);margin:14px 0 4px;line-height:1.55;text-align:center;">
+            1-click Gmail access &mdash; no separate username or password needed.
           </p>
         ` : `
           <div class="ilo-alert" style="margin-top:8px;">
@@ -1512,17 +1972,17 @@
 
       const quickRequestHtml = focusStay ? `
         <div class="quick-req-strip">
-          <span class="ilo-meta-k" style="margin:0;width:100%;">1-TAP RECEPTION REQUESTS (WHATSAPP)</span>
+          <span class="ilo-meta-k" style="margin:0 0 2px;grid-column:1 / -1;">CONCIERGE DIRECT REQUESTS (WHATSAPP)</span>
           ${[
-            ['❄️ Pre-Cool AC', 'Please pre-cool my room AC before arrival'],
-            ['🛏️ Extra Pillows', 'Please add extra pillows to my room setup'],
-            ['🧴 Extra Towels', 'Please provide extra bath towels in my room'],
-            ['✈️ Airport Info', 'Please share airport / transit arrival guidance'],
-            ['🌙 Late Arrival', 'Confirming late arrival — please keep my room key ready at 24/7 reception'],
-            ['🕰️ Late Check-Out', 'May I request late check-out availability?'],
-          ].map(([label, msg]) => {
+            ['snowflake', 'Pre-Cool AC', 'Please pre-cool my room AC before arrival'],
+            ['bed', 'Extra Pillows', 'Please add extra pillows to my room setup'],
+            ['droplet', 'Extra Towels', 'Please provide extra bath towels in my room'],
+            ['plane', 'Airport / SGR Transfer', 'Please share airport / transit arrival guidance'],
+            ['moon', 'Late Arrival', 'Confirming late arrival — please keep my room key ready at 24/7 reception'],
+            ['clock', 'Late Check-Out', 'May I request late check-out availability?'],
+          ].map(([ico, label, msg]) => {
             const href = buildReceptionWhatsAppUrl(focusStay, msg);
-            return href ? `<a href="${esc(href)}" target="_blank" rel="noopener" class="quick-req-chip">${label}</a>` : '';
+            return href ? `<a href="${esc(href)}" target="_blank" rel="noopener" class="quick-req-chip">${svgIco(ico)}<span>${esc(label)}</span></a>` : '';
           }).join('')}
         </div>
       ` : '';
@@ -1539,14 +1999,33 @@
         heroHtml = `
           <div class="dash-lifecycle-hero active-stay">
             <div class="dash-hero-media">
-              <img src="${esc(meta.heroImage)}" alt="${esc(activeStay.hotelName)}" />
-              <span class="dash-hero-pill active">✓ CURRENTLY CHECKED IN</span>
+              <img src="${esc(getBranchMedia(activeStay.hotelSlug || meta.slug, meta.heroImage))}" width="320" height="245" decoding="async" loading="eager" alt="${esc(activeStay.hotelName)}" />
+              <span class="dash-hero-pill active">CURRENTLY CHECKED IN</span>
+              <div class="dash-hero-media-caption">
+                <span class="dash-hero-room-tag">Room ${esc(activeStay.roomName)}</span>
+              </div>
             </div>
             <div class="dash-hero-content">
-              <div class="dash-hero-kicker">${esc(activeStay.hotelName)} · Room ${esc(activeStay.roomName)}${activeStay.roomFloor ? ` (${esc(activeStay.roomFloor)})` : ''}</div>
-              <h3>Welcome Home, ${esc(ctx.firstName)}</h3>
-              <p>Check-out scheduled by <strong>${esc(activeStay.checkOutDate)} at ${esc(activeOutTime)} EAT</strong>. Need housekeeping, late check-out, or reception help? Reach our 24/7 desk directly below.</p>
-              ${activeStamps ? `<div style="font-size:0.8rem;color:#93c5fd;margin-bottom:12px;">${activeStamps}</div>` : ''}
+              <div class="dash-hero-kicker">${esc(activeStay.bookingRef)} &middot; ${esc(activeStay.hotelName)}${activeStay.roomFloor ? ` &middot; ${esc(activeStay.roomFloor)}` : ''}</div>
+              <h3>In-House Sanctuary &mdash; Room ${esc(activeStay.roomName)}</h3>
+              <div class="dash-telemetry-strip">
+                <div class="dash-telemetry-cell">
+                  <span class="dash-telemetry-k">Check-In</span>
+                  <span class="dash-telemetry-v">${esc(activeStay.checkInDate)}</span>
+                  <span class="dash-telemetry-sub">${activeStay.checkedInAt ? esc(formatEatStamp(activeStay.checkedInAt)) : 'Checked in'}</span>
+                </div>
+                <div class="dash-telemetry-cell">
+                  <span class="dash-telemetry-k">Check-Out</span>
+                  <span class="dash-telemetry-v">${esc(activeStay.checkOutDate)}</span>
+                  <span class="dash-telemetry-sub">Scheduled at ${esc(activeOutTime)} EAT</span>
+                </div>
+                <div class="dash-telemetry-cell">
+                  <span class="dash-telemetry-k">Stay Folio</span>
+                  <span class="dash-telemetry-v" style="color:var(--gold-light);">${formatTzs(activeStay.totalTzs)}</span>
+                  <span class="dash-telemetry-sub">${activeStay.nights || 1} night${(activeStay.nights || 1) > 1 ? 's' : ''}</span>
+                </div>
+              </div>
+              ${activeStamps ? `<div style="font-size:0.78rem;color:#93c5fd;">${activeStamps}</div>` : ''}
               <div class="dash-hero-actions">
                 <button type="button" class="btn btn-primary" data-hero-pass="${esc(activeStay.bookingRef)}">View Room Pass</button>
                 ${isActiveLive
@@ -1567,25 +2046,44 @@
         const dayInfo = bookingApi.getHotelBusinessDayInfo?.();
         const isLateNightArrival = Boolean(dayInfo?.isLateNightWindow && daysAway <= 0);
         const countdownLabel = daysAway <= 0
-          ? (isLateNightArrival ? 'CHECK-IN AVAILABLE NOW · BEFORE 06:00 EAT' : 'ARRIVAL TODAY · CHECK-IN FROM 13:00 EAT')
+          ? (isLateNightArrival ? 'CHECK-IN NOW · BEFORE 06:00 EAT' : 'ARRIVAL TODAY · FROM 13:00 EAT')
           : daysAway === 1
-            ? 'ARRIVING TOMORROW · EXPRESS CHECK-IN OPEN'
-            : `UPCOMING STAY IN ${daysAway} DAYS`;
+            ? 'ARRIVING TOMORROW · CHECK-IN OPEN'
+            : `UPCOMING IN ${daysAway} DAYS`;
         const paymentNote = nextLc.paymentState === 'paid'
-          ? 'paid in full'
-          : (nextLc.paymentState === 'partial' ? 'deposit paid · balance at reception' : 'due at reception');
+          ? 'Paid in full'
+          : (nextLc.paymentState === 'partial' ? 'Deposit recorded' : 'Pay at reception');
 
         heroHtml = `
           <div class="dash-lifecycle-hero">
             <div class="dash-hero-media">
-              <img src="${esc(withMediaVer(meta.heroImage))}" alt="${esc(nextStay.hotelName)}" />
+              <img src="${esc(getBranchMedia(nextStay.hotelSlug || meta.slug, meta.heroImage))}" width="320" height="245" decoding="async" loading="eager" alt="${esc(nextStay.hotelName)}" />
               <span class="dash-hero-pill ${daysAway <= 2 ? 'urgent' : ''}">${esc(countdownLabel)}</span>
+              <div class="dash-hero-media-caption">
+                <span class="dash-hero-room-tag">Room ${esc(nextStay.roomName)}</span>
+              </div>
             </div>
             <div class="dash-hero-content">
-              <div class="dash-hero-kicker">${esc(nextStay.bookingRef)} · ${esc(nextStay.hotelName)}</div>
-              <h3>Room ${esc(nextStay.roomName)}${nextStay.roomTypeName ? ` — ${esc(nextStay.roomTypeName)}` : ''}</h3>
-              <p>${esc(nextStay.checkInDate)} &rarr; ${esc(nextStay.checkOutDate)} (${nextStay.nights} night${nextStay.nights > 1 ? 's' : ''}) · <strong>${formatTzs(nextStay.totalTzs)}</strong> ${esc(paymentNote)} · ETA: <strong>${esc(pre?.eta || nextStay.expectedArrivalTime || '13:00')}</strong></p>
-              ${nextLc.detail ? `<div class="stay-provenance-note ${esc(nextLc.tone || 'confirmed')}" style="margin-bottom:12px;">${esc(nextLc.detail)}</div>` : ''}
+              <div class="dash-hero-kicker">${esc(nextStay.bookingRef)} &middot; ${esc(nextStay.hotelName)}</div>
+              <h3>Room ${esc(nextStay.roomName)}${nextStay.roomTypeName ? ` &mdash; ${esc(nextStay.roomTypeName)}` : ''}</h3>
+              <div class="dash-telemetry-strip">
+                <div class="dash-telemetry-cell">
+                  <span class="dash-telemetry-k">Check-In</span>
+                  <span class="dash-telemetry-v">${esc(nextStay.checkInDate)}</span>
+                  <span class="dash-telemetry-sub">ETA ${esc(pre?.eta || nextStay.expectedArrivalTime || '13:00')} EAT</span>
+                </div>
+                <div class="dash-telemetry-cell">
+                  <span class="dash-telemetry-k">Check-Out</span>
+                  <span class="dash-telemetry-v">${esc(nextStay.checkOutDate)}</span>
+                  <span class="dash-telemetry-sub">By ${esc(nextLc.checkOutTime || '10:00')} EAT (${nextStay.nights}n)</span>
+                </div>
+                <div class="dash-telemetry-cell">
+                  <span class="dash-telemetry-k">Total Due</span>
+                  <span class="dash-telemetry-v" style="color:var(--gold-light);">${formatTzs(nextStay.totalTzs)}</span>
+                  <span class="dash-telemetry-sub">${esc(paymentNote)}</span>
+                </div>
+              </div>
+              ${nextLc.detail ? `<div class="stay-provenance-note ${esc(nextLc.tone || 'confirmed')}" style="margin:2px 0;">${esc(nextLc.detail)}</div>` : ''}
               <div class="dash-readiness-checklist">
                 ${readiness.items.map(it => {
                   const target = (it.key === 'phone' || it.key === 'id') ? 'preferences' : 'checkin';
@@ -1594,9 +2092,9 @@
               </div>
               <div class="dash-hero-actions">
                 <button type="button" class="btn btn-primary" data-hero-checkin="${esc(nextStay.bookingRef)}">
-                  ${readiness.ready ? 'Edit Express Pre-Check-In ✓' : 'Complete Express Pre-Check-In &rarr;'}
+                  ${readiness.ready ? 'Edit Pre-Check-In ✓' : 'Express Pre-Check-In &rarr;'}
                 </button>
-                <button type="button" class="btn btn-outline" data-hero-pass="${esc(nextStay.bookingRef)}">QR Check-In Pass</button>
+                <button type="button" class="btn btn-outline" data-hero-pass="${esc(nextStay.bookingRef)}">QR Pass</button>
                 <a href="${esc(passApi.getDirectionsUrl(nextStay))}" target="_blank" rel="noopener" class="btn btn-outline">Directions</a>
               </div>
               ${quickRequestHtml}
@@ -1605,20 +2103,21 @@
         `;
       } else {
         const lastBooking = completed[0] || historyAll[0] || bookings.find(b => b.status !== 'cancelled') || bookings[0] || null;
+        const prefBranchSlug = prefill?.preferredBranch || 'dodoma';
         heroHtml = `
           <div class="dash-lifecycle-hero empty">
             <div class="dash-hero-media">
-              <img src="${esc(withMediaVer((preferredMeta || BRANCH_META.dodoma).heroImage))}" alt="Ilongostan Lodge" />
+              <img src="${esc(getBranchMedia(prefBranchSlug, (preferredMeta || BRANCH_META.dodoma).heroImage))}" width="320" height="245" decoding="async" loading="eager" alt="Ilongostan Lodge" />
               <span class="dash-hero-pill">DIRECT RESERVATIONS</span>
             </div>
             <div class="dash-hero-content">
-              <div class="dash-hero-kicker">DODOMA · MBEYA · DAR ES SALAAM</div>
-              <h3>Ready for Your Next Stay, ${esc(ctx.firstName)}?</h3>
+              <div class="dash-hero-kicker">DODOMA &middot; MBEYA &middot; DAR ES SALAAM</div>
+              <h3>Ready for Your Next Stay?</h3>
               <p>Your profile, room preferences, and Express Check-In fast-fill details are ready across all 3 Ilongostan Lodges. Reserve any room in seconds with TZS 0 online deposit.</p>
               <div class="dash-hero-actions">
                 <button type="button" class="btn btn-primary" data-jump-tab="book">Book a Room Now &rarr;</button>
                 ${lastBooking ? `<button type="button" class="btn btn-outline" data-rebook-ref="${esc(lastBooking.bookingRef)}">Rebook ${esc(lastBooking.hotelCity || passApi.resolveBranchMeta(lastBooking).shortName)}</button>` : ''}
-                <button type="button" class="btn btn-outline" data-jump-tab="preferences">Update Room Preferences</button>
+                <button type="button" class="btn btn-outline" data-jump-tab="preferences">Suite Preferences</button>
               </div>
             </div>
           </div>
@@ -1627,15 +2126,45 @@
 
       const recentActivity = passApi.getVaultActivity().slice(0, 6);
       const savedPrefTags = [
-        prefill?.bedPreference ? `🛏️ ${prefill.bedPreference}` : '',
-        prefill?.floorPreference ? `🏢 ${prefill.floorPreference}` : '',
-        prefill?.pillowPreference ? `☁️ ${prefill.pillowPreference}` : '',
-        prefill?.climatePreference ? `❄️ ${prefill.climatePreference}` : '',
-        prefill?.housekeepingPref ? `🧹 ${prefill.housekeepingPref}` : '',
-        prefill?.checkinTimingPref ? `🕒 ${prefill.checkinTimingPref}` : '',
-        prefill?.vehiclePlate ? `🚗 ${prefill.vehiclePlate}` : '',
+        prefill?.bedPreference ? ['bed', prefill.bedPreference] : null,
+        prefill?.floorPreference ? ['overview', prefill.floorPreference] : null,
+        prefill?.pillowPreference ? ['sparkles', prefill.pillowPreference] : null,
+        prefill?.climatePreference ? ['snowflake', prefill.climatePreference] : null,
+        prefill?.housekeepingPref ? ['check', prefill.housekeepingPref] : null,
+        prefill?.checkinTimingPref ? ['clock', prefill.checkinTimingPref] : null,
+        prefill?.vehiclePlate ? ['passes', prefill.vehiclePlate] : null,
       ].filter(Boolean);
       const activeDur = daysBetween(ciDefault, coDefault);
+      const ovSelectedBranch = prefill?.preferredBranch || 'dodoma';
+
+      const membership = state.session?.membership || {
+        isMember: false,
+        completedStays: 0,
+        threshold: 7,
+        staysRemaining: 7,
+        progressPercent: 0,
+      };
+      const membershipCardHtml = `
+        <div class="ilo-member-card ${membership.isMember ? 'qualified' : ''}">
+          <div class="ilo-member-head">
+            <div>
+              <div class="ilo-meta-k">ILONGOSTAN LOYALTY MEMBERSHIP</div>
+              <h4>${membership.isMember ? '★ ILONGOSTAN MEMBER' : 'Membership Progress'}</h4>
+            </div>
+            <span class="ilo-status-pill ${membership.isMember ? 'paid' : 'confirmed'}">
+              ${membership.completedStays} / ${membership.threshold || 7} Completed Stays
+            </span>
+          </div>
+          <div class="ilo-member-bar" aria-label="Membership progress">
+            <div class="ilo-member-fill" style="width:${Math.min(100, Math.max(0, Number(membership.progressPercent || 0)))}%;"></div>
+          </div>
+          <p class="ilo-member-sub">
+            ${membership.isMember
+              ? `Member status unlocked (${membership.completedStays} completed days). You can book unpaid under Members mode.`
+              : `Each completed day stayed counts as 1 stay. Complete ${membership.staysRemaining} more day${membership.staysRemaining === 1 ? '' : 's'} to earn Membership and unlock unpaid bookings under Members mode.`}
+          </p>
+        </div>
+      `;
 
       return `
         ${unlinked.length ? `
@@ -1647,41 +2176,54 @@
 
         ${heroHtml}
 
+        ${membershipCardHtml}
+
         <div class="dash-kpi-grid">
           <div class="dash-kpi-card">
             <span class="kpi-label">Upcoming &amp; In-House</span>
             <strong class="kpi-value">${upcoming.length + (activeStay ? 1 : 0)}</strong>
+            ${svgIco('calendar', 'dash-kpi-ico')}
           </div>
           <button type="button" class="dash-kpi-card" data-jump-history="completed" style="text-align:left;cursor:pointer;">
             <span class="kpi-label">Completed Stays &rarr;</span>
             <strong class="kpi-value">${completed.length}</strong>
+            ${svgIco('check', 'dash-kpi-ico')}
           </button>
           <button type="button" class="dash-kpi-card" data-jump-history="all" style="text-align:left;cursor:pointer;">
             <span class="kpi-label">Expired / Cancelled &rarr;</span>
             <strong class="kpi-value">${expired.length + cancelled.length}</strong>
+            ${svgIco('clock', 'dash-kpi-ico')}
           </button>
           <div class="dash-kpi-card">
             <span class="kpi-label">Nights Hosted</span>
             <strong class="kpi-value">${totalNights}</strong>
+            ${svgIco('moon', 'dash-kpi-ico')}
           </div>
         </div>
 
         <div class="dash-two-col">
           <div class="portal-card" style="margin-bottom:0;">
-            <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:12px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:14px;">
               <div>
                 <div class="ilo-meta-k">ONE-TAP RESERVATION</div>
-                <h3 style="font-family:var(--font-heading);font-size:1.25rem;">Quick Book Direct</h3>
+                <h3 style="font-family:var(--font-heading);font-size:1.3rem;">Quick Book Direct</h3>
               </div>
               <button type="button" class="ilo-copy-btn" data-jump-tab="book">Full Room Finder &rarr;</button>
+            </div>
+            <div class="ov-branch-pills" role="group" aria-label="Select destination lodge">
+              ${[
+                ['dodoma', 'Dodoma'],
+                ['mbeya', 'Mbeya'],
+                ['dar', 'Dar es Salaam'],
+              ].map(([s, lbl]) => `<button type="button" class="ov-branch-pill ${ovSelectedBranch === s ? 'active' : ''}" data-ov-branch-pill="${s}">${lbl}</button>`).join('')}
             </div>
             <form id="dashQuickSearchForm" class="ilo-form-grid">
               <div class="ilo-form-group full">
                 <label for="ovBranch">Destination Lodge</label>
                 <select id="ovBranch">
-                  <option value="dodoma" ${(prefill?.preferredBranch || 'dodoma') === 'dodoma' ? 'selected' : ''}>Dodoma — Capital City (From TZS 40,000)</option>
-                  <option value="mbeya" ${prefill?.preferredBranch === 'mbeya' ? 'selected' : ''}>Mbeya — Southern Highlands (From TZS 25,000)</option>
-                  <option value="dar" ${prefill?.preferredBranch === 'dar' ? 'selected' : ''}>Dar es Salaam — Airport Rd (From TZS 35,000)</option>
+                  <option value="dodoma" ${ovSelectedBranch === 'dodoma' ? 'selected' : ''}>Dodoma — Capital City (From TZS 40,000)</option>
+                  <option value="mbeya" ${ovSelectedBranch === 'mbeya' ? 'selected' : ''}>Mbeya — Southern Highlands (From TZS 25,000)</option>
+                  <option value="dar" ${ovSelectedBranch === 'dar' ? 'selected' : ''}>Dar es Salaam — Airport Rd (From TZS 35,000)</option>
                 </select>
               </div>
               <div class="ilo-form-group">
@@ -1705,38 +2247,42 @@
           </div>
 
           <div class="portal-card" style="margin-bottom:0;">
-            <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:12px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:14px;">
               <div>
                 <div class="ilo-meta-k">AUTO-APPLIED TO BOOKINGS</div>
-                <h3 style="font-family:var(--font-heading);font-size:1.25rem;">Saved Stay Preferences</h3>
+                <h3 style="font-family:var(--font-heading);font-size:1.3rem;">Saved Stay Preferences</h3>
               </div>
               <button type="button" class="ilo-copy-btn" data-jump-tab="preferences">Edit &rarr;</button>
             </div>
             ${savedPrefTags.length ? `
-              <div class="avail-tier-features" style="margin-bottom:12px;">
-                ${savedPrefTags.map(t => `<span class="tier-feat-pill">${esc(t)}</span>`).join('')}
+              <div class="avail-tier-features" style="margin-bottom:14px;">
+                ${savedPrefTags.map(([ico, txt]) => `<span class="tier-feat-pill">${svgIco(ico)} ${esc(txt)}</span>`).join('')}
               </div>
             ` : `
-              <p style="font-size:0.84rem;color:var(--white-muted);margin-bottom:12px;">Set your preferred floor, bed/pillow setup, arrival ETA, and ID fast-fill once so every booking &amp; check-in takes seconds.</p>
+              <p style="font-size:0.84rem;color:var(--white-muted);margin-bottom:14px;">Set your preferred floor, bed setup, arrival ETA, and ID fast-fill once so every booking &amp; check-in takes seconds.</p>
             `}
-            <div style="border-top:1px solid rgba(255,255,255,0.08);padding-top:12px;margin-top:8px;">
-              <div class="ilo-meta-k" style="margin-bottom:8px;">RECENT BOOKING &amp; CHECK-IN ACTIVITY</div>
-              ${recentActivity.length ? recentActivity.slice(0, 4).map(a => `
-                <div class="activity-row">
-                  <span class="activity-dot"></span>
-                  <div>
-                    <strong>${esc(a.title)}</strong>
-                    <div style="font-size:0.75rem;color:var(--white-muted);">${esc(a.detail)}${a.timestamp ? ` · ${esc(String(a.timestamp).slice(0, 10))}` : ''}</div>
-                  </div>
+            <div style="border-top:1px solid rgba(255,255,255,0.08);padding-top:14px;margin-top:8px;">
+              <div class="ilo-meta-k" style="margin-bottom:10px;">RECENT BOOKING &amp; CHECK-IN ACTIVITY</div>
+              ${recentActivity.length ? `
+                <div class="activity-timeline-list">
+                  ${recentActivity.slice(0, 4).map(a => `
+                    <div class="activity-row">
+                      <span class="activity-dot"></span>
+                      <div>
+                        <strong style="color:var(--white);">${esc(a.title)}</strong>
+                        <div style="font-size:0.75rem;color:var(--white-muted);margin-top:2px;">${esc(a.detail)}${a.timestamp ? ` &middot; ${esc(String(a.timestamp).slice(0, 10))}` : ''}</div>
+                      </div>
+                    </div>
+                  `).join('')}
                 </div>
-              `).join('') : `<p style="font-size:0.8rem;color:var(--white-muted);">Activity updates automatically when you book, set arrival ETA, or complete Express Pre-Check-In.</p>`}
+              ` : `<p style="font-size:0.8rem;color:var(--white-muted);">Activity updates automatically when you book, set arrival ETA, or complete Express Pre-Check-In.</p>`}
             </div>
           </div>
         </div>
       `;
     }
 
-    function renderStaysTab(ctx) {
+    function renderStaysResultsMarkup(ctx) {
       const { bookings, upcoming, activeStay, completed, expired, cancelled, historyAll, serverRefs } = ctx;
       const upcomingAndActive = sortUpcoming([...(activeStay ? [activeStay] : []), ...upcoming]);
       const filter = ['upcoming', 'history', 'lookup'].includes(state.staysFilter)
@@ -1787,6 +2333,9 @@
         const isCompleted = lc.phase === 'completed' || String(b.status || '').toLowerCase() === 'checked_out';
         const isCheckedIn = lc.phase === 'in_house';
         const canModify = lc.phase === 'upcoming' && !lc.isTerminal;
+        const isPaid = isBookingPaidOrDeposit(b, lc);
+        const rev = Math.max(1, Math.round(Number(b.revision || 1) || 1));
+        const depAmt = Math.max(0, Math.round(Number(b.depositAmountTzs || 0) || 0));
         const isServerLive = serverRefs.has(String(b.bookingRef || '').toUpperCase());
         const contactVal = b.guestPhone || b.guestEmail || ctx.emailVal || ctx.phoneVal || '';
         const stayStamps = [
@@ -1802,7 +2351,7 @@
         return `
           <div class="stay-detail-card ${esc(lc.tone)}" data-ref="${esc(b.bookingRef)}">
             <div class="stay-card-thumb">
-              <img src="${esc(withMediaVer(meta.heroImage))}" alt="${esc(b.hotelName)}" loading="lazy" />
+              <img src="${esc(toThumbHd(meta.heroImage))}" width="180" height="170" decoding="async" loading="eager" alt="${esc(b.hotelName)}" />
             </div>
             <div class="stay-card-main">
               <div class="stay-card-top">
@@ -1811,17 +2360,19 @@
                     <strong style="font-family:var(--font-brand);color:var(--gold-light);letter-spacing:1.2px;">${esc(b.bookingRef)}</strong>
                     <button type="button" class="ilo-copy-btn" data-copy-ref="${esc(b.bookingRef)}">Copy Ref</button>
                     <span class="ilo-status-pill ${esc(lc.tone)}">${esc(lc.label)}</span>
+                    ${rev > 1 ? `<span class="ilo-status-pill rev">Rev ${rev}</span>` : ''}
                     ${lc.paymentState === 'paid' && lc.phase === 'upcoming' ? `<span class="ilo-status-pill paid">✓ Paid in Full</span>` : ''}
                     ${isPreChecked && lc.phase === 'upcoming' ? `<span class="ilo-status-pill ready">✓ Pre-Checked In</span>` : ''}
                   </div>
                   <h3 style="font-family:var(--font-heading);font-size:1.22rem;">${esc(b.hotelName)} — Room ${esc(b.roomName)}${b.roomFloor ? ` <small style="color:var(--white-muted);font-weight:400;">(${esc(b.roomFloor)})</small>` : ''}</h3>
                   <div style="font-size:0.86rem;color:var(--white-muted);margin-top:4px;">
-                    <strong>${esc(b.checkInDate)}</strong> (from 13:00 EAT) &rarr; <strong>${esc(b.checkOutDate)}</strong> (by ${esc(lc.checkOutTime || '10:00')} EAT) · ${b.nights} night${b.nights > 1 ? 's' : ''} · <strong style="color:var(--gold-light);">${formatTzs(b.totalTzs)}</strong>
+                    <strong>${esc(b.checkInDate)}</strong> (from 13:00 EAT) &rarr; <strong>${esc(b.checkOutDate)}</strong> (by ${esc(lc.checkOutTime || '10:00')} EAT) · ${b.nights} night${b.nights > 1 ? 's' : ''} · <strong style="color:var(--gold-light);">${formatTzs(b.totalTzs)}</strong>${depAmt > 0 ? ` <span style="color:#6ee7b7;">(Deposit ${formatTzs(depAmt)} credited)</span>` : ''}
                   </div>
                   <div style="font-size:0.8rem;color:var(--white-muted);margin-top:3px;">
                     Guest: ${esc(b.guestName)}${b.guestPhone ? ` (${esc(b.guestPhone)})` : ''} · ${b.guestsCount || 1} guest${(b.guestsCount || 1) > 1 ? 's' : ''} ${b.expectedArrivalTime ? `· ETA <strong>${esc(b.expectedArrivalTime)}</strong>` : ''}
                   </div>
                   ${stayStamps ? `<div style="font-size:0.78rem;color:var(--gold-light);margin-top:4px;">${stayStamps}</div>` : ''}
+                  ${renderAmendmentSummaryHtml(b)}
                 </div>
               </div>
 
@@ -1859,9 +2410,11 @@
                 ${isCompleted ? `<button type="button" class="btn btn-outline" style="padding:9px 14px;font-size:0.76rem;border-color:rgba(212,168,83,0.6);color:var(--gold-light);" data-invoice-pdf-ref="${esc(b.bookingRef)}">Master Invoice PDF</button>` : ''}
                 <button type="button" class="btn btn-outline" style="padding:9px 12px;font-size:0.76rem;" data-share-ref="${esc(b.bookingRef)}">Share</button>
                 ${canModify ? `<button type="button" class="btn btn-outline" style="padding:9px 14px;font-size:0.76rem;border-color:rgba(212,168,83,0.6);color:var(--gold-light);" data-precheckin-ref="${esc(b.bookingRef)}">${isPreChecked ? 'Edit Express Check-In ✓' : 'Express Pre-Check-In &rarr;'}</button>` : ''}
-                ${canModify ? `<button type="button" class="btn btn-outline" style="padding:9px 14px;font-size:0.76rem;" data-modify-ref="${esc(b.bookingRef)}">Change Dates / Room</button>` : ''}
+                ${canModify ? `<button type="button" class="btn btn-outline btn-amend-upgrade" style="padding:9px 14px;font-size:0.76rem;" data-amend-ref="${esc(b.bookingRef)}" data-contact="${esc(contactVal)}">${isPaid ? 'Upgrade Room & Details' : 'Upgrade / Downgrade Room & Details'}</button>` : ''}
                 ${lc.isTerminal ? `<button type="button" class="btn btn-primary" style="padding:9px 14px;font-size:0.76rem;" data-rebook-ref="${esc(b.bookingRef)}">Rebook in 1 Click &rarr;</button>` : ''}
-                ${canModify ? `<button type="button" class="btn btn-outline" style="padding:9px 12px;font-size:0.76rem;" data-cancel-ref="${esc(b.bookingRef)}">Cancel</button>` : ''}
+                ${canModify ? (isPaid
+                  ? `<button type="button" class="btn btn-outline ilo-btn-cancel-paid" style="padding:9px 12px;font-size:0.76rem;" data-cancel-paid-ref="${esc(b.bookingRef)}" data-contact="${esc(contactVal)}">Cancel (No Refund)</button>`
+                  : `<button type="button" class="btn btn-outline" style="padding:9px 12px;font-size:0.76rem;" data-cancel-ref="${esc(b.bookingRef)}">Cancel</button>`) : ''}
                 ${lc.isTerminal ? `<button type="button" class="btn btn-outline btn-history-delete" style="padding:9px 12px;font-size:0.76rem;" data-delete-history-ref="${esc(b.bookingRef)}" data-contact="${esc(contactVal)}">Delete Record</button>` : ''}
               </div>
               <div data-card-feedback="${esc(b.bookingRef)}"></div>
@@ -1869,6 +2422,30 @@
           </div>
         `;
       }).join('');
+
+      if (listForTab.length) return `<div id="dashStaysList">${cardsHtml}</div>`;
+      return `
+        <div class="portal-card" style="text-align:center;padding:38px 24px;">
+          <h3 style="font-family:var(--font-heading);margin-bottom:8px;">${filter === 'history' ? (q ? 'No matching history records' : 'No historical bookings stored yet') : 'No upcoming or active stays yet'}</h3>
+          <p style="font-size:0.86rem;color:var(--white-muted);margin-bottom:18px;">
+            ${filter === 'history'
+              ? 'Completed stays, expired holds, and cancellations appear here automatically and remain synced privately with your Google account.'
+              : (bookings.length ? 'Check your History tab above to view completed, expired, or cancelled bookings.' : 'Any stay you book across Dodoma, Mbeya, or Dar es Salaam appears here automatically.')}
+          </p>
+          <button type="button" class="btn btn-primary" data-jump-tab="book">Check Room Availability &rarr;</button>
+        </div>
+      `;
+    }
+
+    function renderStaysTab(ctx) {
+      const { upcoming, activeStay, completed, expired, cancelled, historyAll } = ctx;
+      const upcomingAndActive = sortUpcoming([...(activeStay ? [activeStay] : []), ...upcoming]);
+      const filter = ['upcoming', 'history', 'lookup'].includes(state.staysFilter)
+        ? state.staysFilter
+        : (state.staysFilter === 'past' || state.staysFilter === 'cancelled' ? 'history' : 'upcoming');
+      const subFilter = ['all', 'completed', 'expired', 'cancelled'].includes(state.historySubFilter)
+        ? state.historySubFilter
+        : 'all';
 
       return `
         <div class="portal-card" style="margin-bottom:20px;">
@@ -1922,17 +2499,7 @@
             </form>
             <div id="dashLinkFeedback"></div>
           </div>
-        ` : (listForTab.length ? `<div id="dashStaysList">${cardsHtml}</div>` : `
-          <div class="portal-card" style="text-align:center;padding:38px 24px;">
-            <h3 style="font-family:var(--font-heading);margin-bottom:8px;">${filter === 'history' ? (q ? 'No matching history records' : 'No historical bookings stored yet') : 'No upcoming or active stays yet'}</h3>
-            <p style="font-size:0.86rem;color:var(--white-muted);margin-bottom:18px;">
-              ${filter === 'history'
-                ? 'Completed stays, expired holds, and cancellations appear here automatically and remain synced privately with your Google account.'
-                : (bookings.length ? 'Check your History tab above to view completed, expired, or cancelled bookings.' : 'Any stay you book across Dodoma, Mbeya, or Dar es Salaam appears here automatically.')}
-            </p>
-            <button type="button" class="btn btn-primary" data-jump-tab="book">Check Room Availability &rarr;</button>
-          </div>
-        `)}
+        ` : `<div id="dashHistoryResultsWrap">${renderStaysResultsMarkup(ctx)}</div>`}
       `;
     }
 
@@ -2000,13 +2567,18 @@
       const displayName = prefill?.name || guest.displayName || '';
       const phoneVal = prefill?.phone || guest.phone || '';
       const emailVal = guest.email || prefill?.email || '';
+      const pillRow = (selectId, curVal, opts) => `
+        <div class="pref-pill-group" role="group" data-pref-pill-group="${esc(selectId)}">
+          ${opts.map(([v, label]) => `<button type="button" class="pref-choice-pill ${(curVal || '') === v ? 'active' : ''}" data-pref-select="${esc(selectId)}" data-pref-val="${esc(v)}">${esc(label)}</button>`).join('')}
+        </div>
+      `;
 
       return `
         <div class="portal-card">
-          <div style="display:flex;justify-content:space-between;align-items:flex-start;flex-wrap:wrap;gap:12px;margin-bottom:14px;">
+          <div style="display:flex;justify-content:space-between;align-items:flex-start;flex-wrap:wrap;gap:12px;margin-bottom:18px;">
             <div>
               <div class="ilo-meta-k">PERSONAL IDENTITY, FAST-FILL &amp; STAY PREFERENCES</div>
-              <h2 style="font-family:var(--font-heading);font-size:1.5rem;">Profile &amp; Room Preferences</h2>
+              <h2 style="font-family:var(--font-heading);font-size:1.55rem;">Profile &amp; Room Preferences</h2>
               <p style="font-size:0.84rem;color:var(--white-muted);margin-top:4px;">
                 ${isGoogleUser
                   ? 'Stored privately in your own Google account. Auto-fills every booking and Express Pre-Check-In.'
@@ -2017,7 +2589,7 @@
 
           <form id="dashProfilePrefsForm">
             <div class="pref-section-box">
-              <h4>1. Personal &amp; Contact Information</h4>
+              <div class="pref-sec-head"><span class="pref-sec-num">01</span><h4>Personal &amp; Contact Information</h4></div>
               <div class="ilo-form-grid">
                 <div class="ilo-form-group">
                   <label for="prefName">Full Legal Name</label>
@@ -2043,7 +2615,7 @@
             </div>
 
             <div class="pref-section-box">
-              <h4>2. Express Check-In ID Fast-Fill &amp; Corporate Folio (Private to Your Google Drive / Device)</h4>
+              <div class="pref-sec-head"><span class="pref-sec-num">02</span><h4>Express Check-In ID Fast-Fill &amp; Corporate Folio</h4></div>
               <div class="ilo-form-grid">
                 <div class="ilo-form-group">
                   <label for="prefNationality">Nationality / Citizenship</label>
@@ -2077,7 +2649,7 @@
             </div>
 
             <div class="pref-section-box">
-              <h4>3. Room, Sleep &amp; Stay Preferences (Auto-Applied When Booking)</h4>
+              <div class="pref-sec-head"><span class="pref-sec-num">03</span><h4>Suite, Sleep &amp; Hospitality Signature</h4></div>
               <div class="ilo-form-grid">
                 <div class="ilo-form-group">
                   <label for="prefBranch">Preferred Lodge Branch</label>
@@ -2113,33 +2685,38 @@
                   <label for="prefEta">Usual Arrival Time</label>
                   <input id="prefEta" type="time" value="${esc(prefill?.defaultEta || '13:00')}" />
                 </div>
-                <div class="ilo-form-group">
+                <div class="ilo-form-group full">
                   <label for="prefBed">Bed Setup</label>
-                  <select id="prefBed">
+                  ${pillRow('prefBed', prefill?.bedPreference || '', [['', 'No Preference'], ['King Bed', 'King Bed'], ['Queen Bed', 'Queen Bed'], ['Twin Beds', 'Twin Beds']])}
+                  <select id="prefBed" class="pref-select-sync">
                     ${['', 'King Bed', 'Queen Bed', 'Twin Beds'].map(v => `<option value="${esc(v)}" ${(prefill?.bedPreference || '') === v ? 'selected' : ''}>${v || 'No Preference'}</option>`).join('')}
                   </select>
                 </div>
-                <div class="ilo-form-group">
+                <div class="ilo-form-group full">
                   <label for="prefFloor">Floor &amp; Quietness</label>
-                  <select id="prefFloor">
+                  ${pillRow('prefFloor', prefill?.floorPreference || '', [['', 'No Preference'], ['Ground Floor (Easy Access)', 'Ground Floor'], ['Upper Floor (Quiet / Skyline)', 'Upper Floor'], ['Away from Corridor', 'Quiet Wing']])}
+                  <select id="prefFloor" class="pref-select-sync">
                     ${['', 'Ground Floor (Easy Access)', 'Upper Floor (Quiet / Skyline)', 'Away from Corridor'].map(v => `<option value="${esc(v)}" ${(prefill?.floorPreference || '') === v ? 'selected' : ''}>${v || 'No Preference'}</option>`).join('')}
                   </select>
                 </div>
-                <div class="ilo-form-group">
+                <div class="ilo-form-group full">
                   <label for="prefPillow">Pillow Preference</label>
-                  <select id="prefPillow">
+                  ${pillRow('prefPillow', prefill?.pillowPreference || '', [['', 'Standard'], ['Extra Firm', 'Extra Firm'], ['Extra Soft', 'Extra Soft'], ['Extra Pillows (4+)', 'Extra Pillows (4+)'], ['Hypoallergenic', 'Hypoallergenic']])}
+                  <select id="prefPillow" class="pref-select-sync">
                     ${['', 'Extra Firm', 'Extra Soft', 'Extra Pillows (4+)', 'Hypoallergenic'].map(v => `<option value="${esc(v)}" ${(prefill?.pillowPreference || '') === v ? 'selected' : ''}>${v || 'Standard Pillows'}</option>`).join('')}
                   </select>
                 </div>
-                <div class="ilo-form-group">
+                <div class="ilo-form-group full">
                   <label for="prefClimate">Room Climate Setup</label>
-                  <select id="prefClimate">
+                  ${pillRow('prefClimate', prefill?.climatePreference || '', [['', 'Standard'], ['Pre-Cool AC Before Arrival', 'Pre-Cool AC'], ['Warm / Mild Setting', 'Mild Setting'], ['Natural Window Airflow', 'Natural Airflow']])}
+                  <select id="prefClimate" class="pref-select-sync">
                     ${['', 'Pre-Cool AC Before Arrival', 'Warm / Mild Setting', 'Natural Window Airflow'].map(v => `<option value="${esc(v)}" ${(prefill?.climatePreference || '') === v ? 'selected' : ''}>${v || 'Standard Climate'}</option>`).join('')}
                   </select>
                 </div>
-                <div class="ilo-form-group">
+                <div class="ilo-form-group full">
                   <label for="prefHousekeeping">Housekeeping Cadence</label>
-                  <select id="prefHousekeeping">
+                  ${pillRow('prefHousekeeping', prefill?.housekeepingPref || '', [['', 'Standard Daily'], ['Daily Refresh (Morning)', 'Morning Refresh'], ['Daily Refresh (Afternoon)', 'Afternoon Refresh'], ['Privacy / DND Unless Requested', 'Privacy / DND']])}
+                  <select id="prefHousekeeping" class="pref-select-sync">
                     ${['', 'Daily Refresh (Morning)', 'Daily Refresh (Afternoon)', 'Privacy / DND Unless Requested'].map(v => `<option value="${esc(v)}" ${(prefill?.housekeepingPref || '') === v ? 'selected' : ''}>${v || 'Standard Daily Housekeeping'}</option>`).join('')}
                   </select>
                 </div>
@@ -2184,9 +2761,12 @@
           <div id="companionsList" class="companions-grid">
             ${companions.length ? companions.map(c => `
               <div class="companion-chip-card">
-                <div>
-                  <strong>${esc(c.name)}</strong>
-                  <div style="font-size:0.76rem;color:var(--white-muted);">${esc(c.relationship || 'Companion')}${c.phone ? ` · ${esc(c.phone)}` : ''}${c.idHint ? ` · ${esc(c.idHint)}` : ''}</div>
+                <div style="display:flex;align-items:center;gap:10px;min-width:0;">
+                  <span class="nav-guest-avatar" style="width:30px;height:30px;font-size:0.78rem;flex-shrink:0;">${esc(String(c.name || 'G').trim().charAt(0).toUpperCase())}</span>
+                  <div style="min-width:0;">
+                    <strong>${esc(c.name)}</strong>
+                    <div style="font-size:0.76rem;color:var(--white-muted);">${esc(c.relationship || 'Companion')}${c.phone ? ` · ${esc(c.phone)}` : ''}${c.idHint ? ` · ${esc(c.idHint)}` : ''}</div>
+                  </div>
                 </div>
                 <button type="button" class="ilo-copy-btn" data-remove-companion="${esc(c.id)}">Remove</button>
               </div>
@@ -2243,24 +2823,29 @@
         const isSel = activeSlug === slug;
         return `
           <div class="saved-lodge-card ${isSel ? 'active' : ''}">
-            <div class="saved-lodge-head">
-              <div>
-                <div class="ilo-meta-k">${esc(live?.city || meta.shortName)}</div>
+            <div class="saved-lodge-media">
+              <img src="${esc(getBranchMedia(slug, meta.heroImage))}" width="320" height="140" decoding="async" loading="eager" alt="${esc(live?.name || meta.name)}" />
+              <div class="saved-lodge-fav-float">
+                <button type="button" class="fav-star-btn ${isFav ? 'starred' : ''}" data-fav-branch="${slug}" title="${isFav ? 'Remove from Saved Lodges' : 'Save Lodge'}">
+                  ${isFav ? '★ Saved' : '☆ Save'}
+                </button>
+              </div>
+              <div class="saved-lodge-city-float">${esc(live?.city || meta.shortName)}</div>
+            </div>
+            <div class="saved-lodge-body">
+              <div class="saved-lodge-head">
                 <h4>${esc(live?.name || meta.name)}</h4>
               </div>
-              <button type="button" class="fav-star-btn ${isFav ? 'starred' : ''}" data-fav-branch="${slug}" title="${isFav ? 'Remove from Saved Lodges' : 'Save Lodge'}">
-                ${isFav ? '★ Saved' : '☆ Save'}
-              </button>
-            </div>
-            <div class="saved-lodge-meta">
-              <span>${esc(meta.checkinNote)}</span>
-              ${live ? `<span>From <strong>${formatTzs(live.minPriceTzs)}</strong>/night</span>` : ''}
-            </div>
-            <div class="saved-lodge-actions">
-              <button type="button" class="btn ${isSel ? 'btn-primary' : 'btn-outline'}" style="padding:8px 14px;font-size:0.76rem;flex:1;justify-content:center;" data-pick-qb-branch="${slug}">
-                ${isSel ? 'Selected Below ✓' : 'Check Availability'}
-              </button>
-              <a href="/${slug}" class="btn btn-outline" style="padding:8px 12px;font-size:0.76rem;">Tour &amp; Video</a>
+              <div class="saved-lodge-meta">
+                <span>${esc(meta.checkinNote)}</span>
+                ${live ? `<span style="color:var(--gold-light);font-weight:700;">From ${formatTzs(live.minPriceTzs)}/night</span>` : ''}
+              </div>
+              <div class="saved-lodge-actions">
+                <button type="button" class="btn ${isSel ? 'btn-primary' : 'btn-outline'}" style="flex:1;" data-pick-qb-branch="${slug}">
+                  ${isSel ? 'Selected ✓' : 'Check Rooms'}
+                </button>
+                <a href="/${slug}" class="btn btn-outline">Tour</a>
+              </div>
             </div>
           </div>
         `;
@@ -2284,9 +2869,9 @@
           const isPrefTier = Boolean(preferredTierSlug && tier.slug === preferredTierSlug);
           const groups = groupRoomsByFloor(tier.rooms || []);
           return `
-            <div class="avail-tier-card ${isPrefTier ? 'pref-tier' : ''}">
+            <div class="avail-tier-card ${isPrefTier ? 'pref-tier' : ''}" data-qb-card="${esc(tier.slug)}">
               <div class="avail-tier-photo">
-                <img src="${esc(withMediaVer(tier.photos?.[0] || avail.hotel.heroImage))}" alt="${esc(tier.name)}" loading="lazy" />
+                <img src="${esc(toThumbHd(tier.photos?.[0] || avail.hotel.heroImage))}" width="400" height="250" decoding="sync" loading="eager" alt="${esc(tier.name)}" />
                 <span class="avail-tier-badge">${isPrefTier ? '★ YOUR PREFERRED · ' : ''}${esc(tier.categoryLabel)}</span>
                 <span class="avail-tier-count ${!open ? 'soldout' : ''}">
                   ${open ? 'Available' : 'Sold Out'}
@@ -2295,8 +2880,8 @@
               <div class="avail-tier-body">
                 <h4>${esc(tier.name)}</h4>
                 <div class="avail-tier-price">
-                  <span class="nightly">${formatTzs(nightly)} <small style="font-size:0.7rem;color:var(--white-muted);">/ night</small></span>
-                  <span class="total">${formatTzs(nightly * avail.nights)} (${avail.nights}n)</span>
+                  <span class="nightly" data-qb-nightly="${esc(tier.slug)}">${formatTzs(nightly)} <small style="font-size:0.7rem;color:var(--white-muted);">/ night</small></span>
+                  <span class="total" data-qb-total="${esc(tier.slug)}">${formatTzs(nightly * avail.nights)} (${avail.nights}n)</span>
                 </div>
                 <p class="avail-tier-desc">${esc(tier.description)}</p>
                 ${groups.map(([fl, rms]) => `
@@ -2373,8 +2958,13 @@
       `;
     }
 
-    function enforcePortalRolloverDates() {
-      const minIso = todayIso();
+    function enforcePortalRolloverDates(slugOverride = null) {
+      const slug = slugOverride || state.quickBookBranch || passApi.getGuestPrefill()?.preferredBranch || 'dodoma';
+      const baseIso = todayIso();
+      const availMin = (state.quickBookData?.hotel?.slug === slug && state.quickBookData?.minCheckInDate)
+        ? state.quickBookData.minCheckInDate
+        : '';
+      const minIso = availMin && availMin > baseIso ? availMin : baseIso;
       let changed = false;
       if (!state.quickBookCi || state.quickBookCi < minIso) {
         const prevCi = state.quickBookCi;
@@ -2396,18 +2986,19 @@
     async function loadQuickBookAvailability(slugOverride = null) {
       const slug = slugOverride || state.quickBookBranch || passApi.getGuestPrefill()?.preferredBranch || 'dodoma';
       state.quickBookBranch = slug;
-      enforcePortalRolloverDates();
+      enforcePortalRolloverDates(slug);
       const ci = state.quickBookCi || todayIso();
       const co = state.quickBookCo > ci ? state.quickBookCo : addDaysIso(ci, 1);
       state.quickBookCo = co;
       try {
-        const res = await fetch(`/api/hotels/${encodeURIComponent(slug)}/availability?checkIn=${encodeURIComponent(ci)}&checkOut=${encodeURIComponent(co)}`);
-        const data = await res.json();
-        if (res.ok && data?.ok) {
+        const data = bookingApi.fetchAvailabilityCached
+          ? await bookingApi.fetchAvailabilityCached(slug, ci, co)
+          : await (await fetch(`/api/hotels/${encodeURIComponent(slug)}/availability?checkIn=${encodeURIComponent(ci)}&checkOut=${encodeURIComponent(co)}`)).json();
+        if (data?.ok) {
           if (data.businessDayInfo) {
             bookingApi.syncServerClockFromApi?.(data.businessDayInfo);
           }
-          if (data.checkInDate && data.checkInDate > state.quickBookCi) {
+          if (data.checkInDate && (data.checkInDate > state.quickBookCi || (data.minCheckInDate && state.quickBookCi < data.minCheckInDate))) {
             state.quickBookCi = data.checkInDate;
             state.quickBookCo = data.checkOutDate || addDaysIso(data.checkInDate, 1);
           }
@@ -2494,19 +3085,55 @@
       else if (state.activeTab === 'preferences') mainHtml = renderPreferencesTab(ctx);
       else mainHtml = renderBookTab(ctx);
 
+      const wsEl = typeof document.getElementById === 'function' ? document.getElementById('dashWorkspace') : null;
+      const guestKey = String(emailVal || guest.uid || '');
+      const canPatchWorkspace = Boolean(
+        !state.headerAlert &&
+        wsEl &&
+        typeof dashboardRoot.contains === 'function' &&
+        dashboardRoot.contains(wsEl) &&
+        dashboardRoot.dataset?.guestKey === guestKey
+      );
+
+      if (canPatchWorkspace) {
+        dashboardRoot.querySelectorAll('.dash-nav-btn[data-dash-tab]').forEach(btn => {
+          btn.classList.toggle('active', btn.dataset.dashTab === state.activeTab);
+        });
+        wsEl.classList.add('is-entering');
+        wsEl.innerHTML = mainHtml;
+        if (typeof requestAnimationFrame === 'function') {
+          requestAnimationFrame(() => wsEl.classList.remove('is-entering'));
+        } else {
+          wsEl.classList.remove('is-entering');
+        }
+        wireWorkspaceEvents(ctx);
+        schedulePortalLifecycleTimer?.(bookings);
+        return;
+      }
+
+      if (dashboardRoot.dataset) dashboardRoot.dataset.guestKey = guestKey;
+      const stayBadgeCount = upcoming.length + (activeStay ? 1 : 0);
+
       dashboardRoot.innerHTML = `
         <div class="dash-identity-header">
           <div class="dash-user-meta">
             <div class="dash-avatar">${esc(initial)}</div>
             <div>
-              <h1 class="dash-user-title">${esc(displayName)}</h1>
-              <div style="font-size:0.84rem;color:var(--white-muted);">${esc([emailVal, phoneVal].filter(Boolean).join(' · ') || 'Personal Guest Profile')}</div>
+              <div class="dash-identity-kicker">ILONGOSTAN GUEST SANCTUARY</div>
+              <h1 class="dash-user-title">Welcome Home, ${esc(firstName)}</h1>
+              <div class="dash-contact-chips">
+                ${emailVal ? `<span class="dash-contact-chip">${svgIco('mail')}<span>${esc(emailVal)}</span></span>` : ''}
+                ${phoneVal ? `<span class="dash-contact-chip">${svgIco('phone')}<span>${esc(phoneVal)}</span></span>` : ''}
+                <span class="dash-contact-chip">${svgIco('shield')}<span>${esc(displayName)}</span></span>
+              </div>
             </div>
           </div>
 
           <div class="dash-header-right">
+            <span class="dash-eat-clock-pill" id="dashLiveEatClock"><span class="dash-eat-dot"></span><span>LIVE &middot; ${esc(getLiveEatClock())} EAT</span></span>
             <div class="dash-header-actions">
-              <button type="button" id="dashLogoutBtn" class="btn btn-outline" style="padding:8px 14px;font-size:0.76rem;">Sign Out</button>
+              <button type="button" class="btn btn-primary" data-dash-tab="book">${svgIco('plus')}<span>Book Stay</span></button>
+              <button type="button" id="dashLogoutBtn" class="btn btn-outline dash-signout-btn">${svgIco('logout')}<span>Sign Out</span></button>
             </div>
           </div>
         </div>
@@ -2522,30 +3149,39 @@
           <aside class="dash-sidebar" aria-label="Guest Account Navigation">
             <nav class="dash-nav-list">
               <button type="button" class="dash-nav-btn ${state.activeTab === 'overview' ? 'active' : ''}" data-dash-tab="overview">
-                <span>🏠 Overview</span>
+                <span class="dash-nav-label">${svgIco('overview', 'dash-nav-icon')}<span>Overview</span></span>
                 ${nextStay && daysBetween(todayIso(), nextStay.checkInDate) <= 2 ? `<span class="dash-nav-badge urgent">Soon</span>` : ''}
               </button>
               <button type="button" class="dash-nav-btn ${state.activeTab === 'stays' ? 'active' : ''}" data-dash-tab="stays">
-                <span>📅 My Stays &amp; Check-In</span>
-                ${upcoming.length + (activeStay ? 1 : 0) > 0 ? `<span class="dash-nav-badge">${upcoming.length + (activeStay ? 1 : 0)}</span>` : ''}
+                <span class="dash-nav-label">${svgIco('stays', 'dash-nav-icon')}<span>My Stays &amp; Check-In</span></span>
+                ${stayBadgeCount > 0 ? `<span class="dash-nav-badge">${stayBadgeCount}</span>` : ''}
               </button>
               <button type="button" class="dash-nav-btn ${state.activeTab === 'passes' ? 'active' : ''}" data-dash-tab="passes">
-                <span>🎫 QR Passes &amp; Folios</span>
+                <span class="dash-nav-label">${svgIco('passes', 'dash-nav-icon')}<span>QR Passes &amp; Folios</span></span>
                 ${activePassCount > 0 ? `<span class="dash-nav-badge">${activePassCount}</span>` : ''}
               </button>
               <button type="button" class="dash-nav-btn ${state.activeTab === 'preferences' ? 'active' : ''}" data-dash-tab="preferences">
-                <span>⚙️ Profile &amp; Preferences</span>
+                <span class="dash-nav-label">${svgIco('preferences', 'dash-nav-icon')}<span>Profile &amp; Preferences</span></span>
               </button>
               <button type="button" class="dash-nav-btn ${state.activeTab === 'book' ? 'active' : ''}" data-dash-tab="book">
-                <span>⚡ Quick Book &amp; Lodges</span>
+                <span class="dash-nav-label">${svgIco('book', 'dash-nav-icon')}<span>Quick Book &amp; Lodges</span></span>
               </button>
             </nav>
 
             <div class="dash-sidebar-concierge">
-              <div class="ilo-meta-k" style="margin-bottom:8px;">24/7 RECEPTION DESKS</div>
-              <a href="tel:0744306626">📍 Dodoma: 0744 306 626</a>
-              <a href="tel:0767306626">📍 Mbeya: 0767 306 626</a>
-              <a href="tel:0759306656">📍 Dar Airport: 0759 306 656</a>
+              <div class="ilo-meta-k" style="margin-bottom:4px;">24/7 RECEPTION DESKS</div>
+              <a href="tel:0744306626" class="dash-desk-link">
+                <span class="dash-desk-branch"><span class="dash-desk-dot"></span><span>Dodoma</span></span>
+                <span class="dash-desk-phone">0744 306 626</span>
+              </a>
+              <a href="tel:0767306626" class="dash-desk-link">
+                <span class="dash-desk-branch"><span class="dash-desk-dot"></span><span>Mbeya</span></span>
+                <span class="dash-desk-phone">0767 306 626</span>
+              </a>
+              <a href="tel:0759306656" class="dash-desk-link">
+                <span class="dash-desk-branch"><span class="dash-desk-dot"></span><span>Dar Airport</span></span>
+                <span class="dash-desk-phone">0759 306 656</span>
+              </a>
             </div>
           </aside>
 
@@ -2555,17 +3191,15 @@
         </div>
       `;
 
-      wireDashboardEvents(ctx);
+      wireShellEvents();
+      wireWorkspaceEvents(ctx);
       schedulePortalLifecycleTimer?.(bookings);
     }
 
-    function wireDashboardEvents(ctx) {
-      const workspace = document.getElementById('dashWorkspace');
-      if (!workspace) return;
-
-      dashboardRoot.querySelectorAll('[data-dash-tab], [data-jump-tab]').forEach(btn => {
+    function wireShellEvents() {
+      dashboardRoot.querySelectorAll('[data-dash-tab]').forEach(btn => {
         btn.addEventListener('click', () => {
-          const nextTab = btn.dataset.dashTab || btn.dataset.jumpTab;
+          const nextTab = btn.dataset.dashTab;
           if (!VALID_TABS.has(nextTab)) return;
           state.activeTab = nextTab;
           setUrlTabHash(nextTab);
@@ -2591,6 +3225,51 @@
       document.getElementById('dashDismissAlertBtn')?.addEventListener('click', () => {
         state.headerAlert = null;
         renderDashboard();
+      });
+    }
+
+    function wireWorkspaceEvents(ctx) {
+      const workspace = document.getElementById('dashWorkspace');
+      if (!workspace) return;
+
+      workspace.querySelectorAll('[data-jump-tab]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const nextTab = btn.dataset.jumpTab;
+          if (!VALID_TABS.has(nextTab)) return;
+          state.activeTab = nextTab;
+          setUrlTabHash(nextTab);
+          if (nextTab === 'book' && !state.quickBookData) loadQuickBookAvailability();
+          renderDashboard();
+        });
+      });
+
+      workspace.querySelectorAll('[data-ov-branch-pill]').forEach(pill => {
+        pill.addEventListener('click', () => {
+          const branchSlug = pill.dataset.ovBranchPill;
+          const ovSel = document.getElementById('ovBranch');
+          if (ovSel && branchSlug) ovSel.value = branchSlug;
+          workspace.querySelectorAll('[data-ov-branch-pill]').forEach(p => p.classList.toggle('active', p === pill));
+        });
+      });
+      document.getElementById('ovBranch')?.addEventListener('change', e => {
+        const val = e.target.value;
+        workspace.querySelectorAll('[data-ov-branch-pill]').forEach(p => p.classList.toggle('active', p.dataset.ovBranchPill === val));
+      });
+
+      workspace.querySelectorAll('[data-pref-select]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const selectId = btn.dataset.prefSelect;
+          const val = btn.dataset.prefVal ?? '';
+          const sel = document.getElementById(selectId);
+          if (sel) sel.value = val;
+          workspace.querySelectorAll(`[data-pref-select="${selectId}"]`).forEach(b => b.classList.toggle('active', b === btn));
+        });
+      });
+      ['prefBed', 'prefFloor', 'prefPillow', 'prefClimate', 'prefHousekeeping'].forEach(selId => {
+        document.getElementById(selId)?.addEventListener('change', e => {
+          const v = e.target.value ?? '';
+          workspace.querySelectorAll(`[data-pref-select="${selId}"]`).forEach(b => b.classList.toggle('active', (b.dataset.prefVal ?? '') === v));
+        });
       });
 
       workspace.querySelectorAll('[data-jump-history]').forEach(btn => {
@@ -2663,6 +3342,22 @@
       if (histSearchEl) {
         histSearchEl.addEventListener('input', e => {
           state.historySearch = e.target.value || '';
+          const histWrap = document.getElementById('dashHistoryResultsWrap');
+          if (histWrap && typeof dashboardRoot.contains === 'function' && dashboardRoot.contains(histWrap)) {
+            histWrap.innerHTML = renderStaysResultsMarkup(ctx);
+            wireCardActions(histWrap, ctx.bookings, () => refreshSession());
+            histWrap.querySelectorAll('[data-jump-tab]').forEach(btn => {
+              btn.addEventListener('click', () => {
+                const nextTab = btn.dataset.jumpTab;
+                if (!VALID_TABS.has(nextTab)) return;
+                state.activeTab = nextTab;
+                setUrlTabHash(nextTab);
+                if (nextTab === 'book' && !state.quickBookData) loadQuickBookAvailability();
+                renderDashboard();
+              });
+            });
+            return;
+          }
           const caret = e.target.selectionStart;
           renderDashboard();
           const nextEl = document.getElementById('dashHistorySearchInput');
@@ -3060,7 +3755,29 @@
 
       workspace.querySelectorAll('[data-qb-room]').forEach(chip => {
         chip.addEventListener('click', () => {
-          state.quickBookSelectedRoom[chip.dataset.qbTier] = chip.dataset.qbRoom;
+          const tierSlug = chip.dataset.qbTier;
+          const roomId = chip.dataset.qbRoom;
+          state.quickBookSelectedRoom[tierSlug] = roomId;
+          const avail = state.quickBookData;
+          const card = chip.closest?.('[data-qb-card]');
+          const tier = avail?.tiers?.find(t => t.slug === tierSlug);
+          const room = tier?.availableRooms?.find(r => r.id === roomId) || tier?.availableRooms?.[0] || null;
+          if (card && avail && tier && room) {
+            card.querySelectorAll('.room-chip').forEach(c => c.classList.toggle('selected', c.dataset.qbRoom === roomId));
+            const nightlyEl = card.querySelector('[data-qb-nightly]');
+            const totalEl = card.querySelector('[data-qb-total]');
+            const bookBtn = card.querySelector('[data-qb-book]');
+            if (nightlyEl) {
+              nightlyEl.innerHTML = `${formatTzs(room.priceTzs)} <small style="font-size:0.7rem;color:var(--white-muted);">/ night</small>`;
+            }
+            if (totalEl) {
+              totalEl.textContent = `${formatTzs(room.priceTzs * avail.nights)} (${avail.nights}n)`;
+            }
+            if (bookBtn) {
+              bookBtn.textContent = `Book Room ${room.name} →`;
+            }
+            return;
+          }
           renderDashboard();
         });
       });
@@ -3123,15 +3840,39 @@
           if (heroSection) heroSection.style.display = 'none';
           if (guestLayout) guestLayout.style.display = 'none';
           if (dashboardRoot) dashboardRoot.style.display = 'block';
+          document.documentElement?.classList?.add('portal-is-authed');
           if (state.activeTab === 'book' && !state.quickBookData) loadQuickBookAvailability();
           renderDashboard();
-          if (deepLinkedBooking) {
+          if (state.activeTab !== 'book' && !state.quickBookData) {
+            Promise.resolve().then(() => {
+              const prefSlug = state.quickBookBranch || passApi.getGuestPrefill()?.preferredBranch || 'dodoma';
+              const ci = state.quickBookCi || todayIso();
+              const co = state.quickBookCo > ci ? state.quickBookCo : addDaysIso(ci, 1);
+              bookingApi.fetchAvailabilityCached?.(prefSlug, ci, co)
+                ?.then(av => {
+                  if (Array.isArray(av?.tiers) && typeof Image === 'function') {
+                    av.tiers.forEach(t => {
+                      const src = toThumbHd(t.photos?.[0] || av.hotel?.heroImage || '');
+                      if (src) {
+                        const im = new Image();
+                        im.decoding = 'sync';
+                        im.src = src;
+                      }
+                    });
+                  }
+                })
+                ?.catch(() => {});
+            });
+          }
+          if (deepLinkedBooking && deepLinkedBooking.bookingRef) {
             try {
               bookingApi.openSavedPassModal(deepLinkedBooking, {
                 hideHubCta: true,
                 isServerLive: serverBookings.some(sb => String(sb.bookingRef || '').toUpperCase() === targetRef),
               });
-            } catch {}
+            } catch {
+              bookingApi.closeBookingModal?.();
+            }
           }
           if (enteringDash && typeof window.scrollTo === 'function') {
             window.scrollTo({ top: 0, behavior: 'auto' });
@@ -3151,14 +3892,43 @@
         }
       } catch {}
 
+      document.documentElement?.classList?.remove('portal-is-authed');
       if (heroSection) heroSection.style.display = '';
       if (guestLayout) guestLayout.style.display = '';
       if (dashboardRoot) {
         dashboardRoot.style.display = 'none';
         dashboardRoot.innerHTML = '';
+        if (dashboardRoot.dataset) delete dashboardRoot.dataset.guestKey;
       }
       renderSignedOutDevicePasses();
       renderAuthForms();
+      if (!state.didAutoRefreshDevicePasses) {
+        state.didAutoRefreshDevicePasses = true;
+        const activePasses = passApi.getDevicePasses().filter(p => {
+          const st = String(p?.status || '').toLowerCase();
+          return st !== 'cancelled' && st !== 'checked_out' && (p?.guestPhone || p?.guestEmail);
+        });
+        if (activePasses.length) {
+          Promise.all(activePasses.slice(0, 8).map(async p => {
+            const contact = p.guestPhone || p.guestEmail || '';
+            try {
+              const res = await fetch(`/api/bookings/lookup?ref=${encodeURIComponent(p.bookingRef)}&contact=${encodeURIComponent(contact)}&fresh=1`);
+              const data = await res.json();
+              if (res.ok && data?.booking) {
+                const prevStatus = `${p.status || ''}|${p.cancelSource || ''}|${p.lifecycle?.phase || ''}`;
+                const nextStatus = `${data.booking.status || ''}|${data.booking.cancelSource || ''}|${data.booking.lifecycle?.phase || ''}`;
+                passApi.saveDevicePass(data.booking);
+                return prevStatus !== nextStatus;
+              }
+            } catch {}
+            return false;
+          })).then(results => {
+            if (results.some(Boolean) && !state.session?.authenticated) {
+              renderSignedOutDevicePasses();
+            }
+          }).catch(() => {});
+        }
+      }
       if (!state.handledInitialRef && targetRef) {
         state.handledInitialRef = true;
         const deviceMatch = passApi.getDevicePasses().find(b => String(b.bookingRef || '').toUpperCase() === targetRef);
@@ -3175,7 +3945,7 @@
       if (!lookupResult) return;
       lookupResult.innerHTML = '<p style="color:var(--white-muted);margin-top:12px;">Searching your reservations...</p>';
       try {
-        const res = await fetch(`/api/bookings/lookup?ref=${encodeURIComponent(ref)}&contact=${encodeURIComponent(contact)}`);
+        const res = await fetch(`/api/bookings/lookup?ref=${encodeURIComponent(ref)}&contact=${encodeURIComponent(contact)}&fresh=1`);
         const data = await res.json();
         if (!res.ok || !data?.booking) {
           lookupResult.innerHTML = `<div class="ilo-alert error">${esc(data?.error || 'Booking not found')}</div>`;

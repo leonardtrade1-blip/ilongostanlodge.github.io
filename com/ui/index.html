@@ -1,0 +1,173 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <title>COM · ILONGOSTAN Control &amp; Technical Hub (Leonard)</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%2307070d' stroke='%23d4a853' stroke-width='3'/%3E%3Ctext x='32' y='40' text-anchor='middle' font-family='Georgia,serif' font-size='21' font-weight='bold' fill='%23f0d38c'%3ECOM%3C/text%3E%3C/svg%3E">
+  <link rel="stylesheet" href="com.css">
+</head>
+<body>
+  <div id="comAppRoot" class="com-root">
+    <!-- Auth Sanctuary -->
+    <section id="comAuthScreen" class="com-auth-screen">
+      <div class="com-auth-dragbar" id="comAuthDragbar">
+        <div class="com-auth-drag-brand">ILONGOSTAN COM · v2.0</div>
+        <div class="com-win-controls hidden" id="comAuthWinControls">
+          <button type="button" class="com-win-btn" data-win-action="toggleFullscreen" title="Toggle Fullscreen (F11)" aria-label="Toggle Fullscreen">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>
+          </button>
+          <button type="button" class="com-win-btn" data-win-action="minimize" title="Minimize" aria-label="Minimize">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="5" y1="12" x2="19" y2="12"/></svg>
+          </button>
+          <button type="button" class="com-win-btn danger" data-win-action="close" title="Close COM" aria-label="Close COM">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+          </button>
+        </div>
+      </div>
+
+      <div class="com-auth-card">
+        <div class="com-brand-badge">
+          <span class="com-crest-dot">COM</span>
+          <div>
+            <div class="com-kicker">ILONGOSTAN LODGE · OWNER CONSOLE</div>
+            <h1>Welcome back, Leonard</h1>
+          </div>
+        </div>
+        <p class="com-auth-sub">All modes, branches, telemetry, bookings, and system controls in one unified workspace.</p>
+
+        <div class="com-owner-chip">
+          <div class="com-owner-avatar" aria-hidden="true">L</div>
+          <div class="com-owner-meta">
+            <div class="com-owner-name">Leonard</div>
+            <div class="com-owner-role">@leonard &middot; Owner &middot; All Modes &amp; Sections</div>
+          </div>
+          <span class="com-live-pill ok">9/9 SCOPES</span>
+        </div>
+
+        <form id="comLoginForm" class="com-form">
+          <div class="com-field">
+            <label for="comPassword">Leonard's COM Password</label>
+            <div class="com-pass-wrap">
+              <input id="comPassword" type="password" placeholder="Enter your COM password" autocomplete="current-password" required autofocus />
+              <button type="button" class="com-pass-toggle" id="comTogglePass" title="Show or hide password" aria-label="Show or hide password">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
+              </button>
+            </div>
+          </div>
+
+          <div id="comAuthError" class="com-alert error hidden" role="alert"></div>
+
+          <button type="submit" id="comLoginBtn" class="com-btn com-btn-gold com-btn-full">
+            Enter COM as Leonard
+          </button>
+
+          <details class="com-endpoint-drawer" id="comEndpointDrawer">
+            <summary>
+              <span>Target Endpoint: <strong id="comEndpointSummary">https://ilongostan.com</strong></span>
+              <span class="com-drawer-caret">&#9662;</span>
+            </summary>
+            <div class="com-endpoint-body">
+              <div class="com-field" style="margin-bottom:0;">
+                <label for="comServerUrl">Website Worker Endpoint</label>
+                <div class="com-endpoint-row">
+                  <input id="comServerUrl" type="url" value="https://ilongostan.com" placeholder="https://ilongostan.com" required />
+                  <button type="button" class="com-chip-btn" id="comPresetProd">Production</button>
+                  <button type="button" class="com-chip-btn" id="comPresetLocal">Local Dev</button>
+                </div>
+              </div>
+            </div>
+          </details>
+        </form>
+      </div>
+    </section>
+
+    <!-- Main Full-Screen Console Shell -->
+    <section id="comMainShell" class="com-shell hidden">
+      <header class="com-topbar" id="comTopbar">
+        <div class="com-topbar-left">
+          <div class="com-mini-crest">COM</div>
+          <div style="min-width:0;">
+            <div class="com-topbar-title">ILONGOSTAN <span class="gold">COM</span></div>
+            <div class="com-topbar-meta" id="comTopTarget">Leonard (@leonard) &middot; Connected</div>
+          </div>
+        </div>
+        <div class="com-topbar-right">
+          <span class="com-live-pill ok" id="comConnPill">LIVE</span>
+          <span class="com-live-pill mode-pill-free" id="comModeTopPill">MODE: FREE FOR ALL</span>
+          <span class="com-live-pill" id="comFutureTopPill">FUTURE: OFF</span>
+          <span class="com-live-pill ok" id="comEatClock">EAT --:--</span>
+          <button type="button" class="com-icon-btn" id="comRefreshBtn" title="Refresh Live Data (Ctrl+R)" aria-label="Refresh Live Data">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+          </button>
+          <button type="button" class="com-chip-btn danger" id="comLogoutBtn">Sign Out</button>
+          <div class="com-win-controls hidden" id="comWinControls">
+            <button type="button" class="com-win-btn" id="comBtnFullscreen" data-win-action="toggleFullscreen" title="Toggle Fullscreen (F11)" aria-label="Toggle Fullscreen">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>
+            </button>
+            <button type="button" class="com-win-btn" id="comBtnMinimize" data-win-action="minimize" title="Minimize" aria-label="Minimize">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="5" y1="12" x2="19" y2="12"/></svg>
+            </button>
+            <button type="button" class="com-win-btn danger" id="comBtnClose" data-win-action="close" title="Close COM" aria-label="Close COM">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <div class="com-layout">
+        <aside class="com-sidebar" id="comSidebar">
+          <div class="com-operator-pill" id="comOperatorBadge"></div>
+          <nav class="com-nav" aria-label="COM Navigation">
+            <button type="button" class="com-nav-btn active" data-tab="overview" title="Overview (Alt+1)">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/><rect x="3" y="16" width="7" height="5" rx="1"/></svg>
+              <span>Overview</span>
+              <span class="com-nav-badge hidden" data-nav-badge="overview" aria-live="polite"></span>
+            </button>
+            <button type="button" class="com-nav-btn" data-tab="future" title="Modes &amp; Safety (Alt+2)">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><circle cx="12" cy="11" r="3"/></svg>
+              <span>Modes &amp; Safety</span>
+              <span class="com-nav-badge hidden" data-nav-badge="future" aria-live="polite"></span>
+            </button>
+            <button type="button" class="com-nav-btn" data-tab="telemetry" title="Performance (Alt+3)">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+              <span>Performance</span>
+              <span class="com-nav-badge hidden" data-nav-badge="telemetry" aria-live="polite"></span>
+            </button>
+            <button type="button" class="com-nav-btn" data-tab="ops" title="Tech Ops (Alt+4)">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.79 1 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+              <span>Tech Ops</span>
+              <span class="com-nav-badge hidden" data-nav-badge="ops" aria-live="polite"></span>
+            </button>
+            <button type="button" class="com-nav-btn" data-tab="bookings" title="Bookings (Alt+5)">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>
+              <span>Bookings</span>
+              <span class="com-nav-badge hidden" data-nav-badge="bookings" aria-live="polite"></span>
+            </button>
+            <button type="button" class="com-nav-btn" data-tab="archive" title="Archive Vault (Alt+6)">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="21 8 21 21 3 21 3 8"/><rect x="1" y="3" width="22" height="5" rx="1"/><line x1="10" y1="12" x2="14" y2="12"/></svg>
+              <span>Archive Vault</span>
+              <span class="com-nav-badge hidden" data-nav-badge="archive" aria-live="polite"></span>
+            </button>
+            <button type="button" class="com-nav-btn" data-tab="permissions" title="Account (Alt+7)">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+              <span>Account</span>
+              <span class="com-nav-badge hidden" data-nav-badge="permissions" aria-live="polite"></span>
+            </button>
+          </nav>
+          <div class="com-sidebar-foot">
+            <div>Owner Account &middot; All Modes Active</div>
+            <div style="color:var(--gold);margin-top:2px;">F11 Fullscreen &middot; Alt+1..7</div>
+          </div>
+        </aside>
+
+        <main class="com-workspace" id="comWorkspace"></main>
+      </div>
+    </section>
+
+    <div id="comModalRoot" class="com-modal-backdrop hidden" role="presentation" aria-hidden="true"></div>
+    <div id="comToast" class="com-toast hidden" role="status"></div>
+  </div>
+  <script src="com.js"></script>
+</body>
+</html>

@@ -177,7 +177,7 @@ export function inferRoomTypeId(hotelId, room, existingRoomTypeById = new Map(),
  * Queries indexed availability for a hotel over [checkInDate, checkOutDate).
  * Guardrail #1: Always uses composite indexes idx_avail_hotel_date / idx_avail_hotel_type_date.
  */
-export async function queryHotelAvailability(db, hotelSlugOrId, checkInDate, checkOutDate, nowMs = Date.now()) {
+export async function queryHotelAvailability(db, hotelSlugOrId, checkInDate, checkOutDate, nowMs = Date.now(), { minCheckInDate = null, excludeBookingRef = '' } = {}) {
   const hotel = await db.prepare(
     'SELECT * FROM hotels WHERE slug = ? OR id = ? LIMIT 1'
   ).bind(hotelSlugOrId, hotelSlugOrId).first();
@@ -189,6 +189,9 @@ export async function queryHotelAvailability(db, hotelSlugOrId, checkInDate, che
   }
   const nights = stayDates.length;
   const businessDayInfo = getHotelBusinessDayInfo(nowMs);
+  const heatmapStart = (minCheckInDate && /^\d{4}-\d{2}-\d{2}$/.test(minCheckInDate))
+    ? minCheckInDate
+    : businessDayInfo.businessDay;
 
   const [tierRows, roomRows, busyRows, heatmapRows, syncRow] = await Promise.all([
     db.prepare('SELECT * FROM room_types WHERE hotel_id = ? ORDER BY sort_order ASC').bind(hotel.id).all(),
@@ -198,11 +201,40 @@ export async function queryHotelAvailability(db, hotelSlugOrId, checkInDate, che
     ).bind(hotel.id, checkInDate, checkOutDate).all(),
     db.prepare(
       "SELECT DISTINCT date, room_id FROM availability_calendar WHERE hotel_id = ? AND date >= ? AND date < ? AND status != 'available' ORDER BY date ASC"
-    ).bind(hotel.id, businessDayInfo.businessDay, addDaysIso(businessDayInfo.businessDay, 30)).all(),
+    ).bind(hotel.id, heatmapStart, addDaysIso(heatmapStart, 30)).all(),
     db.prepare('SELECT pms_epoch, pms_seq, business_day, last_synced_at, last_status FROM sync_state WHERE hotel_id = ?').bind(hotel.id).first(),
   ]);
 
   const busyIds = new Set((busyRows.results || []).map(r => String(r.room_id)));
+  let currentRoomId = null;
+  const cleanExcludeRef = String(excludeBookingRef || '').trim().toUpperCase();
+  if (cleanExcludeRef) {
+    const ownBooking = await db.prepare(
+      "SELECT room_id, check_in_date, check_out_date FROM bookings WHERE hotel_id = ? AND booking_ref = ? AND status NOT IN ('cancelled', 'checked_out') LIMIT 1"
+    ).bind(hotel.id, cleanExcludeRef).first().catch(() => null);
+    if (ownBooking?.room_id) {
+      currentRoomId = String(ownBooking.room_id);
+      if (busyIds.has(currentRoomId)) {
+        const [extBusy, otherOverlap] = await Promise.all([
+          db.prepare(
+            `SELECT 1 AS hit FROM availability_calendar
+             WHERE hotel_id = ? AND room_id = ? AND date >= ? AND date < ? AND status != 'available'
+               AND NOT (source_kind IN ('website_booking', 'booking') AND date >= ? AND date < ?)
+             LIMIT 1`
+          ).bind(hotel.id, currentRoomId, checkInDate, checkOutDate, ownBooking.check_in_date, ownBooking.check_out_date).first().catch(() => null),
+          db.prepare(
+            `SELECT 1 AS hit FROM bookings
+             WHERE hotel_id = ? AND room_id = ? AND booking_ref != ? AND status NOT IN ('cancelled', 'checked_out')
+               AND check_in_date < ? AND check_out_date > ?
+             LIMIT 1`
+          ).bind(hotel.id, currentRoomId, cleanExcludeRef, checkOutDate, checkInDate).first().catch(() => null),
+        ]);
+        if (!extBusy && !otherOverlap) {
+          busyIds.delete(currentRoomId);
+        }
+      }
+    }
+  }
   const activeRooms = (roomRows.results || []);
   const bookableRoomIds = new Set(activeRooms.filter(r => !r.is_ooo).map(r => String(r.id)));
   const totalBookableRooms = bookableRoomIds.size;
@@ -287,6 +319,7 @@ export async function queryHotelAvailability(db, hotelSlugOrId, checkInDate, che
     heatmap,
     sync: syncRow || null,
     businessDayInfo,
+    ...(currentRoomId ? { currentRoomId } : {}),
   };
 }
 
@@ -330,9 +363,17 @@ export async function reconcileSnapshotToD1(db, snapshot, statusLabel = 'synced'
     };
   }
 
+  const hasUrgentStatusUpdate = Array.isArray(snapshot.websiteBookingStatuses)
+    && snapshot.websiteBookingStatuses.some(s => {
+      const st = String(s?.status || '').trim().toLowerCase();
+      return st === 'cancelled' || st === 'checked_out' || st === 'checked_in';
+    });
+
   // Cron heartbeat fast-path: skip expensive DELETE+INSERT batch when PMS (epoch, seq, business_day) is unchanged.
   if (
     !options.force &&
+    !options.isWebhook &&
+    !hasUrgentStatusUpdate &&
     inEpoch > 0 &&
     inSeq > 0 &&
     curEpoch === inEpoch &&
@@ -423,19 +464,35 @@ export async function reconcileSnapshotToD1(db, snapshot, statusLabel = 'synced'
 
   const transitions = [];
   const hasWebsiteBookingStatuses = Array.isArray(snapshot.websiteBookingStatuses);
+  const inHouseRoomIds = new Set(
+    (Array.isArray(snapshot.occupiedRanges) ? snapshot.occupiedRanges : [])
+      .filter(r => r && r.kind === 'in_house_folio' && r.roomId)
+      .map(r => String(r.roomId))
+  );
+
   if (hasWebsiteBookingStatuses) {
     const existingRes = await db.prepare(
-      'SELECT booking_ref, status, cancel_source FROM bookings WHERE hotel_id = ?'
+      'SELECT booking_ref, status, cancel_source, pms_sync_status, created_at, room_id FROM bookings WHERE hotel_id = ?'
     ).bind(hotelId).all().catch(() => ({ results: [] }));
     const existingByRef = new Map((existingRes?.results || []).map(r => [String(r.booking_ref).toUpperCase(), r]));
+    const incomingRefs = new Set();
 
     for (const statusEntry of snapshot.websiteBookingStatuses) {
       if (!statusEntry || typeof statusEntry !== 'object') continue;
       const bookingRef = String(statusEntry.ref || '').trim().toUpperCase();
       if (!bookingRef) continue;
+      incomingRefs.add(bookingRef);
       const pmsStatus = String(statusEntry.status || '').trim().toLowerCase();
       const nextRoomId = String(statusEntry.roomId || '').trim();
       const nextRoomName = String(statusEntry.roomName || '').trim();
+      const nextRoomTypeId = nextRoomId ? String(roomTypeByRoom.get(nextRoomId) || '') : '';
+      const depositAmountTzs = Math.max(0, Math.round(Number(statusEntry.depositAmount) || 0));
+      const pmsRevision = Math.max(0, Math.round(Number(statusEntry.revision) || 0));
+      const pmsPricePerNight = Math.max(0, Math.round(Number(statusEntry.pricePerNight) || 0));
+      const pmsTotalTzs = Math.max(0, Math.round(Number(statusEntry.totalQuotedPrice) || 0));
+      const pmsCheckIn = ISO_DATE_RE.test(String(statusEntry.checkInDate || '')) ? String(statusEntry.checkInDate) : '';
+      const pmsCheckOut = ISO_DATE_RE.test(String(statusEntry.checkOutDate || '')) ? String(statusEntry.checkOutDate) : '';
+      const pmsNights = pmsCheckIn && pmsCheckOut ? expandStayDates(pmsCheckIn, pmsCheckOut, 60).length : 0;
       const paymentState = PAYMENT_STATES.has(String(statusEntry.paymentState || '').toLowerCase())
         ? String(statusEntry.paymentState).toLowerCase()
         : '';
@@ -453,8 +510,9 @@ export async function reconcileSnapshotToD1(db, snapshot, statusLabel = 'synced'
       const prev = existingByRef.get(bookingRef);
 
       if (pmsStatus === 'cancelled') {
+        const effectiveCancelSource = cancelSource || (prev?.cancel_source === 'guest_online' ? 'guest_online' : 'hotel_cancel');
         if (prev && prev.status !== 'cancelled') {
-          transitions.push({ bookingRef, hotelId, kind: 'cancelled', cancelSource, cancelNote });
+          transitions.push({ bookingRef, hotelId, kind: 'cancelled', cancelSource: effectiveCancelSource, cancelNote });
         }
         statements.push(
           db.prepare(
@@ -469,8 +527,8 @@ export async function reconcileSnapshotToD1(db, snapshot, statusLabel = 'synced'
                     OR (? != '' AND COALESCE(cancel_source, '') != ?)
                     OR (? != '' AND COALESCE(cancel_note, '') != ?))`
           ).bind(
-            cancelledAtIso, cancelSource, cancelSource, cancelNote, cancelNote, nowIso, hotelId, bookingRef,
-            cancelSource, cancelSource, cancelNote, cancelNote
+            cancelledAtIso, effectiveCancelSource, effectiveCancelSource, cancelNote, cancelNote, nowIso, hotelId, bookingRef,
+            effectiveCancelSource, effectiveCancelSource, cancelNote, cancelNote
           )
         );
       } else if (pmsStatus === 'checked_out') {
@@ -491,13 +549,20 @@ export async function reconcileSnapshotToD1(db, snapshot, statusLabel = 'synced'
                  checked_in_at = COALESCE(checked_in_at, ?),
                  checked_out_at = COALESCE(checked_out_at, ?),
                  payment_state = CASE WHEN ? != '' THEN ? ELSE payment_state END,
+                 deposit_amount_tzs = CASE WHEN ? > 0 THEN ? ELSE deposit_amount_tzs END,
+                 revision = CASE WHEN ? > COALESCE(revision, 1) THEN ? ELSE COALESCE(revision, 1) END,
                  room_id = CASE WHEN ? != '' THEN ? ELSE room_id END,
+                 room_type_id = CASE WHEN ? != '' THEN ? ELSE room_type_id END,
                  room_name = CASE WHEN ? != '' THEN ? ELSE room_name END,
+                 price_per_night_tzs = CASE WHEN ? > 0 THEN ? ELSE price_per_night_tzs END,
+                 total_tzs = CASE WHEN ? > 0 THEN ? ELSE total_tzs END,
                  updated_at = ?
              WHERE hotel_id = ? AND booking_ref = ? AND status NOT IN ('cancelled', 'checked_out')`
           ).bind(
             eventIso(statusEntry.checkedInAt) || null, checkedOutAtIso, paymentState, paymentState,
-            nextRoomId, nextRoomId, nextRoomName, nextRoomName, nowIso, hotelId, bookingRef
+            depositAmountTzs, depositAmountTzs, pmsRevision, pmsRevision,
+            nextRoomId, nextRoomId, nextRoomTypeId, nextRoomTypeId, nextRoomName, nextRoomName,
+            pmsPricePerNight, pmsPricePerNight, pmsTotalTzs, pmsTotalTzs, nowIso, hotelId, bookingRef
           )
         );
       } else if (pmsStatus === 'checked_in') {
@@ -516,11 +581,21 @@ export async function reconcileSnapshotToD1(db, snapshot, statusLabel = 'synced'
              SET status = 'checked_in',
                  checked_in_at = COALESCE(checked_in_at, ?),
                  payment_state = CASE WHEN ? != '' THEN ? ELSE payment_state END,
+                 deposit_amount_tzs = CASE WHEN ? > 0 THEN ? ELSE deposit_amount_tzs END,
+                 revision = CASE WHEN ? > COALESCE(revision, 1) THEN ? ELSE COALESCE(revision, 1) END,
                  room_id = CASE WHEN ? != '' THEN ? ELSE room_id END,
+                 room_type_id = CASE WHEN ? != '' THEN ? ELSE room_type_id END,
                  room_name = CASE WHEN ? != '' THEN ? ELSE room_name END,
+                 price_per_night_tzs = CASE WHEN ? > 0 THEN ? ELSE price_per_night_tzs END,
+                 total_tzs = CASE WHEN ? > 0 THEN ? ELSE total_tzs END,
                  updated_at = ?
              WHERE hotel_id = ? AND booking_ref = ? AND status NOT IN ('cancelled', 'checked_out')`
-          ).bind(checkedInAtIso, paymentState, paymentState, nextRoomId, nextRoomId, nextRoomName, nextRoomName, nowIso, hotelId, bookingRef)
+          ).bind(
+            checkedInAtIso, paymentState, paymentState,
+            depositAmountTzs, depositAmountTzs, pmsRevision, pmsRevision,
+            nextRoomId, nextRoomId, nextRoomTypeId, nextRoomTypeId, nextRoomName, nextRoomName,
+            pmsPricePerNight, pmsPricePerNight, pmsTotalTzs, pmsTotalTzs, nowIso, hotelId, bookingRef
+          )
         );
       } else if (pmsStatus === 'deposit_paid' || pmsStatus === 'guaranteed_deposit') {
         const pay = paymentState || 'partial';
@@ -529,28 +604,103 @@ export async function reconcileSnapshotToD1(db, snapshot, statusLabel = 'synced'
             `UPDATE bookings
              SET status = 'deposit_paid',
                  payment_state = ?,
+                 deposit_amount_tzs = CASE WHEN ? > 0 THEN ? ELSE deposit_amount_tzs END,
+                 revision = CASE WHEN ? > COALESCE(revision, 1) THEN ? ELSE COALESCE(revision, 1) END,
                  room_id = CASE WHEN ? != '' THEN ? ELSE room_id END,
+                 room_type_id = CASE WHEN ? != '' THEN ? ELSE room_type_id END,
                  room_name = CASE WHEN ? != '' THEN ? ELSE room_name END,
+                 check_in_date = CASE WHEN ? != '' AND ? > 0 THEN ? ELSE check_in_date END,
+                 check_out_date = CASE WHEN ? != '' AND ? > 0 THEN ? ELSE check_out_date END,
+                 nights = CASE WHEN ? > 0 THEN ? ELSE nights END,
+                 price_per_night_tzs = CASE WHEN ? > 0 THEN ? ELSE price_per_night_tzs END,
+                 total_tzs = CASE WHEN ? > 0 THEN ? ELSE total_tzs END,
                  updated_at = ?
              WHERE hotel_id = ? AND booking_ref = ? AND status IN ('confirmed_unpaid', 'deposit_paid', 'guaranteed_deposit')`
-          ).bind(pay, nextRoomId, nextRoomId, nextRoomName, nextRoomName, nowIso, hotelId, bookingRef)
+          ).bind(
+            pay, depositAmountTzs, depositAmountTzs, pmsRevision, pmsRevision,
+            nextRoomId, nextRoomId, nextRoomTypeId, nextRoomTypeId, nextRoomName, nextRoomName,
+            pmsCheckIn, pmsNights, pmsCheckIn, pmsCheckOut, pmsNights, pmsCheckOut, pmsNights, pmsNights,
+            pmsPricePerNight, pmsPricePerNight, pmsTotalTzs, pmsTotalTzs, nowIso, hotelId, bookingRef
+          )
         );
       } else if (pmsStatus === 'confirmed_unpaid') {
         statements.push(
           db.prepare(
             `UPDATE bookings
              SET room_id = CASE WHEN ? != '' THEN ? ELSE room_id END,
+                 room_type_id = CASE WHEN ? != '' THEN ? ELSE room_type_id END,
                  room_name = CASE WHEN ? != '' THEN ? ELSE room_name END,
+                 check_in_date = CASE WHEN ? != '' AND ? > 0 THEN ? ELSE check_in_date END,
+                 check_out_date = CASE WHEN ? != '' AND ? > 0 THEN ? ELSE check_out_date END,
+                 nights = CASE WHEN ? > 0 THEN ? ELSE nights END,
+                 price_per_night_tzs = CASE WHEN ? > 0 THEN ? ELSE price_per_night_tzs END,
+                 total_tzs = CASE WHEN ? > 0 THEN ? ELSE total_tzs END,
                  payment_state = CASE WHEN ? != '' THEN ? ELSE payment_state END,
+                 deposit_amount_tzs = CASE WHEN ? > 0 THEN ? ELSE deposit_amount_tzs END,
+                 revision = CASE WHEN ? > COALESCE(revision, 1) THEN ? ELSE COALESCE(revision, 1) END,
                  updated_at = ?
              WHERE hotel_id = ? AND booking_ref = ? AND status IN ('confirmed_unpaid', 'deposit_paid', 'guaranteed_deposit')`
-          ).bind(nextRoomId, nextRoomId, nextRoomName, nextRoomName, paymentState, paymentState, nowIso, hotelId, bookingRef)
+          ).bind(
+            nextRoomId, nextRoomId, nextRoomTypeId, nextRoomTypeId, nextRoomName, nextRoomName,
+            pmsCheckIn, pmsNights, pmsCheckIn, pmsCheckOut, pmsNights, pmsCheckOut, pmsNights, pmsNights,
+            pmsPricePerNight, pmsPricePerNight, pmsTotalTzs, pmsTotalTzs,
+            paymentState, paymentState, depositAmountTzs, depositAmountTzs, pmsRevision, pmsRevision,
+            nowIso, hotelId, bookingRef
+          )
+        );
+      }
+    }
+
+    // Hard-deleted booking reconciliation ("no matter what"):
+    // If an active LOCKED reservation created >30s prior to snapshot.serverTimestamp disappeared from PMS websiteBookingStatuses
+    // (for example, permanently removed by front desk/management), automatically cancel & notify as 'hotel_delete'.
+    const rawSnapTs = snapshot?.serverTimestamp;
+    const snapMs = typeof rawSnapTs === 'number'
+      ? rawSnapTs
+      : (/^\d{10,16}$/.test(String(rawSnapTs || '').trim()) ? Number(rawSnapTs) : Date.parse(String(rawSnapTs || '')));
+    if (pmsRooms.length > 0 && Number.isFinite(snapMs)) {
+      const missingCancelNote = 'Cancelled by hotel front desk / management';
+      for (const [ref, prev] of existingByRef.entries()) {
+        if (incomingRefs.has(ref)) continue;
+        if (!['confirmed_unpaid', 'deposit_paid', 'guaranteed_deposit'].includes(String(prev.status || '').toLowerCase())) continue;
+        if (String(prev.pms_sync_status || '').toUpperCase() !== 'LOCKED') continue;
+        if (inHouseRoomIds.has(String(prev.room_id || ''))) continue;
+        const createdMs = Date.parse(String(prev.created_at || ''));
+        if (!Number.isFinite(createdMs) || createdMs >= snapMs - 30_000) continue;
+
+        transitions.push({
+          bookingRef: ref,
+          hotelId,
+          kind: 'cancelled',
+          cancelSource: 'hotel_delete',
+          cancelNote: missingCancelNote,
+        });
+        statements.push(
+          db.prepare(
+            `UPDATE bookings
+             SET status = 'cancelled',
+                 cancelled_at = COALESCE(cancelled_at, ?),
+                 cancel_source = CASE WHEN COALESCE(cancel_source, '') = '' THEN 'hotel_delete' ELSE cancel_source END,
+                 cancel_note = CASE WHEN COALESCE(cancel_note, '') = '' THEN ? ELSE cancel_note END,
+                 updated_at = ?
+             WHERE hotel_id = ? AND booking_ref = ? AND status IN ('confirmed_unpaid', 'deposit_paid', 'guaranteed_deposit')`
+          ).bind(nowIso, missingCancelNote, nowIso, hotelId, ref)
         );
       }
     }
   }
 
-  const snapshotServerTs = snapshot?.serverTimestamp ? String(snapshot.serverTimestamp) : nowIso;
+  const snapshotServerTs = Number.isFinite(
+    typeof snapshot?.serverTimestamp === 'number'
+      ? snapshot.serverTimestamp
+      : (/^\d{10,16}$/.test(String(snapshot?.serverTimestamp || '').trim()) ? Number(snapshot.serverTimestamp) : Date.parse(String(snapshot?.serverTimestamp || '')))
+  )
+    ? new Date(
+        typeof snapshot?.serverTimestamp === 'number'
+          ? snapshot.serverTimestamp
+          : (/^\d{10,16}$/.test(String(snapshot?.serverTimestamp || '').trim()) ? Number(snapshot.serverTimestamp) : Date.parse(String(snapshot.serverTimestamp)))
+      ).toISOString()
+    : nowIso;
 
   // Replace dynamic availability rows inside [windowStart, windowEnd) from PMS ranges,
   // while preserving website_booking rows for non-cancelled D1 bookings created strictly after snapshot.serverTimestamp.

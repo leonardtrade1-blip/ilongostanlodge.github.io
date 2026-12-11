@@ -12,7 +12,8 @@
     "media:sync-r2": "node scripts/sync-media-to-r2.mjs",
     "db:migrate:local": "wrangler d1 migrations apply ilongostan-lodge-db --local",
     "db:migrate:remote": "wrangler d1 migrations apply ilongostan-lodge-db --remote",
-    "domain:attach": "node scripts/attach-cloudflare-domain.mjs"
+    "domain:attach": "node scripts/attach-cloudflare-domain.mjs",
+    "mail:rotate-sender": "node scripts/rotate-gmail-sender.mjs"
   },
   "devDependencies": {
     "wrangler": "^4.170.0"
